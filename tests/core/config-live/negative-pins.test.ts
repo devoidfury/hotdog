@@ -215,14 +215,14 @@ describe("negative pins: what a live publish must NOT do mid-session (§4.3 rows
   it(
     "P8: an enableRuntimeTimeouts publish cannot reach the RUNNING run -- it keeps its armed cap",
     async () => {
-      const ctx = await workflowRunHost({ maxRuntimeMins: 0.03, enableRuntimeTimeouts: true }); // 1800ms cap
+      const ctx = await workflowRunHost({ maxRuntimeMins: 0.01, enableRuntimeTimeouts: true }); // 600ms cap
       try {
         writeWorkflowGraph(ctx.host.dir as string, "b7hang1");
         const m = await dispatchAndRegister(ctx, "b7hang1");
 
         publishKey(ctx.store, "workflows.enableRuntimeTimeouts", { value: false });
         // The live value is OFF now. The dispatched run froze TRUE at
-        // construction (the engine's constructor is the freeze), so its 1800ms
+        // construction (the engine's constructor is the freeze), so its 600ms
         // deadline is still armed and MUST kill: a run reading the live toggle
         // would hang forever here.
         await until(() => !!m.finished || !!m.error, "the armed running run to hit its frozen cap", 6000);
@@ -242,17 +242,17 @@ describe("negative pins: what a live publish must NOT do mid-session (§4.3 rows
   it(
     "enableRuntimeTimeouts lands on the NEXT dispatch: an off publish disarms new runs past the same cap",
     async () => {
-      const ctx = await workflowRunHost({ maxRuntimeMins: 0.03, enableRuntimeTimeouts: true });
+      const ctx = await workflowRunHost({ maxRuntimeMins: 0.01, enableRuntimeTimeouts: true });
       try {
         publishKey(ctx.store, "workflows.enableRuntimeTimeouts", { value: false });
         writeWorkflowGraph(ctx.host.dir as string, "b7hang2");
         const m = await dispatchAndRegister(ctx, "b7hang2");
 
-        // 2600ms > the 1800ms cap. The published OFF value landed at this
+        // 900ms > the 600ms cap. The published OFF value landed at this
         // dispatch, so every kill point is dormant (bank-only accounting):
         // if the publish had NOT landed -- or the run could be reached
         // mid-flight -- the node would be failed by now.
-        await new Promise((r) => setTimeout(r, 2600));
+        await new Promise((r) => setTimeout(r, 900));
         expect(m.finished).toBeNull();
         expect(m.error).toBeNull();
         const node = m.run.status().find((n) => n.id === "a")!;

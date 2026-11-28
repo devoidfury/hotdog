@@ -14,6 +14,7 @@ export function scanMockModule(root: string): Violation[] {
       const rel = relPath(root, abs);
       if (rel.startsWith("tests/lints/fixtures/")) continue; // planted self-test bait
       const raw = readFileSync(abs, "utf8");
+      if (!raw.includes("mock.module")) continue; // mask prefilter: the mask blanks, it never creates the literal
       for (const m of maskCode(raw).matchAll(CALL_RE)) {
         out.push({ file: rel, snippet: normalizeSnippet(lineText(raw, m.index)) });
       }

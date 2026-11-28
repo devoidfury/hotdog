@@ -66,6 +66,13 @@ export function scanCentralizedDefaults(root: string): Violation[] {
     const rel = relPath(root, abs);
     if (rel.startsWith("src/core/config/")) continue; // the resolution layer itself
     const raw = readFileSync(abs, "utf8");
+    // Mask prefilter: D1/D3 need a DEFAULT_ literal; D2 needs a config/cfg/
+    // resolved receiver name. The mask only blanks characters.
+    if (
+      !raw.includes("DEFAULT_") && !raw.includes("config") &&
+      !raw.includes("cfg") && !raw.includes("resolved")
+    )
+      continue;
     const masked = maskCode(raw);
 
     // D1: DEFAULT_* imported into a component.

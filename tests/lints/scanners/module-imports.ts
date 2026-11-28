@@ -30,6 +30,7 @@ export function scanModuleImports(root: string): Violation[] {
     const own = scopeOf(rel);
     if (own === null) continue; // outside the four alias scopes; rule does not bind
     const raw = readFileSync(abs, "utf8");
+    if (!raw.includes("./")) continue; // mask prefilter: SPEC_RE only matches relative specifiers
     const masked = maskCommentsOnly(raw);
     for (const m of masked.matchAll(SPEC_RE)) {
       const spec = m[1]!;

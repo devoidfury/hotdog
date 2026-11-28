@@ -79,6 +79,14 @@ function handlerStart(masked: string, comma: number): number {
 
 /** Record violations from one source file into `out`. */
 function scanSource(rel: string, raw: string, out: Violation[]): void {
+  // Mask prefilter: every pattern (F1/F2 log calls, F3 .then) needs one of
+  // these literals in the raw bytes; masking only blanks characters.
+  if (
+    !raw.includes("logger.") && !raw.includes("console.") &&
+    !raw.includes("sink.log") && !raw.includes("process.stderr.write") &&
+    !raw.includes(".then")
+  )
+    return;
   const masked = maskCode(raw);
 
   // F1 + F2: `.message` inside a logging call, when the call sits inside an

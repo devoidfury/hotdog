@@ -122,6 +122,53 @@ export function relPath(root: string, absPath: string): string {
   return absPath.slice(root.length + 1).split("\\").join("/");
 }
 
+const F_CODE = 0;
+const F_LINE = 1;
+const F_BLOCK = 2;
+const F_STR = 3;
+const F_TPL = 4;
+
+const RX_POS = new Uint8Array(128);
+for (const ch of "(,=:[!&|?{};+-*%~^<>") RX_POS[ch.charCodeAt(0)] = 1;
+
+function isRegexPosU(prev: number): boolean {
+  return prev === 0 || (prev < 128 && RX_POS[prev] === 1);
+}
+
+// The set matched by a non-unicode /\s/ over BMP code units; keep in sync.
+function isWsU(u: number): boolean {
+  return (
+    u === 0x20 ||
+    (u >= 0x09 && u <= 0x0d) ||
+    u === 0xa0 ||
+    u === 0x1680 ||
+    (u >= 0x2000 && u <= 0x200a) ||
+    u === 0x2028 ||
+    u === 0x2029 ||
+    u === 0x202f ||
+    u === 0x205f ||
+    u === 0x3000 ||
+    u === 0xfeff
+  );
+}
+
+const LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
+function fromCodes(out: Uint16Array, tail: boolean): string {
+  let s: string;
+  if (LITTLE_ENDIAN) {
+    s = Buffer.from(out.buffer, out.byteOffset, out.byteLength).toString("utf16le");
+  } else {
+    // Big-endian fallback: Buffer("utf16le") would byte-swap the code units.
+    const CH = 8192;
+    s = "";
+    for (let i = 0; i < out.length; i += CH) {
+      s += String.fromCharCode.apply(null, Array.prototype.slice.call(out.subarray(i, i + CH)));
+    }
+  }
+  return tail ? s + " " : s;
+}
+
 /**
  * Blank out comment and string/template *text* so scanners never match prose,
  * while preserving: length, newline positions, code inside `${...}` template
@@ -131,132 +178,203 @@ export function relPath(root: string, absPath: string): string {
  * self-tests below pin the constructs that matter here.
  */
 export function maskCode(src: string): string {
-  const out = src.split("");
+  const len = src.length;
+  const out = new Uint16Array(len);
+  for (let i = 0; i < len; i++) out[i] = src.charCodeAt(i);
+  let tail = false;
+  // blank() past the last index mirrors the old split/join behavior: a
+  // trailing backslash inside a string extended the output by one space.
   const blank = (i: number): void => {
-    if (out[i] !== "\n") out[i] = " ";
+    if (i >= len) tail = true;
+    else if (out[i] !== 0x0a) out[i] = 0x20;
   };
-  type Frame =
-    | { k: "code"; depth: number } // depth > 0: inside a template `${`
-    | { k: "line" }
-    | { k: "block" }
-    | { k: "str"; q: string }
-    | { k: "tpl" };
-  const stack: Frame[] = [{ k: "code", depth: 0 }];
-  let prevCode = "";
-  for (let i = 0; i < src.length; i++) {
-    const c = src[i]!;
-    const top = stack[stack.length - 1]!;
-    if (top.k === "line") {
-      if (c === "\n") stack.pop();
-      else blank(i);
+  const st: number[] = [F_CODE];
+  const sq: number[] = [0];
+  const sd: number[] = [0];
+  let prev = 0;
+  for (let i = 0; i < len; i++) {
+    const c = src.charCodeAt(i);
+    const top = st[st.length - 1]!;
+    if (top === F_LINE) {
+      let j = i;
+      while (j < len && src.charCodeAt(j) !== 0x0a) j++;
+      out.fill(0x20, i, j);
+      if (j < len) {
+        st.pop();
+        sq.pop();
+        sd.pop();
+      }
+      i = j;
       continue;
     }
-    if (top.k === "block") {
-      if (c === "*" && src[i + 1] === "/") {
+    if (top === F_BLOCK) {
+      let j = i;
+      while (j < len && !(src.charCodeAt(j) === 0x2a && src.charCodeAt(j + 1) === 0x2f)) j++;
+      const end = j < len ? j + 2 : len;
+      // Blank per line: newlines inside a block comment stay newlines.
+      let k = i;
+      while (k < end) {
+        let n = k;
+        while (n < end && src.charCodeAt(n) !== 0x0a) n++;
+        out.fill(0x20, k, n);
+        k = n + 1;
+      }
+      if (j < len) {
+        st.pop();
+        sq.pop();
+        sd.pop();
+        i = j + 1;
+      } else i = end;
+      continue;
+    }
+    if (top === F_STR) {
+      const q = sq[st.length - 1]!;
+      if (c === 0x5c) {
         blank(i);
         blank(i + 1);
         i++;
-        stack.pop();
-      } else blank(i);
+        continue;
+      }
+      if (c === q) {
+        st.pop();
+        sq.pop();
+        sd.pop();
+        prev = c;
+        continue;
+      }
+      let j = i;
+      for (;;) {
+        if (j >= len) break;
+        const r = src.charCodeAt(j);
+        if (r === 0x5c || r === q) break;
+        j++;
+      }
+      let k = i;
+      while (k < j) {
+        let n = k;
+        while (n < j && src.charCodeAt(n) !== 0x0a) n++;
+        out.fill(0x20, k, n);
+        k = n + 1;
+      }
+      i = j - 1; // the backslash or quote is handled by the next iteration
       continue;
     }
-    if (top.k === "str") {
-      if (c === "\\") {
+    if (top === F_TPL) {
+      if (c === 0x5c) {
         blank(i);
         blank(i + 1);
         i++;
-      } else if (c === top.q) {
-        stack.pop();
-        prevCode = c;
-      } else blank(i);
-      continue;
-    }
-    if (top.k === "tpl") {
-      if (c === "\\") {
+        continue;
+      }
+      if (c === 0x60) {
         blank(i);
-        blank(i + 1);
+        st.pop();
+        sq.pop();
+        sd.pop();
+        prev = c;
+        continue;
+      }
+      if (c === 0x24 && src.charCodeAt(i + 1) === 0x7b) {
+        st.push(F_CODE);
+        sq.push(0);
+        sd.push(1);
         i++;
-      } else if (c === "`") {
-        blank(i);
-        stack.pop();
-        prevCode = c;
-      } else if (c === "$" && src[i + 1] === "{") {
-        stack.push({ k: "code", depth: 1 });
-        i++; // `${` stays visible as code; matching `}` pops on depth 0
-        prevCode = "{";
-      } else blank(i);
+        prev = 0x7b;
+        continue;
+      }
+      let j = i;
+      for (;;) {
+        if (j >= len) break;
+        const r = src.charCodeAt(j);
+        if (r === 0x5c || r === 0x60) break;
+        if (r === 0x24 && src.charCodeAt(j + 1) === 0x7b) break;
+        j++;
+      }
+      let k = i;
+      while (k < j) {
+        let n = k;
+        while (n < j && src.charCodeAt(n) !== 0x0a) n++;
+        out.fill(0x20, k, n);
+        k = n + 1;
+      }
+      i = j - 1;
       continue;
     }
-    // code frame
-    if (c === "/" && src[i + 1] === "/") {
+    if (c === 0x2f && src.charCodeAt(i + 1) === 0x2f) {
       blank(i);
       blank(i + 1);
       i++;
-      stack.push({ k: "line" });
+      st.push(F_LINE);
+      sq.push(0);
+      sd.push(0);
       continue;
     }
-    if (c === "/" && src[i + 1] === "*") {
+    if (c === 0x2f && src.charCodeAt(i + 1) === 0x2a) {
       blank(i);
       blank(i + 1);
       i++;
-      stack.push({ k: "block" });
+      st.push(F_BLOCK);
+      sq.push(0);
+      sd.push(0);
       continue;
     }
-    if (c === "/" && isRegexPos(prevCode)) {
-      // Skip a regex literal wholesale.
+    if (c === 0x2f && isRegexPosU(prev)) {
       let inClass = false;
       let j = i + 1;
       blank(i);
-      for (; j < src.length; j++) {
-        const r = src[j]!;
-        if (r === "\n") break; // bail out; treat as division-like noise
-        if (r === "\\") {
+      for (; j < len; j++) {
+        const r = src.charCodeAt(j);
+        if (r === 0x0a) break;
+        if (r === 0x5c) {
           blank(j - 1);
           blank(j);
           continue;
         }
-        if (r === "[") inClass = true;
-        else if (r === "]") inClass = false;
-        else if (r === "/" && !inClass) {
+        if (r === 0x5b) inClass = true;
+        else if (r === 0x5d) inClass = false;
+        else if (r === 0x2f && !inClass) {
           blank(j);
           break;
         }
         blank(j);
       }
       i = j;
-      prevCode = "/";
+      prev = 0x2f;
       continue;
     }
-    if (c === '"' || c === "'") {
-      stack.push({ k: "str", q: c });
-      prevCode = c;
-      continue; // quote chars stay visible; content blanked by the frame
+    if (c === 0x22 || c === 0x27) {
+      st.push(F_STR);
+      sq.push(c);
+      sd.push(0);
+      prev = c;
+      continue;
     }
-    if (c === "`") {
-      stack.push({ k: "tpl" });
+    if (c === 0x60) {
+      st.push(F_TPL);
+      sq.push(0);
+      sd.push(0);
       blank(i);
-      prevCode = "`";
+      prev = c;
       continue;
     }
-    if (top.depth > 0) {
-      if (c === "{") top.depth++;
-      else if (c === "}") {
-        top.depth--;
-        if (top.depth === 0) {
-          stack.pop(); // `}` stays visible: `${`...`}` brace-balanced
-          prevCode = "}";
+    if (sd[sd.length - 1]! > 0) {
+      if (c === 0x7b) sd[sd.length - 1]!++;
+      else if (c === 0x7d) {
+        sd[sd.length - 1]!--;
+        if (sd[sd.length - 1] === 0) {
+          st.pop();
+          sq.pop();
+          sd.pop();
+          prev = 0x7d;
           continue;
         }
       }
     }
-    if (!/\s/.test(c)) prevCode = c;
+    if (!isWsU(c)) prev = c;
   }
-  return out.join("");
+  return fromCodes(out, tail);
 }
 
-function isRegexPos(prev: string): boolean {
-  return prev === "" || "(,=:[!&|?{};+-*%~^<>".includes(prev);
-}
 
 /**
  * Blank line/block comments only; strings, templates, and everything else are
@@ -264,80 +382,104 @@ function isRegexPos(prev: string): boolean {
  * (import specifiers) but prose must stay invisible.
  */
 export function maskCommentsOnly(src: string): string {
-  const out = src.split("");
+  const len = src.length;
+  const out = new Uint16Array(len);
+  for (let i = 0; i < len; i++) out[i] = src.charCodeAt(i);
   const blank = (i: number): void => {
-    if (out[i] !== "\n") out[i] = " ";
+    if (out[i] !== 0x0a) out[i] = 0x20;
   };
-  const stack: Array<{ k: "code" } | { k: "line" } | { k: "block" } | { k: "str"; q: string } | { k: "tpl" }> = [
-    { k: "code" },
-  ];
-  let prevCode = "";
-  for (let i = 0; i < src.length; i++) {
-    const c = src[i]!;
-    const top = stack[stack.length - 1]!;
-    if (top.k === "line") {
-      if (c === "\n") stack.pop();
-      else blank(i);
+  const st: number[] = [F_CODE];
+  const sq: number[] = [0];
+  let prev = 0;
+  for (let i = 0; i < len; i++) {
+    const c = src.charCodeAt(i);
+    const top = st[st.length - 1]!;
+    if (top === F_LINE) {
+      let j = i;
+      while (j < len && src.charCodeAt(j) !== 0x0a) j++;
+      out.fill(0x20, i, j);
+      if (j < len) {
+        st.pop();
+        sq.pop();
+      }
+      i = j;
       continue;
     }
-    if (top.k === "block") {
-      if (c === "*" && src[i + 1] === "/") {
-        blank(i);
-        blank(i + 1);
-        i++;
-        stack.pop();
-      } else blank(i);
+    if (top === F_BLOCK) {
+      let j = i;
+      while (j < len && !(src.charCodeAt(j) === 0x2a && src.charCodeAt(j + 1) === 0x2f)) j++;
+      const end = j < len ? j + 2 : len;
+      let k = i;
+      while (k < end) {
+        let n = k;
+        while (n < end && src.charCodeAt(n) !== 0x0a) n++;
+        out.fill(0x20, k, n);
+        k = n + 1;
+      }
+      if (j < len) {
+        st.pop();
+        sq.pop();
+        i = j + 1;
+      } else i = end;
       continue;
     }
-    if (top.k === "str") {
-      if (c === "\\") {
-        i++;
-      } else if (c === top.q) stack.pop();
+    if (top === F_STR) {
+      if (c === 0x5c) i++;
+      else if (c === sq[st.length - 1]!) {
+        st.pop();
+        sq.pop();
+      }
       continue;
     }
-    if (top.k === "tpl") {
-      if (c === "\\") i++;
-      else if (c === "`") stack.pop();
+    if (top === F_TPL) {
+      if (c === 0x5c) i++;
+      else if (c === 0x60) {
+        st.pop();
+        sq.pop();
+      }
       continue;
     }
-    if (c === "/" && src[i + 1] === "/") {
+    if (c === 0x2f && src.charCodeAt(i + 1) === 0x2f) {
       blank(i);
       blank(i + 1);
       i++;
-      stack.push({ k: "line" });
+      st.push(F_LINE);
+      sq.push(0);
       continue;
     }
-    if (c === "/" && src[i + 1] === "*") {
+    if (c === 0x2f && src.charCodeAt(i + 1) === 0x2a) {
       blank(i);
       blank(i + 1);
       i++;
-      stack.push({ k: "block" });
+      st.push(F_BLOCK);
+      sq.push(0);
       continue;
     }
-    if (c === "/" && isRegexPos(prevCode)) {
+    if (c === 0x2f && isRegexPosU(prev)) {
       let inClass = false;
       let j = i + 1;
-      for (; j < src.length; j++) {
-        const r = src[j]!;
-        if (r === "\n") break;
-        if (r === "\\") {
+      for (; j < len; j++) {
+        const r = src.charCodeAt(j);
+        if (r === 0x0a) break;
+        if (r === 0x5c) {
           j++;
           continue;
         }
-        if (r === "[") inClass = true;
-        else if (r === "]") inClass = false;
-        else if (r === "/" && !inClass) break;
+        if (r === 0x5b) inClass = true;
+        else if (r === 0x5d) inClass = false;
+        else if (r === 0x2f && !inClass) break;
       }
       i = j;
-      prevCode = "/";
+      prev = 0x2f;
       continue;
     }
-    if (c === '"' || c === "'" || c === "`") {
-      stack.push(c === "`" ? { k: "tpl" } : { k: "str", q: c });
+    if (c === 0x22 || c === 0x27 || c === 0x60) {
+      st.push(c === 0x60 ? F_TPL : F_STR);
+      sq.push(c);
     }
-    if (!/\s/.test(c)) prevCode = c;
+    if (!isWsU(c)) prev = c;
   }
-  return out.join("");
+  return fromCodes(out, false);
 }
 
 /** Index of the bracket matching the one at openIdx (same type). -1 if unbalanced. */

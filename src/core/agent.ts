@@ -52,6 +52,22 @@ export type AgentRunResult =
   | { type: 'empty_response' };
 
 /**
+ * Raw outcome of one iteration step (module-private; run() dispatches on it).
+ * completion/tool_return reuse the AgentRunResult field shapes; "empty" and
+ * "continue" are loop-internal variants only the driver can interpret. The
+ * driver owns cross-iteration state (emptyStreak budget, turnEnded latch,
+ * iteration bounds) and every TURN_END emission, so outcomes carry what those
+ * emissions need: `message` (the response fullText), `toolResults`, and
+ * `afterToolResults` (the context tail before the assistant message lands,
+ * which gates the empty-turn nudge).
+ */
+type IterationOutcome =
+  | { kind: "completion"; content: string } // content == fullText
+  | { kind: "tool_return"; outcome: string; content?: ToolResultContent; message: string; toolResults: ToolResult[] }
+  | { kind: "empty"; message: string; afterToolResults: boolean }
+  | { kind: "continue"; message: string; toolResults: ToolResult[] };
+
+/**
  * Harness notice for the assistant-tail backstop in #prepareIteration.
  * Why a trailing user-shaped message is required: strict llama.cpp-style gateways collapse an assistant+tool pair
  * into ONE assistant turn, so two consecutive assistant turns arrive as [assistant, assistant] and the request 400s
@@ -539,95 +555,64 @@ export class Agent implements AgentLike {
       }
 
       let iteration = 0;
-      // Consecutive empty completions (no text/tool calls); any text or tool work resets it, so the budget bounds one stall episode.
+      // Consecutive empty completions (no text/tool calls); any text or tool
+      // work resets it, so the budget bounds one stall episode. Driver-owned:
+      // the step only reports an empty outcome; the nudge-vs-stop decision is
+      // cross-iteration state and must stay here.
       let emptyStreak = 0;
       while (iteration < this.maxIterations) {
         iteration++;
         this.iterationCount = iteration;
         turnEnded = false;
 
-        const params = await this.#prepareIteration(iteration);
-        // Measured span for the call's own wall time: the first request
-        // issue through stream completion. It honestly INCLUDES a
-        // PROVIDER_ERROR retry (the failed attempt, the hook pipeline, and
-        // the re-issue are all cost the user waited through) and any
-        // client-level mid-stream resets, which happen inside
-        // #processStream/#performLlmCall before the result resolves. It
-        // EXCLUDES response post-processing (PROVIDER_RESPONSE hooks, the
-        // message append): the stream is done when the timestamp is taken,
-        // right where the TOKEN_USAGE this duration rides is emitted.
-        const callStartMs = Date.now();
-        let response: StreamResult;
-        try {
-          response = await this.#performLlmCall(params);
-        } catch (err) {
-          // PROVIDER_ERROR pipeline: a handler (e.g. tool-call-repair dropping a corrupt stored tool call the backend will never accept)
-        // can repair the history/params and set retry. Exactly one retry; a second failure propagates.
-          const errPayload = { error: err, params, agent: this, retry: false };
-          await this.hooks.runHookPipeline<{ retry?: boolean }, "provider:error">(
-            HOOKS.PROVIDER_ERROR,
-            errPayload,
-          );
-          if (!errPayload.retry) throw err;
-          // Cancellation re-check at the retry point: the failed attempt and
-          // the whole hook pipeline are async, so Esc (cancel()) or a host
-          // abort can land AFTER the failure and BEFORE this re-issue.
-          // #performLlmCall builds a fresh request -- never fire real HTTP
-          // for a run the user has killed. `cancelled` is the cancel()-owned
-          // flag; runAbort.signal covers the host-abort race (onHostAbort
-          // aborts the run signal without ever touching `cancelled`).
-          if (this.cancelled || runAbort.signal.aborted) throw err;
-          response = await this.#performLlmCall(params);
-        }
-        // The clock stops at stream completion (end of the try block),
-        // before any post-processing; see the measured-span note above.
-        const callDurationMs = Date.now() - callStartMs;
-        // Snapshot the context tail before the assistant message lands: the
-        // empty-turn nudge fires only when this request ended on tool results.
-        const afterToolResults = this.context.getMessages().at(-1)?.role === "tool";
-        const result = await this.#handleLlmResponse(response, params, callDurationMs);
+        const outcome = await this.#runIteration(iteration);
 
-        if (typeof result === "string") {
-          if (!this.cancelled && !result.trim()) {
-            emptyStreak++;
-            if (emptyStreak <= this.maxEmptyRetries) {
-              if (afterToolResults) {
-                // Harness notice, persisted so the session log records the retry.
-                // The after-tools variant also breaks the tool-result context tail
-                // that some strict chat templates reject.
-                this.addMessage(new Message({
-                  role: "harness",
-                  source: "harness",
-                  content: [{ type: "system-notice", text: EMPTY_TURN_NUDGE_TEXT }],
-                }));
-              }
-              await this.#emitTurnEnd(iteration, response.fullText, [], false, false, "continue");
-              turnEnded = true;
-              continue;
-            }
-            // Re-invoke budget spent: stop honestly instead of completing empty.
-            await this.#emitTurnEnd(iteration, response.fullText, [], true, false, "empty_response");
-            turnEnded = true;
-            return { type: "empty_response" };
-          }
+        if (outcome.kind === "completion") {
           emptyStreak = 0;
-          await this.#emitTurnEnd(iteration, response.fullText, [], true, this.cancelled, "completion");
+          await this.#emitTurnEnd(iteration, outcome.content, [], true, this.cancelled, "completion");
           turnEnded = true;
-          return { type: 'completion', content: result };
+          return { type: "completion", content: outcome.content };
         }
 
-        emptyStreak = 0;
-        const { outcome, toolResults } = result;
-        if (outcome !== "continue") {
-          await this.#emitTurnEnd(iteration, response.fullText, toolResults, true, this.cancelled, "tool_return");
+        if (outcome.kind === "tool_return") {
+          emptyStreak = 0;
+          await this.#emitTurnEnd(iteration, outcome.message, outcome.toolResults, true, this.cancelled, "tool_return");
           turnEnded = true;
           // The stopping tool's content is the turn's deliverable (the bare
           // outcome word told hosts nothing); absent if none carried one.
-          const stopping = toolResults.find((tr) => tr.stopLoop);
-          return { type: 'tool_return', outcome, ...(stopping ? { content: stopping.content } : {}) };
+          return {
+            type: "tool_return",
+            outcome: outcome.outcome,
+            ...(outcome.content !== undefined ? { content: outcome.content } : {}),
+          };
         }
 
-        await this.#emitTurnEnd(iteration, response.fullText, toolResults, false, this.cancelled, "continue");
+        if (outcome.kind === "empty") {
+          emptyStreak++;
+          if (emptyStreak <= this.maxEmptyRetries) {
+            if (outcome.afterToolResults) {
+              // Harness notice, persisted so the session log records the retry.
+              // The after-tools variant also breaks the tool-result context tail
+              // that some strict chat templates reject.
+              this.addMessage(new Message({
+                role: "harness",
+                source: "harness",
+                content: [{ type: "system-notice", text: EMPTY_TURN_NUDGE_TEXT }],
+              }));
+            }
+            await this.#emitTurnEnd(iteration, outcome.message, [], false, false, "continue");
+            turnEnded = true;
+            continue;
+          }
+          // Re-invoke budget spent: stop instead of completing empty.
+          await this.#emitTurnEnd(iteration, outcome.message, [], true, false, "empty_response");
+          turnEnded = true;
+          return { type: "empty_response" };
+        }
+
+        // outcome.kind === "continue": tool calls ran; the loop advances.
+        emptyStreak = 0;
+        await this.#emitTurnEnd(iteration, outcome.message, outcome.toolResults, false, this.cancelled, "continue");
         turnEnded = true;
       }
 
@@ -656,6 +641,68 @@ export class Agent implements AgentLike {
         await this.#emitTurnEnd(this.iterationCount, "", [], true, this.cancelled, reason);
       }
     }
+  }
+
+  /**
+   * One iteration of the run loop, returning its raw outcome. Cross-iteration
+   * state (emptyStreak budget, turnEnded latch, iteration bounds) and every
+   * TURN_END emission live in the DRIVER (run()); this step only reports what
+   * happened, so the driver can own the budget decisions.
+   */
+  async #runIteration(iteration: number): Promise<IterationOutcome> {
+    const params = await this.#prepareIteration(iteration);
+    // Measured span for the call's own wall time: starting before the try
+    // includes a PROVIDER_ERROR retry and mid-stream resets; stopping here
+    // excludes post-processing (PROVIDER_RESPONSE hooks, the message append).
+    // The TOKEN_USAGE duration rides this span.
+    const callStartMs = Date.now();
+    let response: StreamResult;
+    try {
+      response = await this.#performLlmCall(params);
+    } catch (err) {
+      // PROVIDER_ERROR seam: a handler can repair the history/params and set
+      // retry. Exactly one retry; a second failure propagates.
+      const errPayload = { error: err, params, agent: this, retry: false };
+      await this.hooks.runHookPipeline<{ retry?: boolean }, "provider:error">(
+        HOOKS.PROVIDER_ERROR,
+        errPayload,
+      );
+      if (!errPayload.retry) throw err;
+      // Cancellation re-check at the retry point: the failed attempt and the
+      // hook pipeline are async, so a cancel can land between the failure and
+      // this re-issue -- never fire HTTP for a killed run. `cancelled` is
+      // cancel()-owned; #runAbort.signal covers the host-abort race (a host
+      // abort aborts the run signal without touching `cancelled`).
+      if (this.cancelled || this.#runAbort?.signal.aborted) throw err;
+      response = await this.#performLlmCall(params);
+    }
+    const callDurationMs = Date.now() - callStartMs;
+    // Snapshot the context tail before the assistant message lands: the
+    // empty-turn nudge fires only when this request ended on tool results.
+    const afterToolResults = this.context.getMessages().at(-1)?.role === "tool";
+    const result = await this.#handleLlmResponse(response, params, callDurationMs);
+
+    if (typeof result === "string") {
+      if (!this.cancelled && !result.trim()) {
+        return { kind: "empty", message: response.fullText, afterToolResults };
+      }
+      return { kind: "completion", content: result };
+    }
+
+    const { outcome, toolResults } = result;
+    if (outcome !== "continue") {
+      // The stopping tool's content is the turn's deliverable (the bare
+      // outcome word told hosts nothing); absent if none carried one.
+      const stopping = toolResults.find((tr) => tr.stopLoop);
+      return {
+        kind: "tool_return",
+        outcome,
+        ...(stopping ? { content: stopping.content } : {}),
+        message: response.fullText,
+        toolResults,
+      };
+    }
+    return { kind: "continue", message: response.fullText, toolResults };
   }
 
   /**

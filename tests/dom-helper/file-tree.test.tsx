@@ -13,6 +13,7 @@ import {
   FileTree,
   emptyFileTree,
   openFileTree,
+  attachOpensTree,
   revealDir,
   toggleDir,
   applyListDir,
@@ -106,6 +107,16 @@ describe("file tree state ops", () => {
     expect(again.fetches).toEqual([{ requestId: 2 }]);
     // The previous in-flight id is GONE from pending: its reply is stale.
     expect(again.state.pending["1"]).toBeUndefined();
+  });
+
+  it("attachOpensTree: a restored rail opens an UNLISTED tree; nothing else fires", () => {
+    expect(attachOpensTree(emptyFileTree(), true)).toBe(true);
+    // Roots already minted (tab loop's open, or a listed session): silent.
+    const opened = openFileTree(emptyFileTree()).state;
+    expect(attachOpensTree(opened, true)).toBe(false);
+    const listed = treeWith({ roots: { status: "ok", entries: [] } });
+    expect(attachOpensTree(listed, true)).toBe(false);
+    expect(attachOpensTree(emptyFileTree(), false)).toBe(false);
   });
 
   it("open re-requests every EXPANDED dir and re-arms them as loading", () => {

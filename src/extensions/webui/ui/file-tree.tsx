@@ -189,6 +189,17 @@ export function openFileTree(s: FileTreeState): { state: FileTreeState; fetches:
 }
 
 /**
+ * The attach-time open (app.tsx's onSessionCreated). The pin/editor-mode
+ * prefs ride localStorage while the tab list is sessionStorage, so a fresh
+ * tab restores the rail with zero tabs: attach is the rail's only "tree
+ * open". The unlisted guard keeps the tab loop's request and re-attaches
+ * on a listed session silent.
+ */
+export function attachOpensTree(s: FileTreeState, railRestored: boolean): boolean {
+  return railRestored && s.roots === null;
+}
+
+/**
  * REVEAL a path (the subagent row menu's "Reveal run directory"): expand
  * every ancestor plus the path itself, mark it selected, then run the tree
  * through the EXISTING open machinery (roots re-request + every expanded dir

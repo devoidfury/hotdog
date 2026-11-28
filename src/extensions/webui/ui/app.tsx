@@ -77,6 +77,7 @@ import {
 import {
   emptyFileTree,
   openFileTree,
+  attachOpensTree,
   revealDir,
   toggleDir,
   applyListDir,
@@ -2638,11 +2639,9 @@ function startChat(): void {
           onTreeRefresh();
         }
       }
-      // The same honest open for a boot RESTORED into editor mode: the rail
-      // is mounted without a files tab ever being activated, so this wire
-      // point is its "tree open". (The loop above already flipped roots off
-      // null when a tab was involved -- no double request.)
-      if (editorModeAtom() && fileTreeAtom().roots === null) onTreeRefresh();
+      // The restored rail's tree open (see attachOpensTree): covers editor
+      // mode and the pinned rail the tab loop above cannot see.
+      if (attachOpensTree(fileTreeAtom(), editorModeAtom() || workbenchTreePinnedAtom())) onTreeRefresh();
     },
     onSessionsUpdate: (sessions) => {
       // The display pointer must not move here: the socket stays attached to

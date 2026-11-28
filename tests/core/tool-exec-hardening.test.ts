@@ -101,6 +101,24 @@ async function waitSignalled(marker: string): Promise<void> {
   fs.rmSync(marker, { force: true });
 }
 
+/**
+ * The shell pid from `echo $$ > pidFile`. The redirect creates (and truncates)
+ * the file the moment the shell opens it, BEFORE echo writes, so an
+ * exists-then-read-once loop can see empty bytes: parseInt("") is NaN and
+ * process.kill(NaN, 0) throws (not EPERM), which reads as a dead process.
+ * Parse-retry until a pid comes out.
+ */
+async function waitShellPid(pidFile: string, timeoutMs = 5000): Promise<number> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const raw = fs.existsSync(pidFile) ? fs.readFileSync(pidFile, "utf-8").trim() : "";
+    const pid = parseInt(raw, 10);
+    if (Number.isInteger(pid)) return pid;
+    if (Date.now() > deadline) throw new Error("the runner never started the shell");
+    await sleep(10);
+  }
+}
+
 /** The one pool entry of a broker known to hold exactly one. */
 function onlyEntry(broker: ToolExecBroker): number {
   const pids = entries(broker);
@@ -130,12 +148,7 @@ describe("cancel frame (real spawn)", () => {
       args: { command: `echo $$ > ${pidFile}; sleep 30` },
       ctx: ctx("harden-cancel"),
     });
-    const deadline = Date.now() + 5000;
-    while (!fs.existsSync(pidFile)) {
-      if (Date.now() > deadline) throw new Error("the runner never started the shell");
-      await sleep(10);
-    }
-    const shellPid = parseInt(fs.readFileSync(pidFile, "utf-8").trim(), 10);
+    const shellPid = await waitShellPid(pidFile);
     expect(processAlive(shellPid)).toBe(true);
 
     const t0 = Date.now();
@@ -718,12 +731,7 @@ describe("reap kills the live process group", () => {
         args: { command: `echo $$ > ${pidFile}; sleep 30` },
         ctx: ctx("harden-reapkill"),
       });
-      const deadline = Date.now() + 5000;
-      while (!fs.existsSync(pidFile)) {
-        if (Date.now() > deadline) throw new Error("the runner never started the shell");
-        await sleep(10);
-      }
-      const shellPid = parseInt(fs.readFileSync(pidFile, "utf-8").trim(), 10);
+      const shellPid = await waitShellPid(pidFile);
 
       broker.reap("harden-reapkill");
       // Bookkeeping unchanged: the in-flight call learns via the crash shape...

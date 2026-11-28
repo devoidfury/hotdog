@@ -621,7 +621,13 @@ describe("createSessionBrowser control flow", () => {
       await createSessionBrowser(h.deps)();
       failBuilds = true; // the pin flip's rebuild is the read that fails
       h.view.overlay!({ kind: "text", text: "p" } as KeyEvent);
-      await new Promise((r) => setTimeout(r, 0));
+      // The rebuild runs real listSessionLogs() I/O before the stub throws,
+      // so the report lands after the event loop has round-tripped the index;
+      // a single tick can fire before it under load. Wait for the report.
+      const deadline = Date.now() + 2000;
+      while (!h.outputs.join("\n").includes("index unreadable") && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
       expect(isPinned("sbb-pinfail")).toBe(true); // the store took the flip
       expect(h.outputs.join("\n")).toContain("index unreadable");
       expect(unhandled).toEqual([]);

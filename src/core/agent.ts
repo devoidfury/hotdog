@@ -18,6 +18,7 @@ import { logger } from "@utils/logger.ts";
 import { spoofSafe } from "@utils/spoof.ts";
 import { splitFileIncludes } from "@utils/tool-content.ts";
 import { ToolExecutor, createToolExecutor, type ToolResult } from "./tool-executor.ts";
+import { createTurnRecorder, TurnRecorder } from "./turn-recorder.ts";
 import type { ToolExecLink, WireToolConfig } from "./tool-exec-protocol.ts";
 import type { AgentLike } from "./session/index.ts";
 
@@ -56,10 +57,10 @@ export type AgentRunResult =
  * completion/tool_return reuse the AgentRunResult field shapes; "empty" and
  * "continue" are loop-internal variants only the driver can interpret. The
  * driver owns cross-iteration state (emptyStreak budget, turnEnded latch,
- * iteration bounds) and every TURN_END emission, so outcomes carry what those
- * emissions need: `message` (the response fullText), `toolResults`, and
- * `afterToolResults` (the context tail before the assistant message lands,
- * which gates the empty-turn nudge).
+ * iteration bounds) and calls the TurnRecorder seam's end() on every exit
+ * path, so outcomes carry what that emission needs: `message` (the response fullText),
+ * `toolResults`, and `afterToolResults` (the context tail before
+ * the assistant message lands, which gates the empty-turn nudge).
  */
 type IterationOutcome =
   | { kind: "completion"; content: string } // content == fullText
@@ -255,6 +256,7 @@ export class Agent implements AgentLike {
   #execWarmLink: ToolExecLink | null;
   commandRegistry: AgentCommandRegistry;
   #toolExecutor: ToolExecutor;
+  #turnRecorder: TurnRecorder;
   #streamProcessor: StreamProcessor;
   /** This run's kind for the TURN_START payload (session-log turn records). */
   #turnKind: "input" | "continuation" | null = null;
@@ -351,6 +353,13 @@ export class Agent implements AgentLike {
       toolExec: options.toolExec,
       toolExecLink: options.toolExecLink ?? null,
       toolExecConfig: options.toolExecConfig,
+    });
+    // Turn lifecycle: the loop's begin/end calls ride this seam (see turn-recorder.ts);
+    // the session-log extension consumes its hook emits.
+    this.#turnRecorder = createTurnRecorder({
+      hooks: options.hooks,
+      agent: this,
+      turnKind: () => this.#turnKind ?? "input",
     });
     // Warm needs the link too, but only when the plane is actually on.
     this.#execWarmLink =
@@ -574,14 +583,14 @@ export class Agent implements AgentLike {
 
         if (outcome.kind === "completion") {
           emptyStreak = 0;
-          await this.#emitTurnEnd(iteration, outcome.content, [], true, this.cancelled, "completion");
+          await this.#turnRecorder.end(iteration, outcome.content, [], true, this.cancelled, "completion");
           turnEnded = true;
           return { type: "completion", content: outcome.content };
         }
 
         if (outcome.kind === "tool_return") {
           emptyStreak = 0;
-          await this.#emitTurnEnd(iteration, outcome.message, outcome.toolResults, true, this.cancelled, "tool_return");
+          await this.#turnRecorder.end(iteration, outcome.message, outcome.toolResults, true, this.cancelled, "tool_return");
           turnEnded = true;
           // The stopping tool's content is the turn's deliverable (the bare
           // outcome word told hosts nothing); absent if none carried one.
@@ -605,19 +614,19 @@ export class Agent implements AgentLike {
                 content: [{ type: "system-notice", text: EMPTY_TURN_NUDGE_TEXT }],
               }));
             }
-            await this.#emitTurnEnd(iteration, outcome.message, [], false, false, "continue");
+            await this.#turnRecorder.end(iteration, outcome.message, [], false, false, "continue");
             turnEnded = true;
             continue;
           }
           // Re-invoke budget spent: stop instead of completing empty.
-          await this.#emitTurnEnd(iteration, outcome.message, [], true, false, "empty_response");
+          await this.#turnRecorder.end(iteration, outcome.message, [], true, false, "empty_response");
           turnEnded = true;
           return { type: "empty_response" };
         }
 
         // outcome.kind === "continue": tool calls ran; the loop advances.
         emptyStreak = 0;
-        await this.#emitTurnEnd(iteration, outcome.message, outcome.toolResults, false, this.cancelled, "continue");
+        await this.#turnRecorder.end(iteration, outcome.message, outcome.toolResults, false, this.cancelled, "continue");
         turnEnded = true;
       }
 
@@ -631,7 +640,7 @@ export class Agent implements AgentLike {
       }
 
       // Emit turn-end so listeners unblock before the return/throw.
-      await this.#emitTurnEnd(this.iterationCount, capSummary ?? "", [], true, this.cancelled, "max_iterations");
+      await this.#turnRecorder.end(this.iterationCount, capSummary ?? "", [], true, this.cancelled, "max_iterations");
       turnEnded = true;
       if (capSummary !== null) {
         return { type: "completion", content: capSummary };
@@ -643,16 +652,16 @@ export class Agent implements AgentLike {
       hostSignal?.removeEventListener("abort", onHostAbort);
       if (!turnEnded) {
         const reason: TurnEndReason = this.cancelled ? "cancelled" : "error";
-        await this.#emitTurnEnd(this.iterationCount, "", [], true, this.cancelled, reason);
+        await this.#turnRecorder.end(this.iterationCount, "", [], true, this.cancelled, reason);
       }
     }
   }
 
   /**
-   * One iteration of the run loop, returning its raw outcome. Cross-iteration
-   * state (emptyStreak budget, turnEnded latch, iteration bounds) and every
-   * TURN_END emission live in the DRIVER (run()); this step only reports what
-   * happened, so the driver can own the budget decisions.
+   * One iteration of the run loop, returning its raw outcome.
+   * Cross-iteration state (emptyStreak budget, turnEnded latch, iteration bounds)
+   * lives in the DRIVER (run()), which calls the TurnRecorder seam's end() on every exit path;
+   * this step only reports what happened, so the driver can own the budget decisions.
    */
   async #runIteration(iteration: number): Promise<IterationOutcome> {
     const params = await this.#prepareIteration(iteration);
@@ -673,12 +682,9 @@ export class Agent implements AgentLike {
         errPayload,
       );
       if (!errPayload.retry) throw err;
-      // Cancellation re-check at the retry point: the failed attempt and the
-      // hook pipeline are async, so a cancel can land between the failure and
-      // this re-issue -- never fire HTTP for a killed run. `cancelled` is
-      // cancel()-owned; #runAbort.signal covers the host-abort race (a host
-      // abort aborts the run signal without touching `cancelled`).
-      if (this.cancelled || this.#runAbort?.signal.aborted) throw err;
+      // Cancellation re-check at the retry point: the failed attempt and the hook pipeline are async,
+      // so a cancel can land between the failure and this re-issue -- never fire HTTP for a killed run.
+      if (this.shouldStop()) throw err;
       response = await this.#performLlmCall(params);
     }
     const callDurationMs = Date.now() - callStartMs;
@@ -816,20 +822,22 @@ export class Agent implements AgentLike {
 
   async #prepareIteration(iteration: number): Promise<LlmRequestParams> {
     // Self-heal the system prompt every iteration (cached no-op when unchanged).
-    // run() builds it once per turn, but a mid-run model switch clears it
-    // (model setter -> clearSystemPrompt) and the bus allows /model while a
-    // run is in flight -- without this backstop the rest of the turn would
-    // ship requests with no system message at all.
+    // run() builds it once per turn, but an extension or user command mid-run could clear it.
+    // (for example, /model setter -> clearSystemPrompt.)
+    // Prevents requests with no system message.
     await this.ensureSystemPrompt();
-    await this.hooks.notifyHooks(HOOKS.TURN_START, {
-      turnIndex: iteration,
-      timestamp: Date.now(),
-      agent: this,
-      kind: this.#turnKind ?? "input",
-    });
+    // Turn lifecycle: the seam owns the TURN_START emission (see turn-recorder.ts).
+    // Fires after the prompt self-heal, before the cancellation.
+    // Any cancelled pre-call turn still records an open turn the turn_end closes.
+    await this.#turnRecorder.begin(iteration);
 
-    if (this.cancelled) throw LlmError.Cancelled("Agent cancelled");
-    if (this.abortSignal?.aborted) throw LlmError.Cancelled("Agent aborted");
+    // One stop predicate for both cancellation sources (see shouldStop()).
+    // `cancelled` stays the reporting flag: cancel() reports "cancelled", a
+    // host abort (which never touches `cancelled` before a call) reports
+    // "aborted" -- the same distinction the two checks below documented.
+    if (this.shouldStop()) {
+      throw LlmError.Cancelled(this.cancelled ? "Agent cancelled" : "Agent aborted");
+    }
 
     let messages = this.buildMessages();
     const contextResult = await this.hooks.runHookPipeline<ContextHookResult | undefined, "context">(
@@ -1023,35 +1031,6 @@ export class Agent implements AgentLike {
     }
   }
 
-  async #emitTurnEnd(
-    iteration: number,
-    message: string,
-    toolResults: Array<ToolResult>,
-    stopped: boolean,
-    cancelled = false,
-    reason: TurnEndReason,
-  ): Promise<void> {
-    // One continuation owner per turn end: handlers that enqueue the next
-    // input (loop re-fires, handoff plans) claim first; a failed claim means
-    // another handler owns this turn and enqueuing would double up.
-    let claimed = false;
-    const claimTurn = (): boolean => {
-      if (claimed) return false;
-      claimed = true;
-      return true;
-    };
-    await this.hooks.notifyHooks(HOOKS.TURN_END, {
-      turnIndex: iteration,
-      message,
-      toolResults,
-      stopped,
-      cancelled,
-      reason,
-      agent: this,
-      claimTurn,
-    });
-  }
-
   #emitTokenUsage(response: { usage?: RawUsage | null }, durationMs?: number): void {
     this.context.recordUsage(response.usage, (usage) => {
       // contextWindow echoes this.contextLimit, so the sidebar gauge AND the
@@ -1228,6 +1207,17 @@ export class Agent implements AgentLike {
 
   resetCancel(): void {
     this.cancelled = false;
+  }
+
+  /**
+   * Run-lifetime stop predicate, signal-based: true when the current run must halt.
+   * Either a user cancel (cancel() aborts #runAbort) or the host's abortSignal fired (forwarded into #runAbort at run start).
+   * `cancelled` stays the cancel()-owned REPORTING flag and is deliberately not consulted here:
+   * during a run it is implied by #runAbort.signal so the predicate answers from the signals alone.
+   * Call sites that need the reporting reason read `cancelled` beside this predicate (see #prepareIteration).
+   */
+  shouldStop(): boolean {
+    return (this.#runAbort?.signal.aborted ?? false) || (this.abortSignal?.aborted ?? false);
   }
 
   /** Tool defs filtered by sandboxMode, maxToolDifficulty, and whitelist/blacklist. */

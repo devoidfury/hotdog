@@ -301,4 +301,51 @@ describe("Agent run-loop driver", () => {
     expect(roles[noticeIdx + 1]).toBe("user");
     expect(req[noticeIdx + 1]!.content as string).toBe("steer at cap");
   });
+
+  // ── Turn lifecycle recording (TurnRecorder seam) ─────────────────────────
+  // One turn_start per iteration -- including the wrap-up iteration's
+  // prepare -- and one turn_end per exit path, in strict start-before-end
+  // order. The open-turn durability protocol (session-log) reads these:
+  // turn_started on the first iteration (fsynced before the first LLM call),
+  // turn_end when the turn stops. The seam must preserve this exact sequence.
+
+  it("records one turn_start per iteration (incl. the wrap-up) and one turn_end per exit", async () => {
+    const tool = simpleTool("looper", "looped");
+    const mockLLM = new MockLLMClient({
+      responseSequences: [
+        toolCallSeq("looper", "call_1"),
+        toolCallSeq("looper", "call_2"),
+        toolCallSeq("looper", "call_3"),
+        buildStreamResponse({ content: "wrap summary", usage: { total_tokens: 40 } }),
+      ],
+    });
+    const { agent, toolRegistry, hooks } = createFixture({ mockLLM, maxIterations: 3 });
+    toolRegistry.register("looper", tool);
+
+    const events: Array<{ type: string; index?: number; stopped?: boolean; reason?: string }> = [];
+    hooks.on(HOOKS.TURN_START, (d: { turnIndex: number }) => {
+      events.push({ type: "start", index: d.turnIndex });
+    });
+    hooks.on(HOOKS.TURN_END, (d: { turnIndex: number; stopped: boolean; reason?: string }) => {
+      events.push({ type: "end", index: d.turnIndex, stopped: d.stopped, reason: d.reason });
+    });
+
+    const result = await agent.run("Loop");
+
+    expect(expectCompletion(result).content).toBe("wrap summary");
+    expect(mockLLM.callCount).toBe(4);
+    // start(i) fires before the iteration's LLM call; end(i) closes it. The
+    // wrap-up iteration starts (turnIndex 4) before its summary call; the
+    // capped turn_end still carries the final iteration index (3).
+    expect(events).toEqual([
+      { type: "start", index: 1 },
+      { type: "end", index: 1, stopped: false, reason: "continue" },
+      { type: "start", index: 2 },
+      { type: "end", index: 2, stopped: false, reason: "continue" },
+      { type: "start", index: 3 },
+      { type: "end", index: 3, stopped: false, reason: "continue" },
+      { type: "start", index: 4 },
+      { type: "end", index: 3, stopped: true, reason: "max_iterations" },
+    ]);
+  });
 });

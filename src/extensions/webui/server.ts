@@ -12,7 +12,7 @@ import { isSafeSessionId, sessionPath } from "@core/session/session-log.ts";
 import { basename } from "node:path";
 import { stat as fsStat } from "node:fs/promises";
 import { PathEscapeError } from "@utils/workspace.ts";
-import { workspaceFor } from "../websocket/handlers-files.ts";
+import { uploadPayload, workspaceFor } from "../websocket/handlers-files.ts";
 import { logger } from "@utils/logger.ts";
 import { CoreContext } from "@core/extensions/types.ts";
 
@@ -378,6 +378,53 @@ export async function createWebuiServer(
     });
   };
 
+  // ── Workspace file upload (POST /upload/<path>) ──────────────────────────
+  // The file tree's "Upload File" landing: raw body bytes as a NEW file.
+  // Auth mirrors /download exactly; confinement is uploadPayload's own
+  // (handlers-files.ts). The ceiling is uploadLimits.maxImageSize -- the
+  // server's single largest-blob number (constants.ts derives the
+  // transport frame bound from it); a declared Content-Length over it is
+  // refused BEFORE the body is read.
+  const uploadWorkspaceFile = async (req: Request): Promise<Response> => {
+    if (req.method !== "POST") {
+      return Response.json({ error: "Method not allowed" }, { status: 405 });
+    }
+    const url = new URL(req.url);
+    const token = url.searchParams.get("token") ?? req.headers.get("x-hotdog-token") ?? "";
+    if (!authRef.validateToken(token)) {
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    let rawPath: string;
+    try {
+      rawPath = decodeURIComponent(url.pathname.slice("/upload/".length));
+    } catch {
+      return Response.json({ error: "Invalid path" }, { status: 400 });
+    }
+    let maxBytes: number;
+    try {
+      maxBytes = uploadLimits(core).maxImageSize;
+    } catch (err) {
+      // uploadLimits fails loud on an unresolved bag; do not stream against undefined.
+      logger.warn(`[webui] upload ceiling unresolved: ${formatError(err)}`);
+      return Response.json({ error: "Upload ceiling unavailable" }, { status: 500 });
+    }
+    const declared = Number(req.headers.get("content-length") ?? "");
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      return Response.json(
+        { error: `upload is ${declared} bytes, over the ${maxBytes}-byte ceiling` },
+        { status: 413 },
+      );
+    }
+    if (req.body === null) {
+      return Response.json({ error: "upload needs a request body" }, { status: 400 });
+    }
+    const result = await uploadPayload(workspaceFor(core), rawPath, req.body, maxBytes);
+    if (result.error !== undefined) {
+      return Response.json({ error: result.error }, { status: 400 });
+    }
+    return Response.json({ path: result.path });
+  };
+
   // Optional extension routes: web-search mounts its DDG captcha solve page
   // here so challenges are solvable over the webui's existing port (and its
   // existing firewall/VPN reach) instead of a second server. The service is
@@ -400,6 +447,9 @@ export async function createWebuiServer(
 
       // Workspace file download for the file-tree menu (see downloadWorkspaceFile).
       "/download/*": downloadWorkspaceFile,
+
+      // Workspace file upload for the file-tree menu (see uploadWorkspaceFile).
+      "/upload/*": uploadWorkspaceFile,
 
       "/verify": async function (req: BunRequest) {
         const token = req.headers.get("x-hotdog-token");

@@ -7204,14 +7204,14 @@ describe("workbench file tree (real app wiring)", () => {
     rowBtn.dispatchEvent({ type: "contextmenu", currentTarget: rowBtn, clientX: 50, clientY: 50 } as unknown as Event);
     await tick();
     const items = els(".context-menu-item").map((i) => i.textContent);
-    expect(items).toEqual(["New file", "New folder", "Copy path"]);
+    expect(items).toEqual(["New file", "New folder", "Upload File", "Copy path"]);
     const copied: string[] = [];
     document.execCommand = (): boolean => {
       const ta = document.querySelector("textarea[readonly]") as unknown as { value: string } | null;
       if (ta) copied.push(ta.value);
       return true;
     };
-    els(".context-menu-item")[2]!.click();
+    els(".context-menu-item")[3]!.click();
     await tick();
     expect(copied).toEqual(["/rootA"]);
     expect(el("#copy-toast").textContent).toBe("Path copied");
@@ -7391,14 +7391,102 @@ describe("workbench file-tree row menu (write ops)", () => {
     promptAnswer = "renamed";
   });
 
-  it("menu grammar: root rows create+copy, dir rows create+rename+delete+copy, file rows rename+download+delete+copy", async () => {
+  it("menu grammar: root rows create+upload+copy, dir rows create+upload+rename+delete+copy, file rows rename+download+delete+copy", async () => {
     await openTreeFixture();
     await rowMenu("/rootA");
-    expect(els(".context-menu-item").map((i) => i.textContent)).toEqual(["New file", "New folder", "Copy path"]);
+    expect(els(".context-menu-item").map((i) => i.textContent)).toEqual(["New file", "New folder", "Upload File", "Copy path"]);
     await rowMenu("/rootA/src");
-    expect(els(".context-menu-item").map((i) => i.textContent)).toEqual(["New file", "New folder", "Rename", "Copy path", "Delete"]);
+    expect(els(".context-menu-item").map((i) => i.textContent)).toEqual(["New file", "New folder", "Upload File", "Rename", "Copy path", "Delete"]);
     await rowMenu("/rootA/run.sh");
     expect(els(".context-menu-item").map((i) => i.textContent)).toEqual(["Rename", "Download", "Copy path", "Delete"]);
+  });
+
+  /** The row-menu fixture, expanded: /rootA lists DIR_FIXTURE (expansion
+   *  is in-memory app state, so a filtered test run cannot rely on earlier
+   *  sections having opened it). */
+  async function openExpandedFixture(): Promise<void> {
+    await openTreeFixture();
+    if (!document.querySelector(".ft-dir")) {
+      clearSent();
+      (el(".ft-root .ft-row-btn") as HTMLElement).click();
+      await tick();
+      const req = sent<{ requestId: number; path?: string }>("listDir").find((r) => r.path === "/rootA")!;
+      ws.fireMessage({ type: "listDirResult", requestId: req.requestId, path: "/rootA", entries: DIR_FIXTURE });
+      await tick();
+    }
+  }
+
+  it("Upload File: the row click opens the shared picker; the pick POSTs to /upload and re-lists the dir", async () => {
+    await openExpandedFixture();
+    const input = el("#tree-upload-input");
+    let opened = 0;
+    (input as unknown as { click: () => void }).click = () => {
+      opened++;
+    };
+    await rowMenu("/rootA/src");
+    await pickMenuItem("Upload File");
+    expect(opened).toBe(1);
+    (input as unknown as { files: unknown[] }).files = [{ name: "notes.txt", type: "text/plain", size: 5 }];
+    clearSent();
+    const before = fetchLog.length;
+    input.dispatchEvent({ type: "change", currentTarget: input } as unknown as Event);
+    await tick();
+    await tick();
+    const posted = fetchLog.slice(before).find((f) => f.url.startsWith("/upload/"));
+    expect(posted).toBeDefined();
+    expect(posted!.url).toBe(`/upload/${encodeURIComponent("/rootA/src/notes.txt")}`);
+    expect(posted!.init?.method).toBe("POST");
+    expect((posted!.init?.headers as Record<string, string>)["x-hotdog-token"]).toBeTruthy();
+    // create follow-through: one listDir for the touched dir, no whole-tree re-open.
+    const refreshes = sent<{ requestId: number; path?: string }>("listDir");
+    expect(refreshes.map((r) => r.path)).toEqual(["/rootA/src"]);
+    // Answer + collapse: DIR_FIXTURE lists src inside src, so a surviving
+    // expanded src slot would recurse the render of a later fixture reply.
+    ws.fireMessage({
+      type: "listDirResult",
+      requestId: refreshes[0]!.requestId,
+      path: "/rootA/src",
+      entries: [{ name: "notes.txt", path: "/rootA/src/notes.txt", isDir: false, size: 5 }],
+    });
+    await tick();
+    expect(els(".ft-file .ft-name").map((n) => n.textContent)).toContain("notes.txt");
+    const srcBtn = els(".ft-row").find((r) => r.getAttribute("data-path") === "/rootA/src")?.querySelector(".ft-row-btn") as HTMLElement | undefined;
+    srcBtn!.click(); // collapse: no expanded src slot survives this test
+    await tick();
+  });
+
+  it("upload refusals ride the toast VERBATIM (server line); a cached collision is wire-silent", async () => {
+    await openExpandedFixture();
+    const input = el("#tree-upload-input");
+    (input as unknown as { click: () => void }).click = () => {};
+    const prevFetch = g.fetch;
+    g.fetch = async (url: unknown, init?: RequestInit) => {
+      fetchLog.push({ url: String(url), init });
+      return { status: 400, ok: false, json: async () => ({ error: "already exists: boom.bin" }) } as unknown as Response;
+    };
+    try {
+      await rowMenu("/rootA");
+      await pickMenuItem("Upload File");
+      (input as unknown as { files: unknown[] }).files = [{ name: "boom.bin", type: "", size: 8 }];
+      const before = fetchLog.length;
+      input.dispatchEvent({ type: "change", currentTarget: input } as unknown as Event);
+      await tick();
+      await tick();
+      expect(fetchLog.length).toBeGreaterThan(before);
+      expect(el("#copy-toast").textContent).toBe("already exists: boom.bin");
+
+      // cached-listing collision: said early, zero traffic.
+      await rowMenu("/rootA");
+      await pickMenuItem("Upload File");
+      (input as unknown as { files: unknown[] }).files = [{ name: "run.sh", type: "", size: 9 }];
+      const at = fetchLog.length;
+      input.dispatchEvent({ type: "change", currentTarget: input } as unknown as Event);
+      await tick();
+      expect(fetchLog.length).toBe(at);
+      expect(el("#copy-toast").textContent).toBe("already exists: run.sh");
+    } finally {
+      g.fetch = prevFetch;
+    }
   });
 
   it("Delete is confirm-gated; the refusal lands the parent refresh and closes the killed tabs", async () => {

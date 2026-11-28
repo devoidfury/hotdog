@@ -802,6 +802,11 @@ let messageListEl: HTMLElement | null = null;
 let inputAreaEl: HTMLElement | null = null;
 let contextMenuEl: HTMLDivElement | null = null;
 let fileInputEl: HTMLInputElement | null = null;
+// Upload picker for the file tree's "Upload File": one hidden input serves
+// every row; treeUploadDir holds the clicked dir until the pick lands
+// (cancel = no change event, so a stale dir just waits for the next click).
+let treeUploadEl: HTMLInputElement | null = null;
+let treeUploadDir: string | null = null;
 
 // Search input (sidebar). Uncontrolled: value lives in the DOM node, the atom
 // only mirrors it for highlight/results. Stable ref identity so the node is
@@ -944,6 +949,9 @@ const contextMenuRef = domRef<HTMLDivElement>((el) => {
 });
 const fileInputRef = domRef<HTMLInputElement>((el) => {
   fileInputEl = el;
+});
+const treeUploadRef = domRef<HTMLInputElement>((el) => {
+  treeUploadEl = el;
 });
 
 // Several atoms usually flip within one WS message (e.g. sessionInfo sets
@@ -2385,6 +2393,13 @@ function runFileTreeMenuAction(
       });
       return;
     }
+    case "upload":
+      treeUploadDir = path;
+      if (treeUploadEl !== null) {
+        treeUploadEl.value = "";
+        treeUploadEl.click();
+      }
+      return;
     case "rename": {
       const raw = prompt(`Rename ${baseName(path)} to:`, baseName(path));
       const name = validateEntryName(raw, parentOf(path));
@@ -2431,6 +2446,36 @@ function runFileTreeMenuAction(
       });
       return;
     }
+  }
+}
+
+/** "Upload File" landing: POST the raw bytes to /upload (auth rides the
+ *  header). Nothing is overwritten -- validateEntryName says a cached
+ *  collision early, the server's "already exists" rides the toast verbatim.
+ *  Success re-lists + expands the dir (the create follow-through). */
+async function onTreeUploadPicked(e: Event): Promise<void> {
+  const input = e.currentTarget as HTMLInputElement;
+  const picked = input.files?.[0];
+  input.value = ""; // keep the same file re-pickable after a refusal
+  const dir = treeUploadDir;
+  if (picked === undefined || dir === null) return;
+  const name = validateEntryName(picked.name, dir);
+  if (name === null) return;
+  const target = childOf(dir, name);
+  try {
+    const res = await fetch(`/upload/${encodeURIComponent(target)}`, {
+      method: "POST",
+      headers: { "x-hotdog-token": token ?? "" },
+      body: picked,
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as { error?: string } | null;
+      showOpNotice(body?.error ?? `upload failed: ${baseName(target)} (${res.status})`);
+      return;
+    }
+    refreshTreeSubtree(dir, true);
+  } catch {
+    showOpNotice(`upload failed: ${baseName(target)} -- server unreachable`);
   }
 }
 
@@ -4143,6 +4188,15 @@ function App() {
                   hidden
                   ref={fileInputRef}
                   onChange={onFilesPicked}
+                />
+                {/* Upload picker for the file tree's "Upload File"
+                    (shared by every row; see onTreeUploadPicked). */}
+                <input
+                  type="file"
+                  id="tree-upload-input"
+                  hidden
+                  ref={treeUploadRef}
+                  onChange={onTreeUploadPicked}
                 />
                 {/* Attachments ride the composer capability: refused
                     for a worker row server-side (N2) and meaningless in a

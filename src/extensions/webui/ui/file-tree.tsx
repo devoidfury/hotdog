@@ -375,21 +375,23 @@ export function forgetTreePath(s: FileTreeState, path: string): FileTreeState {
  *  wears). The plan is PURE so the grammar (which row kinds get which items,
  *  and in which order) is pinned without booting the app. */
 export interface FileTreeMenuPlanItem {
-  id: "newFile" | "newFolder" | "rename" | "download" | "copyPath" | "delete";
+  id: "newFile" | "newFolder" | "upload" | "rename" | "download" | "copyPath" | "delete";
   label: string;
   danger?: boolean;
 }
 
 /** The menu grammar per row kind. Roots are config, not content: no rename,
- *  no delete, no download (directories refuse at the route) -- they create
- *  and copy. Dirs create/rename/delete/copy. Files rename/delete/copy/
- *  download. Delete last (danger), Copy path second-last (the safe default
- *  the keyboard lands on). */
+ *  no delete, no download (directories refuse at the route) -- they create,
+ *  upload and copy. Dirs create/upload/rename/delete/copy. Files
+ *  rename/delete/copy/download. Upload lands a picked NEW file in the dir
+ *  (the app owns the POST; never overwrites). Delete last (danger), Copy
+ *  path second-last (the safe default the keyboard lands on). */
 export function fileTreeMenuPlan(kind: FileTreeRowKind): FileTreeMenuPlanItem[] {
   const items: FileTreeMenuPlanItem[] = [];
   if (kind !== "file") {
     items.push({ id: "newFile", label: "New file" });
     items.push({ id: "newFolder", label: "New folder" });
+    items.push({ id: "upload", label: "Upload File" });
   }
   if (kind !== "root") {
     items.push({ id: "rename", label: "Rename" });

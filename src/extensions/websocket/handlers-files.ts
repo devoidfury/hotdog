@@ -1,6 +1,8 @@
 // Workspace file listing, text reading, and the file ops for the webui
 // workbench (C2S listDir / readFile / createFile / createDir / renamePath /
-// deletePath / saveFile -> requestId-correlated S2C replies).
+// deletePath / saveFile -> requestId-correlated S2C replies). uploadPayload
+// serves the same family over HTTP (webui POST /upload, the twin of GET
+// /download): same confinement, raw streamed bytes.
 //
 // CONFINEMENT IS THE WHOLE BALLGAME: this is a web socket reaching the
 // filesystem. Hard rules:
@@ -39,7 +41,7 @@
 // one, is refused by resolveSafe itself with an honest error.
 
 import path from "node:path";
-import fsPromises from "node:fs/promises";
+import fsPromises, { type FileHandle } from "node:fs/promises";
 import type { Stats } from "node:fs";
 import { cwd } from "node:process";
 import { formatError } from "@core/error.ts";
@@ -510,6 +512,62 @@ export async function createPayload(
     if (code === "EEXIST") return { error: `already exists: ${display}` };
     if (code === "ENOENT") return { error: `parent directory not found: ${display}` };
     return { error: fsErrorMessage(e, display) };
+  }
+  return { path: resolved };
+}
+
+/**
+ * Land a NEW file from a streamed body (webui POST /upload, the write twin
+ * of GET /download: raw bytes, no base64, nothing rides the websocket
+ * frame cap). createPayload's gates (resolveSafe, landing dir, "wx"
+ * no-clobber). The byte ceiling counts WHILE streaming, so an oversized
+ * body neither completes nor buffers whole, and no partial file survives a
+ * refusal or an abort. Opaque bytes -- this is where binaries land.
+ */
+export async function uploadPayload(
+  workspace: Workspace,
+  rawPath: unknown,
+  body: ReadableStream<Uint8Array>,
+  maxBytes: number,
+): Promise<Partial<FileOpResultWire>> {
+  const display = String(rawPath);
+  let resolved: string;
+  try {
+    resolved = workspace.resolveSafe(rawPath as string);
+  } catch (e) {
+    return rejectionsAreHonest(e, display);
+  }
+  const landing = gateLandingDir(workspace, resolved);
+  if (landing !== null) return landing;
+  let handle: FileHandle | null = null;
+  let written = 0;
+  try {
+    handle = await fsPromises.open(resolved, "wx");
+    const reader = body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value !== undefined && value.byteLength > 0) {
+        written += value.byteLength;
+        if (written > maxBytes) {
+          // the finally sweep closes and unlinks: zero surviving bytes
+          return { error: `upload is over the ${maxBytes}-byte ceiling: ${display}` };
+        }
+        await handle.write(value);
+      }
+    }
+    await handle.close();
+    handle = null;
+  } catch (e) {
+    const code = (e as { code?: string } | null)?.code;
+    if (code === "EEXIST") return { error: `already exists: ${display}` };
+    if (code === "ENOENT") return { error: `parent directory not found: ${display}` };
+    return { error: fsErrorMessage(e, display) };
+  } finally {
+    if (handle !== null) {
+      await handle.close().catch(() => {});
+      await fsPromises.unlink(resolved).catch(() => {});
+    }
   }
   return { path: resolved };
 }

@@ -2,7 +2,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, afterAll } from "bun:test";
 import net from "node:net";
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, readFileSync, existsSync, lstatSync } from "node:fs";
 import { TMP_PARENT } from "../mocks/io.ts";
 import { join } from "node:path";
 import { createWebuiServer as createWebuiServerServed, attachSocketPeerIp } from "@extensions/webui/server.ts";
@@ -757,6 +757,205 @@ describe("webui download route", () => {
     expect(post.status).toBe(405);
 
     const garbage = await fetch(`${base}/download/%zz?token=${token}`);
+    expect(garbage.status).toBe(400);
+  });
+});
+
+// ── Workspace file upload route (POST /upload/<path>) ───────────────────────
+// Auth and confinement mirror /download + createPayload (pinned end-to-end
+// over real HTTP), plus the streaming byte ceiling.
+
+describe("webui upload route", () => {
+  let result: Awaited<ReturnType<typeof createWebuiServer>> | null = null;
+  let baseUrl = "";
+  let TMP = "";
+
+  beforeEach(async () => {
+    TMP = mkdtempSync(join(TMP_PARENT, "hotdog-ul-"));
+  });
+
+  afterEach(async () => {
+    if (result) {
+      result.server.stop(true);
+      result.wsServer.stopCleanupLoop();
+      result.authMiddleware.stopCleanup();
+      result = null;
+    }
+    rmSync(TMP, { recursive: true, force: true });
+  });
+
+  async function start(workspaceRoots: string[], maxImageSize?: number): Promise<string> {
+    const core = createMockCore();
+    core.resolved.workspaceRoots = workspaceRoots;
+    if (maxImageSize !== undefined) {
+      core.resolved.uploadLimits = { maxFileSize: 102400, maxImageSize, maxFiles: 10 };
+    }
+    result = await createWebuiServer(core, {
+      port: 0,
+      host: "127.0.0.1",
+      apiKey: "test-secret",
+      sessionTokenTtlMin: 60,
+    });
+    baseUrl = `http://127.0.0.1:${result.server.port}`;
+    return baseUrl;
+  }
+
+  async function getToken(base: string): Promise<string> {
+    const res = await fetch(`${base}/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ apiKey: "test-secret" }),
+    });
+    const { token } = await res.json();
+    return token as string;
+  }
+
+  /** Fixture: a root with a file, a dir, a deny hit (.ssh), an in-root link
+   *  to it (sshlink), and an OUTSIDE sibling with a sentinel. */
+  function fixture(): { root: string; outside: string } {
+    const root = join(TMP, "root");
+    const outside = join(TMP, "outside");
+    mkdirSync(join(root, "dir"), { recursive: true });
+    mkdirSync(join(root, ".ssh"), { recursive: true });
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(root, "a.txt"), "ORIGINAL\n");
+    writeFileSync(join(root, ".ssh", "id_ed25519"), "SENTINEL-SSH\n");
+    writeFileSync(join(outside, "out-secret.txt"), "SENTINEL-OUTSIDE\n");
+    symlinkSync(".ssh", join(root, "sshlink"));
+    return { root, outside };
+  }
+
+  it("auth parity with /download: anon and wrong-token get the 401 refusal, no bytes land", async () => {
+    const { root } = fixture();
+    const base = await start([root]);
+    const target = `${base}/upload/${encodeURIComponent(join(root, "up.txt"))}`;
+
+    const anon = await fetch(target, { method: "POST", body: "x" });
+    expect(anon.status).toBe(401);
+    expect((await anon.text()).includes("Unauthorized")).toBe(true);
+    expect(existsSync(join(root, "up.txt"))).toBe(false);
+
+    const wrong = await fetch(`${target}?token=nope`, { method: "POST", body: "x" });
+    expect(wrong.status).toBe(401);
+    expect(existsSync(join(root, "up.txt"))).toBe(false);
+
+    // Header auth works (the client's posture), and so does ?token=.
+    const token = await getToken(base);
+    const ok = await fetch(target, { method: "POST", headers: { "x-hotdog-token": token }, body: "header\n" });
+    expect(ok.status).toBe(200);
+    expect(readFileSync(join(root, "up.txt"), "utf8")).toBe("header\n");
+    const query = await fetch(`${base}/upload/${encodeURIComponent(join(root, "q.txt"))}?token=${token}`, {
+      method: "POST",
+      body: "query\n",
+    });
+    expect(query.status).toBeLessThan(300);
+    expect(readFileSync(join(root, "q.txt"), "utf8")).toBe("query\n");
+  });
+
+  it("lands a new file with the exact bytes and echoes the path", async () => {
+    const { root } = fixture();
+    const base = await start([root]);
+    const token = await getToken(base);
+    const res = await fetch(`${base}/upload/${encodeURIComponent(join(root, "dir", "new file.bin"))}?token=${token}`, {
+      method: "POST",
+      body: "BIN\x00BYTES",
+    });
+    expect(res.status).toBe(200);
+    expect((await res.json()).path).toBe(join(root, "dir", "new file.bin"));
+    expect(readFileSync(join(root, "dir", "new file.bin"), "latin1")).toBe("BIN\x00BYTES");
+  });
+
+  it("never clobbers: files, dirs and symlinks all refuse; the originals survive", async () => {
+    const { root } = fixture();
+    const base = await start([root]);
+    const token = await getToken(base);
+    const post = (p: string, body: string) =>
+      fetch(`${base}/upload/${encodeURIComponent(p)}?token=${token}`, { method: "POST", body });
+
+    const dup = await post(join(root, "a.txt"), "CLOBBER");
+    expect(dup.status).toBe(400);
+    expect((await dup.json()).error).toContain("already exists");
+    expect(readFileSync(join(root, "a.txt"), "utf8")).toBe("ORIGINAL\n");
+
+    const dir = await post(join(root, "dir"), "x");
+    expect(dir.status).toBe(400);
+    expect((await dir.json()).error).toContain("already exists");
+
+    const link = await post(join(root, "sshlink"), "x");
+    expect(link.status).toBe(400);
+    expect(lstatSync(join(root, "sshlink")).isSymbolicLink()).toBe(true);
+  });
+
+  it("containment: outside targets, ../ walks and the landing-dir gate all refuse", async () => {
+    const { root, outside } = fixture();
+    const base = await start([root]);
+    const token = await getToken(base);
+    const post = (p: string) =>
+      fetch(`${base}/upload/${encodeURIComponent(p)}?token=${token}`, { method: "POST", body: "x" });
+
+    expect((await post(join(outside, "drop.txt"))).status).toBe(400);
+    expect(existsSync(join(outside, "drop.txt"))).toBe(false);
+    expect((await post(join(root, "..", "escape.txt"))).status).toBe(400);
+
+    // The landing gate: both the direct .ssh spelling and the in-root
+    // link's lexical spelling (which resolveSafe alone would bless) refuse.
+    expect((await post(join(root, ".ssh", "drop.txt"))).status).toBe(400);
+    expect((await post(join(root, "sshlink", "drop.txt"))).status).toBe(400);
+    expect(existsSync(join(root, ".ssh", "drop.txt"))).toBe(false);
+
+    // Parents are never invented.
+    const missing = await post(join(root, "nope", "x.txt"));
+    expect(missing.status).toBe(400);
+    expect((await missing.json()).error).toContain("parent directory not found");
+  });
+
+  it("the ceiling refuses over-cap bodies -- declared up front, streamed mid-flight -- with zero surviving bytes", async () => {
+    const { root } = fixture();
+    const base = await start([root], 64);
+    const token = await getToken(base);
+
+    // Declared Content-Length over the cap: refused BEFORE the body reads.
+    const big = await fetch(`${base}/upload/${encodeURIComponent(join(root, "big.bin"))}?token=${token}`, {
+      method: "POST",
+      body: "x".repeat(65),
+    });
+    expect(big.status).toBe(413);
+    expect((await big.json()).error).toContain("over the 64-byte ceiling");
+    expect(existsSync(join(root, "big.bin"))).toBe(false);
+
+    // Chunked (no Content-Length): the streaming count catches it; the
+    // partial file is swept.
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new TextEncoder().encode("y".repeat(40)));
+        c.enqueue(new TextEncoder().encode("y".repeat(40)));
+        c.close();
+      },
+    });
+    const chunked = await fetch(`${base}/upload/${encodeURIComponent(join(root, "chunk.bin"))}?token=${token}`, {
+      method: "POST",
+      body: stream,
+    });
+    expect(chunked.status).toBe(400);
+    expect((await chunked.json()).error).toContain("over the 64-byte ceiling");
+    expect(existsSync(join(root, "chunk.bin"))).toBe(false);
+
+    // At the cap it lands.
+    const fits = await fetch(`${base}/upload/${encodeURIComponent(join(root, "fit.bin"))}?token=${token}`, {
+      method: "POST",
+      body: "z".repeat(64),
+    });
+    expect(fits.status).toBeLessThan(300);
+    expect(readFileSync(join(root, "fit.bin"), "utf8")).toBe("z".repeat(64));
+  });
+
+  it("non-POST refuses; a garbage path is a 400", async () => {
+    const { root } = fixture();
+    const base = await start([root]);
+    const token = await getToken(base);
+    const get = await fetch(`${base}/upload/${encodeURIComponent(join(root, "x.txt"))}?token=${token}`);
+    expect(get.status).toBe(405);
+    const garbage = await fetch(`${base}/upload/%zz?token=${token}`, { method: "POST", body: "x" });
     expect(garbage.status).toBe(400);
   });
 });

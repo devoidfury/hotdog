@@ -624,9 +624,9 @@ describe("post-write subtree ops", () => {
 });
 
 describe("fileTreeMenuPlan", () => {
-  it("root rows create+copy only; dir rows add rename/delete; file rows swap the create pair for download", () => {
-    expect(fileTreeMenuPlan("root").map((i) => i.id)).toEqual(["newFile", "newFolder", "copyPath"]);
-    expect(fileTreeMenuPlan("dir").map((i) => i.id)).toEqual(["newFile", "newFolder", "rename", "copyPath", "delete"]);
+  it("root rows create+upload+copy only; dir rows add rename/delete; file rows swap the create pair for download", () => {
+    expect(fileTreeMenuPlan("root").map((i) => i.id)).toEqual(["newFile", "newFolder", "upload", "copyPath"]);
+    expect(fileTreeMenuPlan("dir").map((i) => i.id)).toEqual(["newFile", "newFolder", "upload", "rename", "copyPath", "delete"]);
     expect(fileTreeMenuPlan("file").map((i) => i.id)).toEqual(["rename", "download", "copyPath", "delete"]);
     // Delete is the danger item and it rides LAST in every grammar.
     for (const kind of ["root", "dir", "file"] as const) {

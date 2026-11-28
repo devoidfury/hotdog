@@ -232,9 +232,10 @@ export class Agent implements AgentLike {
   /** True when the active profile is a manager (controls managerOnly tools). */
   managerProfile: boolean;
   /**
-   * Steering items queued for this agent, drained by #prepareIteration before
-   * every LLM call. Items still parked when the run ends are handed back to the
-   * owning bus (see takeUndeliveredSteering) instead of waiting for a future run.
+   * Steering items queued for this agent, drained by #drainSteering at the top
+   * of every loop iteration (and before the cap wrap-up call). Items still
+   * parked when the run ends are handed back to the owning bus (see
+   * takeUndeliveredSteering) instead of waiting for a future run.
    */
   steeringQueue: Array<{
     content: string | Array<Record<string, unknown>>;
@@ -423,13 +424,13 @@ export class Agent implements AgentLike {
 
   /**
    * Queue a steering message for the running (or about-to-run) agent.
-   * Drained before every LLM call in #prepareIteration, so it reaches the model mid-turn
+   * Drained by #drainSteering at the top of every loop iteration, so it reaches the model mid-turn
    * without landing between an assistant(tool_calls) message and its tool results.
    * This is the in-core append seam (sibling of the tool-result/system-notice appends);
    * user submission runs the INPUT pipeline first via MessageBus.enqueue(..., { steering: true });
    * task follow-ups use this seam directly (task agents have no bus).
    * `onDelivered` (optional) settles when the item leaves the steering seam:
-   * #prepareIteration fires it when the append reaches context -- "accepted"
+   * #drainSteering fires it when the append reaches context -- "accepted"
    * is a queue push; "delivered" is the model seeing it. When the agent is
    * idle the item never enters the queue at all (see the idle branch below):
    * it is handed straight to the host, and the callback settles at that
@@ -444,7 +445,7 @@ export class Agent implements AgentLike {
     onDelivered?: () => void,
     opts?: { source?: MessageSource },
   ): void {
-    // Idle handoff: with no run in flight there is no #prepareIteration to
+    // Idle handoff: with no run in flight there is no #drainSteering to
     // drain this item, and a parked item would only surface when some future
     // submission happened to start a run -- the steer-during-final-streaming
     // drop. Hand it to the owning bus as a normal queued turn instead
@@ -460,7 +461,7 @@ export class Agent implements AgentLike {
   }
 
   /**
-   * Take (and clear) steering items that no #prepareIteration drained --
+   * Take (and clear) steering items that no #drainSteering drained --
    * pushed while the loop was running, after its final drain (a submission
    * arriving during the final response's streaming has no LLM call left to
    * inject it before). The owning MessageBus calls this after every run and
@@ -564,6 +565,10 @@ export class Agent implements AgentLike {
         iteration++;
         this.iterationCount = iteration;
         turnEnded = false;
+
+        // Steering lands before this iteration's LLM call, at the driver
+        // boundary: the drain is not the step's job (see #drainSteering).
+        this.#drainSteering();
 
         const outcome = await this.#runIteration(iteration);
 
@@ -738,6 +743,11 @@ export class Agent implements AgentLike {
       content: `Iteration cap (${this.maxIterations}) reached; making one tools-off wrap-up call for a final summary.`,
     });
 
+    // Drain steering AFTER the harness notice append above, so a queued steer
+    // rides this summary request at the same position it always landed (see
+    // #drainSteering) -- never before the cap notice.
+    this.#drainSteering();
+
     try {
       const params = await this.#prepareIteration(this.iterationCount + 1);
       params.toolDefs = [];
@@ -768,23 +778,15 @@ export class Agent implements AgentLike {
     }
   }
 
-  async #prepareIteration(iteration: number): Promise<LlmRequestParams> {
-    // Self-heal the system prompt every iteration (cached no-op when unchanged).
-    // run() builds it once per turn, but a mid-run model switch clears it
-    // (model setter -> clearSystemPrompt) and the bus allows /model while a
-    // run is in flight -- without this backstop the rest of the turn would
-    // ship requests with no system message at all.
-    await this.ensureSystemPrompt();
-    await this.hooks.notifyHooks(HOOKS.TURN_START, {
-      turnIndex: iteration,
-      timestamp: Date.now(),
-      agent: this,
-      kind: this.#turnKind ?? "input",
-    });
-
-    if (this.cancelled) throw LlmError.Cancelled("Agent cancelled");
-    if (this.abortSignal?.aborted) throw LlmError.Cancelled("Agent aborted");
-
+  /**
+   * Drain steering items queued for this agent into context, one per message.
+   * Driver-owned (see run()): called at the top of every loop iteration
+   * before #runIteration, and by #wrapUpAfterCap AFTER its harness notice
+   * append -- so a steering message always lands after the previous tool
+   * result or the cap notice, never wedged between an assistant(tool_calls)
+   * message and its results.
+   */
+  #drainSteering(): void {
     while (this.steeringQueue.length > 0) {
       const { content: steering, onDelivered, source } = this.steeringQueue.shift()!;
       const harness = source === "harness";
@@ -810,6 +812,24 @@ export class Agent implements AgentLike {
       // "delivered" never leads the truth.
       onDelivered?.();
     }
+  }
+
+  async #prepareIteration(iteration: number): Promise<LlmRequestParams> {
+    // Self-heal the system prompt every iteration (cached no-op when unchanged).
+    // run() builds it once per turn, but a mid-run model switch clears it
+    // (model setter -> clearSystemPrompt) and the bus allows /model while a
+    // run is in flight -- without this backstop the rest of the turn would
+    // ship requests with no system message at all.
+    await this.ensureSystemPrompt();
+    await this.hooks.notifyHooks(HOOKS.TURN_START, {
+      turnIndex: iteration,
+      timestamp: Date.now(),
+      agent: this,
+      kind: this.#turnKind ?? "input",
+    });
+
+    if (this.cancelled) throw LlmError.Cancelled("Agent cancelled");
+    if (this.abortSignal?.aborted) throw LlmError.Cancelled("Agent aborted");
 
     let messages = this.buildMessages();
     const contextResult = await this.hooks.runHookPipeline<ContextHookResult | undefined, "context">(

@@ -7,7 +7,8 @@
 import { describe, it, expect } from "bun:test";
 import { HOOKS } from "@core/hooks.ts";
 import { AgentError, LlmError } from "@core/error.ts";
-import { buildStreamResponse, createFixture, MockLLMClient, simpleTool } from "../helpers.ts";
+import type { Message } from "@core/context/message.ts";
+import { buildStreamResponse, createFixture, MockLLMClient, MockTool, simpleTool } from "../helpers.ts";
 import { expectCompletion } from "../test-helpers.ts";
 
 /** Scripted client: each call throws the scripted Error or streams the
@@ -211,5 +212,93 @@ describe("Agent run-loop driver", () => {
     await expect(agent.run("Hi")).rejects.toThrow("system prompt boom");
     expect(turnEnds).toHaveLength(1);
     expect(turnEnds[0]!.reason).toBe("error");
+  });
+
+  // ── Steering drain (driver-owned #drainSteering) ─────────────────────────
+  // The steering queue is drained by the DRIVER at the top of each loop
+  // iteration (and inside #wrapUpAfterCap, after its harness notice append),
+  // never by the step. A steer pushed mid-tool-call parks until the NEXT
+  // iteration's drain, so it lands after the tool result -- never wedged
+  // between an assistant(tool_calls) message and its results.
+
+  it("a steer pushed inside a tool parks until the NEXT iteration's drain, after the tool result", async () => {
+    const steerer = new MockTool({
+      name: "steerer",
+      execute: async (_input, ctx) => {
+        const agent = (ctx as { get: (k: string) => unknown }).get("agent") as {
+          steer: (content: string) => void;
+        };
+        agent.steer("mid-tool steer");
+        return "steered";
+      },
+    });
+    const client = new ScriptedLLMClient([
+      toolCallSeq("steerer", "call_1"),
+      okSeq("reply"),
+    ]);
+    const { agent, toolRegistry } = createFixture({
+      mockLLM: client as unknown as MockLLMClient,
+    });
+    toolRegistry.register("steerer", steerer);
+
+    const result = await agent.run("Start");
+
+    expect(expectCompletion(result).content).toBe("reply");
+    expect(client.callCount).toBe(2);
+
+    // The SECOND request (iteration 2) must show the steer immediately after
+    // the tool result: the drain ran after the result was appended, never
+    // between assistant(tool_calls) and its results.
+    const req = client.lastMessages as Message[];
+    const roles = req.map((m) => m.role);
+    const toolIdx = roles.lastIndexOf("tool");
+    expect(toolIdx).toBeGreaterThanOrEqual(0);
+    expect(roles[toolIdx + 1]).toBe("user");
+    expect(req[toolIdx + 1]!.content as string).toBe("mid-tool steer");
+
+    // Same order in the final context: assistant(tool_calls) -> tool result ->
+    // steering user message -> assistant reply.
+    const all = agent.context.log.getAll();
+    const allRoles = all.map((m) => m.role);
+    const assistantIdx = allRoles.indexOf("assistant");
+    expect(allRoles[assistantIdx + 1]).toBe("tool");
+    expect(allRoles[assistantIdx + 2]).toBe("user");
+    expect(all[assistantIdx + 2]!.content as string).toBe("mid-tool steer");
+  });
+
+  it("the wrap-up drain lands steering after its harness notice, before the summary call", async () => {
+    const steerer = new MockTool({
+      name: "steerer",
+      execute: async (_input, ctx) => {
+        const agent = (ctx as { get: (k: string) => unknown }).get("agent") as {
+          steer: (content: string) => void;
+        };
+        agent.steer("steer at cap");
+        return "steered";
+      },
+    });
+    const client = new ScriptedLLMClient([
+      toolCallSeq("steerer", "call_1"),
+      okSeq("wrap summary"),
+    ]);
+    const { agent, toolRegistry } = createFixture({
+      mockLLM: client as unknown as MockLLMClient,
+      maxIterations: 1,
+    });
+    toolRegistry.register("steerer", steerer);
+
+    const result = await agent.run("Use the tool");
+
+    expect(expectCompletion(result).content).toBe("wrap summary");
+    expect(client.callCount).toBe(2); // iteration + one wrap-up call
+
+    // The wrap-up request must carry the harness cap notice FIRST, then the
+    // drained steer -- the drain happens after the notice append.
+    const req = client.lastMessages as Message[];
+    const roles = req.map((m) => m.role);
+    const noticeIdx = roles.lastIndexOf("harness");
+    expect(noticeIdx).toBeGreaterThanOrEqual(0);
+    expect(roles[noticeIdx + 1]).toBe("user");
+    expect(req[noticeIdx + 1]!.content as string).toBe("steer at cap");
   });
 });

@@ -189,6 +189,12 @@ interface EditorView {
    *  started). While set, drag moves apply boxSelect instead of extending
    *  the primary range. Cleared on mouseup/mousedown without alt+shift. */
   boxAnchor: { line: number; vcol: number } | null;
+  /** The drag's stable-identity document listeners (built once per path,
+   *  like the refs): beginDrag attaches them for the gesture's duration so
+   *  the pointer can leave the box, a mouseup anywhere ends the drag. The
+   *  viewport's own mousemove/mouseup props ride the same functions. */
+  dragMove: ((e: MouseEvent) => void) | null;
+  dragUp: (() => void) | null;
   /** The gutter width the caret X must clear: the painted caret resolves
    *  against position:relative `.editor-code` (which starts after the
    *  .file-ln gutter), while the hidden textarea is parked in the canvas.
@@ -268,7 +274,7 @@ const editorViews = new Map<string, EditorView>();
 function viewOf(path: string): EditorView {
   let v = editorViews.get(path);
   if (!v) {
-    v = { scrollTop: 0, viewportH: 0, vpTop: 0, vpLeft: 0, codeLeft: 0, gutterPx: 0, ta: null, composing: false, dragging: false, boxAnchor: null, repaint: null, vp: null, gotoOpen: false, gotoText: "", gotoEl: null, findOpen: false, findQuery: "", findRepl: "", findCase: false, findWord: false, findRegex: false, findCursor: 0, findFocus: null, queryEl: null, replEl: null, live: null, rows: new Map(), findCache: null, matchCache: null, vpRef: null, taRef: null, probeRef: null };
+    v = { scrollTop: 0, viewportH: 0, vpTop: 0, vpLeft: 0, codeLeft: 0, gutterPx: 0, ta: null, composing: false, dragging: false, boxAnchor: null, dragMove: null, dragUp: null, repaint: null, vp: null, gotoOpen: false, gotoText: "", gotoEl: null, findOpen: false, findQuery: "", findRepl: "", findCase: false, findWord: false, findRegex: false, findCursor: 0, findFocus: null, queryEl: null, replEl: null, live: null, rows: new Map(), findCache: null, matchCache: null, vpRef: null, taRef: null, probeRef: null };
     editorViews.set(path, v);
   }
   return v;
@@ -371,6 +377,90 @@ function rowAct(v: EditorView, next: TextBuffer): void {
   live.commit(live.session.path, { ...live.session, buffer: next });
 }
 
+// ── Drag session ────────────────────────────────────────────────────────────
+// While the button is held the pointer routinely leaves the editor box, and
+// listeners bound to the viewport stop hearing anything at its edge (a mouseup
+// out there used to leave the drag half-held forever). For the duration of a
+// drag the move/up listeners ride the DOCUMENT (the hold-to-talk idiom):
+// coordinates convert against the live viewport rect each move, the caret
+// clamps to the last valid line/column past the content edges, and a release
+// ANYWHERE -- outside the editor, outside the pane -- ends the drag. The
+// viewport's own mousemove/mouseup props ride the same two functions (the
+// test DOM never bubbles to document, and element-side moves keep their
+// currentTarget semantics); a stamp on the event keeps a real-browser move,
+// which reaches both attachments, applied exactly once.
+
+/** The per-path drag listeners, built on first use and kept on the view so
+ *  add/remove is by stable identity (the refs' pattern). They read only the
+ *  live slots -- a drag outlives the render that started it. */
+function dragHandlersOf(v: EditorView): { move: (e: MouseEvent) => void; up: () => void } {
+  if (v.dragMove === null) {
+    v.dragMove = (e: MouseEvent): void => {
+      if (!v.dragging || (e.buttons & 1) === 0) return;
+      const stamped = e as MouseEvent & { _hotdogDragged?: boolean };
+      if (stamped._hotdogDragged === true) return;
+      stamped._hotdogDragged = true;
+      const live = v.live;
+      if (live === null) return;
+      const buf = live.buf;
+      // The rects were measured at mount; a panel drag or a window scroll
+      // since then makes them stale, so re-read the viewport box every move.
+      // The event can now ride any element, so the viewport comes from the
+      // mount ref rather than currentTarget.
+      const node = v.vp;
+      if (node !== null) {
+        const rect = node.getBoundingClientRect();
+        if (rect.width > 0 || rect.height > 0) {
+          v.vpTop = rect.top;
+          v.vpLeft = rect.left;
+          // Every painted row shares one code origin, so the first painted
+          // row's rect IS the drag's x origin -- horizontal scroll included.
+          const code0 = node.querySelector(".editor-code") as unknown as HTMLElement | null;
+          if (code0) {
+            const cr = code0.getBoundingClientRect();
+            if (cr.width > 0) v.codeLeft = cr.left;
+          }
+        }
+      }
+      const cw = charWidth();
+      const y = e.clientY - v.vpTop + v.scrollTop;
+      const line = Math.max(0, Math.min(buf.lines.length - 1, Math.floor(y / EDIT_LINE_H)));
+      if (v.boxAnchor) {
+        // Alt+Shift+drag: the box REBUILDS every move from the anchor (a
+        // full boxSelect, never an incremental extend), clamped to each
+        // line's own length -- short lines never gain padding.
+        const vcol = Math.max(0, (e.clientX - v.codeLeft) / cw);
+        rowAct(v, boxSelect(buf, v.boxAnchor, { line, vcol }));
+        return;
+      }
+      // Past any edge the same mapping clamps: line to [0, last], column
+      // through colForX to the target line's own length.
+      const pos: Pos = { line, col: colForX(buf.lines[line] ?? "", e.clientX - v.codeLeft, cw) };
+      rowAct(v, extendSelTo(buf, pos));
+    };
+  }
+  if (v.dragUp === null) {
+    v.dragUp = (): void => {
+      endDrag(v);
+    };
+  }
+  return { move: v.dragMove, up: v.dragUp };
+}
+
+function beginDrag(v: EditorView): void {
+  v.dragging = true;
+  const { move, up } = dragHandlersOf(v);
+  document.addEventListener("mousemove", move);
+  document.addEventListener("mouseup", up);
+}
+
+function endDrag(v: EditorView): void {
+  v.dragging = false;
+  v.boxAnchor = null;
+  if (v.dragMove !== null) document.removeEventListener("mousemove", v.dragMove);
+  if (v.dragUp !== null) document.removeEventListener("mouseup", v.dragUp);
+}
+
 /** Row-vnode cache bound. Scrolling churns line numbers; entries outside
  *  the window are dropped when the map reaches this size (correctness
  *  never rides the cache -- a dropped entry just rebuilds). */
@@ -393,7 +483,12 @@ function vpRefOf(v: EditorView): (el: unknown) => void {
     v.vpRef = (el: unknown): void => {
       const node = el as HTMLElement | null;
       v.vp = node; // the jump path scrolls this node when the caret lands off-window
-      if (!node) return;
+      if (!node) {
+        // The box is gone: a drag that outlives the mount must not keep
+        // document listeners alive with nothing left to paint into.
+        endDrag(v);
+        return;
+      }
       const measure = (): void => {
         const r = node.getBoundingClientRect();
         if (r.width <= 0 && r.height <= 0) return; // zero-rect fallback
@@ -535,11 +630,6 @@ export function FileEditor(p: FileEditorProps): JsxChild {
     const result = findMatches(buf.lines, v.findQuery, findOptsOf(v));
     v.findCache = { lines: buf.lines, query: v.findQuery, cs: v.findCase, ww: v.findWord, rx: v.findRegex, result };
     return result;
-  };
-  // Click -> column: THE shared mapping (editor-buffer colForX), the exact
-  // inverse of the caret's xForCol below, so they cannot diverge.
-  const hitFromX = (x: number, line: number): Pos => {
-    return { line, col: colForX(buf.lines[line] ?? "", x, cw) };
   };
 
   // Caret pixel position (visual column -> px), both for the overlay and
@@ -731,51 +821,18 @@ export function FileEditor(p: FileEditorProps): JsxChild {
           e.preventDefault();
           v.ta?.focus();
           v.boxAnchor = null;
-          v.dragging = true;
+          beginDrag(v);
           act(docEnd(buf, e.shiftKey));
         }}
         onMousemove={(e: MouseEvent) => {
-          if (!v.dragging || (e.buttons & 1) === 0) return;
-          // The rects were measured at mount; a panel drag or a window
-          // scroll since then makes them stale, so re-read the viewport's
-          // box at the start of each drag move (the DOM the event rode on).
-          const node = e.currentTarget as unknown as HTMLElement;
-          const rect = node.getBoundingClientRect();
-          if (rect.width > 0 || rect.height > 0) {
-            v.vpTop = rect.top;
-            v.vpLeft = rect.left;
-            // The x origin rides the SAME live read, per move: every painted
-            // row shares one code origin, so the first painted row's rect IS
-            // the drag's origin -- through horizontal scroll included (a
-            // value captured at press time goes stale the moment the wheel
-            // turns).
-            const code0 = node.querySelector(".editor-code") as unknown as HTMLElement | null;
-            if (code0) {
-              const cr = code0.getBoundingClientRect();
-              if (cr.width > 0) v.codeLeft = cr.left;
-            }
-          }
-          const y = e.clientY - v.vpTop + v.scrollTop;
-          const line = Math.max(0, Math.min(total - 1, Math.floor(y / EDIT_LINE_H)));
-          if (v.boxAnchor) {
-            // Alt+Shift+drag: the box REBUILDS every move from the anchor
-            // (a full boxSelect, never an incremental extend), clamped to
-            // each line's own length -- short lines never gain padding.
-            const vcol = Math.max(0, (e.clientX - v.codeLeft) / cw);
-            act(boxSelect(buf, v.boxAnchor, { line, vcol }));
-            return;
-          }
-          const pos = hitFromX(e.clientX - v.codeLeft, line);
-          const cur = buf.sels[buf.primary] ?? buf.sels[0]!;
-          act({ ...buf, sels: buf.sels.map((r, i) => (i === buf.primary ? { anchor: cur.anchor, head: pos } : r)) });
+          // Element-side ride of a live drag: moves over the editor reach
+          // this prop, every other surface is heard by the document
+          // listener beginDrag attached (the event stamp inside dragMove
+          // keeps a real-browser move, which rides both, applied once).
+          if (v.dragging) v.dragMove?.(e);
         }}
         onMouseup={() => {
-          v.dragging = false;
-          v.boxAnchor = null;
-        }}
-        onMouseleave={() => {
-          v.dragging = false;
-          v.boxAnchor = null;
+          if (v.dragging) endDrag(v);
         }}
       >
         {/* The scroll spacer: total file height; the rendered rows ride the
@@ -863,7 +920,7 @@ export function FileEditor(p: FileEditorProps): JsxChild {
                       // x / cell width), then every move rebuilds the whole
                       // box from the anchor (never incremental).
                       v.boxAnchor = { line: n, vcol: Math.max(0, (e.clientX - left) / w) };
-                      v.dragging = true;
+                      beginDrag(v);
                       rowAct(v, boxSelect(now, v.boxAnchor, v.boxAnchor));
                       return;
                     }
@@ -877,7 +934,7 @@ export function FileEditor(p: FileEditorProps): JsxChild {
                       rowAct(v, altClickCaret(now, pos));
                       return;
                     }
-                    v.dragging = true;
+                    beginDrag(v);
                     rowAct(v, e.shiftKey ? extendSelTo(now, pos) : setCaret(now, pos));
                   }}
                   onDblclick={(e: MouseEvent) => {

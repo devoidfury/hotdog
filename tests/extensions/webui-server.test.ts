@@ -10,7 +10,7 @@ import { DDG_SOLVE_SERVICE } from "@extensions/web-search/index.ts";
 import { ServiceRegistry } from "@core/extensions/service-registry.ts";
 import { logger } from "@utils/logger.ts";
 import { LlmClient } from "@core/llm-client/client.ts";
-import { createMockCore as createBaseMockCore } from "../test-helpers.ts";
+import { createBaseMockCore } from "../test-helpers.ts";
 import { createRoleMappingRegistry } from "@core/extensions/role-mapping.ts";
 import { systemFirstRoleMapping, developerRoleMapping } from "@extensions/role-mapping-default/index.ts";
 

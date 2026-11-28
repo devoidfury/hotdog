@@ -709,8 +709,14 @@ describe("B6b live webSearch block (store publishes, one registration)", () => {
         },
       });
       // First search SEEDS the baseline silently (the boot posture is not a
-      // change) -- even though the block changed since registration.
-      await tool.execute(JSON.stringify({ query: "seed" }));
+      // change) -- even though the block changed since registration. The
+      // seed fetch is mocked like the rest of the test: the baseline is about
+      // the live-store read, not the network, and a live fetch makes identical
+      // coverage runs nondeterministic (the host can hang past bun's 5s
+      // per-test timeout under instrumentation).
+      await withMockFetch(() => jsonResponse({ results: [] }), async () => {
+        await tool.execute(JSON.stringify({ query: "seed" }));
+      });
       expect(liveLines(spy)).toEqual([]);
 
       const urls: string[] = [];

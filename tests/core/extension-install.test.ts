@@ -3,13 +3,15 @@
 // ordinary bundle dirs. Real temp dirs and real `bun add` runs (file: and
 // git+file: are offline), no mocks.
 
-import { describe, it, expect, afterEach } from "bun:test";
+import { describe, it, expect, afterEach, spyOn } from "bun:test";
 import fs from "node:fs/promises";
 import { existsSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import {
   classifyExtensionSpec,
+  ensureExtensionSourceDir,
   ensureInstallRoot,
   extensionsInstallRoot,
   installedExtensionDir,
@@ -17,7 +19,9 @@ import {
   npmInstallPolicy,
   runExtensionInstall,
   runExtensionList,
+  runExtensionUpdate,
 } from "@core/extensions/install.ts";
+import { logger } from "@utils/logger.ts";
 import {
   ExtensionLoader,
   getExtensionsToLoad,
@@ -123,6 +127,11 @@ describe("classifyExtensionSpec: npm needs the explicit prefix", () => {
     ["https://github.com/read-receipt/example-extension.git", "git", null],
     ["git@github.com:read-receipt/example-extension.git", "git", null],
     ["file:./local-bundle", "file", null],
+    // The explicit prefix, but an unparseable tail: still an npm request
+    // (bun judges it at install), just no name to match on for the lookup.
+    ["npm:a/b", "npm", null],
+    ["npm:foo@", "npm", null],
+    ["npm:@scope/name/extra", "npm", null],
   ];
   for (const [spec, kind, name] of cases) {
     it(`${spec} -> ${kind}`, () => {
@@ -297,5 +306,148 @@ describe("extension install / list runners", () => {
     expect(out.join("\n")).toContain("not installed");
     expect(out.join("\n")).toContain("hotdog extension install npm:@read-receipt/example-extension@1.0.0");
     expect(existsSync(extensionsInstallRoot())).toBe(false);
+  });
+
+  it("install runner: no specs prints the usage line and exits 1 (text and json)", async () => {
+    isolatedRoot("hotdog-dist-");
+    const { code, out } = await capture(() => runExtensionInstall({ specs: [], json: false }));
+    expect(code).toBe(1);
+    expect(out.join("\n")).toContain("usage: hotdog extension install <spec>...");
+    const j = await capture(() => runExtensionInstall({ specs: [], json: true }));
+    expect(j.code).toBe(1);
+    expect(JSON.parse(j.out.join("\n")).error).toContain("usage: hotdog extension install");
+  });
+
+  it("install runner: text output names the package and the load hint", async () => {
+    const root = isolatedRoot("hotdog-dist-");
+    const pkg = await makeFixturePkg("text-ext");
+    const spec = `file:${pkg}`;
+    const { code, out } = await capture(() => runExtensionInstall({ specs: [spec], json: false }));
+    expect(code).toBe(0);
+    expect(out.join("\n")).toContain("installed text-ext@1.2.3");
+    expect(out.join("\n")).toContain(`to load it, add "${spec}" to extensionPaths`);
+    expect(existsSync(path.join(root, "node_modules", "text-ext"))).toBe(true);
+  });
+
+  it("install runner: a failed install reports the error and still exits 1", async () => {
+    isolatedRoot("hotdog-dist-");
+    const { code, out } = await capture(() =>
+      runExtensionInstall({ specs: ["file:/no/such/bundle"], json: false }),
+    );
+    expect(code).toBe(1);
+    expect(out.join("\n")).toContain("file:/no/such/bundle");
+    expect(out.join("\n")).toContain("bun add");
+  });
+});
+
+describe("update runner (real bun update, offline file: tree)", () => {
+  it("nothing installed: prints the message and exits 0", async () => {
+    isolatedRoot("hotdog-dist-");
+    const { code, out } = await capture(() => runExtensionUpdate({ names: [], json: false }));
+    expect(code).toBe(0);
+    expect(out.join("\n")).toContain("nothing installed");
+  });
+
+  it("a file: tree is up to date: bun update reports no pin moves", async () => {
+    const root = isolatedRoot("hotdog-dist-");
+    const pkg = await makeFixturePkg("up-ext");
+    const spec = `file:${pkg}`;
+    await installExtensionSpec(spec, root);
+
+    const { code, out } = await capture(() =>
+      runExtensionUpdate({ names: ["npm:up-ext@1.0.0"], json: false }),
+    );
+    expect(code).toBe(0);
+    expect(out.join("\n")).toContain("up to date (recorded pins never move silently");
+    // The npm: spelling and a stray @version tail resolve to the package name.
+    expect(existsSync(path.join(root, "node_modules", "up-ext"))).toBe(true);
+  });
+
+  it("json: a no-change update reports an empty change list", async () => {
+    const root = isolatedRoot("hotdog-dist-");
+    const pkg = await makeFixturePkg("up-json");
+    await installExtensionSpec(`file:${pkg}`, root);
+
+    const { code, out } = await capture(() => runExtensionUpdate({ names: [], json: true }));
+    expect(code).toBe(0);
+    const env = JSON.parse(out.join("\n"));
+    expect(env.root).toBe(root);
+    expect(env.changes).toEqual([]);
+  });
+
+  it("a missing dependency fails the update loudly (exit 1)", async () => {
+    const root = isolatedRoot("hotdog-dist-");
+    await ensureInstallRoot(root);
+    // Rewrite the tree's package.json with a dependency that cannot resolve.
+    await fs.writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: "hotdog-extension-host", private: true, dependencies: { "gone-ext": "file:/no/such/dir" } }),
+    );
+    const { code, out } = await capture(() => runExtensionUpdate({ names: [], json: false }));
+    expect(code).toBe(1);
+    expect(out.join("\n")).toContain("bun update failed");
+  });
+});
+
+describe("install-root / tree edge paths", () => {
+  it("install root: the env override wins; without it the user-home tree is named", () => {
+    const prior = process.env.HOTDOG_EXTENSIONS_DIR;
+    try {
+      delete process.env.HOTDOG_EXTENSIONS_DIR;
+      expect(extensionsInstallRoot()).toBe(path.join(os.homedir(), ".hotdog", "extensions"));
+      process.env.HOTDOG_EXTENSIONS_DIR = "/env/override/root";
+      expect(extensionsInstallRoot()).toBe(path.resolve("/env/override/root"));
+    } finally {
+      if (prior === undefined) delete process.env.HOTDOG_EXTENSIONS_DIR;
+      else process.env.HOTDOG_EXTENSIONS_DIR = prior;
+    }
+  });
+
+  it("ensureInstallRoot warns when the sdk anchor cannot be symlinked (read-only parent)", async () => {
+    const root = isolatedRoot("hotdog-dist-");
+    await fs.mkdir(path.join(root, "node_modules", "@read-receipt"), { recursive: true });
+    await fs.chmod(path.join(root, "node_modules", "@read-receipt"), 0o555);
+    const warn = spyOn(logger, "warn").mockImplementation(() => {});
+    try {
+      await ensureInstallRoot(root);
+      expect(warn).toHaveBeenCalled();
+      const calls = warn.mock.calls.map((c) => String(c[0]));
+      expect(calls.join("\n")).toContain("could not anchor @read-receipt/hotdog");
+    } finally {
+      warn.mockRestore();
+      await fs.chmod(path.join(root, "node_modules", "@read-receipt"), 0o755);
+    }
+  });
+
+  it("ensureExtensionSourceDir installs on miss and returns the installed dir", async () => {
+    const root = isolatedRoot("hotdog-dist-");
+    const pkg = await makeFixturePkg("seam-ext");
+    const spec = `file:${pkg}`;
+    const info = spyOn(logger, "info").mockImplementation(() => {});
+    try {
+      const dir = await ensureExtensionSourceDir(spec);
+      expect(dir).toBe(path.join(root, "node_modules", "seam-ext"));
+      expect(info).toHaveBeenCalled();
+      // A second lookup is the offline hit: no install, same dir.
+      expect(await ensureExtensionSourceDir(spec)).toBe(dir);
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it("list text output: a broken package.json reads as version unknown, not a crash", async () => {
+    const root = isolatedRoot("hotdog-dist-");
+    // Hand-built tree: a dep whose package directory holds an unparseable
+    // manifest -- the list read degrades to "version unknown".
+    await fs.mkdir(path.join(root, "node_modules", "broken-ext"), { recursive: true });
+    await fs.writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: "hotdog-extension-host", private: true, dependencies: { "broken-ext": "file:./broken-ext" } }),
+    );
+    await fs.writeFile(path.join(root, "node_modules", "broken-ext", "package.json"), "{not json");
+    const { code, out } = await capture(() => runExtensionList({ json: false, extensionPaths: [] }));
+    expect(code).toBe(0);
+    expect(out.join("\n")).toContain("broken-ext");
+    expect(out.join("\n")).toContain("version unknown");
   });
 });

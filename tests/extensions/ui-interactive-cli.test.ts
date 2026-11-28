@@ -21,6 +21,7 @@ import {
   resumeUnansweredQuestions,
 } from "@extensions/ui-interactive-cli/index.ts";
 import { HOOKS } from "@core/hooks.ts";
+import { ACTIONS } from "@core/commands.ts";
 import { createCompletionService } from "@core/completion.ts";
 import { LlmClient } from "@core/llm-client/client.ts";
 import { runInteractiveSession } from "@extensions/ui-interactive-cli/index.ts";
@@ -1477,6 +1478,139 @@ describe("handleSlashCommand error handling", () => {
     restoreLog.mockRestore();
     expect(prompted).toBe(true);
     expect(consoleLogCalls).toContain("");
+  });
+});
+
+describe("handleSlashCommand branch coverage (UI-only and channel/fence routes)", () => {
+  function consoleCapture() {
+    const calls: string[] = [];
+    const restore = spyOn(console, "log").mockImplementation((msg: string) => {
+      calls.push(msg);
+    });
+    return { calls, restore };
+  }
+  function promptUi() {
+    let prompted = 0;
+    let closed = 0;
+    const ui = {
+      prompt: () => {
+        prompted++;
+      },
+      close: () => {
+        closed++;
+      },
+    } as never;
+    return { ui, prompted: () => prompted, closed: () => closed };
+  }
+
+  it("/help prints the help text and re-prompts", () => {
+    const c = consoleCapture();
+    const { ui, prompted } = promptUi();
+    handleSlashCommand("help", {} as never, {} as never, ui, () => {});
+    c.restore.mockRestore();
+    expect(prompted()).toBe(1);
+    expect(c.calls.join("\n")).toContain("/quit");
+  });
+
+  it("/quit closes the prompt and runs onQuit exactly once", () => {
+    const { ui, closed } = promptUi();
+    let quit = 0;
+    handleSlashCommand("quit", {} as never, {} as never, ui, () => {
+      quit++;
+    });
+    expect(closed()).toBe(1);
+    expect(quit).toBe(1);
+  });
+
+  it("/redraw without the split renderer names the gap and re-prompts", () => {
+    const c = consoleCapture();
+    const { ui, prompted } = promptUi();
+    handleSlashCommand("redraw", {} as never, {} as never, ui, () => {});
+    c.restore.mockRestore();
+    expect(prompted()).toBe(1);
+    expect(c.calls.join("\n")).toContain("/redraw needs the split renderer");
+  });
+
+  it("/sessions routes through the channel handler: success re-prompts, failure prints", async () => {
+    const c = consoleCapture();
+    const { ui, prompted } = promptUi();
+    let resolve: (() => void) | null = null;
+    const channel = {
+      handleChannelCommand: () =>
+        new Promise<void>((r) => {
+          resolve = r;
+        }),
+    } as never;
+    handleSlashCommand("sessions", {} as never, channel, ui, () => {});
+    expect(resolve).not.toBeNull();
+    resolve!();
+    await Promise.resolve();
+    expect(prompted()).toBe(1);
+
+    // Failure lands on the transcript, not an unhandled rejection.
+    const { ui: ui2, prompted: prompted2 } = promptUi();
+    const channel2 = {
+      handleChannelCommand: () => Promise.reject(new Error("boom")),
+    } as never;
+    handleSlashCommand("sessions", {} as never, channel2, ui2, () => {});
+    await Promise.resolve();
+    expect(prompted2()).toBe(1);
+    expect(c.calls.join("\n")).toContain("Command failed");
+    c.restore.mockRestore();
+  });
+
+  it("fence on an inline plane refuses loudly; no session prints the honest no-op", () => {
+    const c = consoleCapture();
+    const { ui, prompted } = promptUi();
+    const sm = {
+      sessionId: () => "s1",
+      getAgent: () => null,
+    } as never;
+    handleSlashCommand(
+      "fence on",
+      sm,
+      {} as never,
+      ui,
+      () => {},
+      { toolExec: "inline", execFence: "off" },
+    );
+    expect(prompted()).toBe(1);
+    expect(c.calls.join("\n")).toContain("/fence on refused");
+    c.restore.mockRestore();
+
+    // No active session: the toggle names the gap instead of touching state.
+    const c2 = consoleCapture();
+    const { ui: ui2, prompted: prompted2 } = promptUi();
+    const sm2 = { sessionId: () => null, getAgent: () => null } as never;
+    handleSlashCommand("fence on", sm2, {} as never, ui2, () => {}, { toolExec: "inline", execFence: "off" });
+    expect(prompted2()).toBe(1);
+    expect(c2.calls.join("\n")).toContain("Fence: no active session");
+    c2.restore.mockRestore();
+  });
+
+  it("fallback: a successful fork retargets the channel and enqueues the prompt", async () => {
+    const { ui, prompted } = promptUi();
+    const attached: string[] = [];
+    const switched: string[] = [];
+    const enqueued: string[] = [];
+    const sm = {
+      sessionId: () => "fork-session",
+      executeCommand: async () => ACTIONS.PROMPT,
+      enqueue: (id: string, text: string) => {
+        enqueued.push(`${id}:${text}`);
+      },
+    } as never;
+    const channel = {
+      attach: (id: string) => attached.push(id),
+      switchSession: (id: string) => switched.push(id),
+    } as never;
+    handleSlashCommand("fork hello", sm, channel, ui, () => {});
+    await Promise.resolve();
+    expect(attached).toEqual(["fork-session"]);
+    expect(switched).toEqual(["fork-session"]);
+    expect(enqueued).toEqual(["fork-session:hello"]);
+    // PROMPT action keeps the prompt surface quiet (no double prompt).
+    expect(prompted()).toBe(0);
   });
 });
 

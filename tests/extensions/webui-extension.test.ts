@@ -5,12 +5,12 @@ import { describe, it, expect } from "bun:test";
 import { create, webuiSurfaceChunk, markServingWebui } from "@extensions/webui/index.ts";
 import { HOOKS } from "@core/hooks.ts";
 import { logger } from "@utils/logger.ts";
-import { createMockCore, createMockRegistry } from "../test-helpers.ts";
+import { createBaseMockCore, createMockRegistry } from "../test-helpers.ts";
 import { ServiceRegistry } from "@core/extensions/service-registry.ts";
 
 describe("WebUI Extension", () => {
   it("registers the 'webui' subcommand with correct metadata", async () => {
-    const core = createMockCore() as any;
+    const core = createBaseMockCore() as any;
     const ext = create(core);
 
     const registry = createMockRegistry() as any;

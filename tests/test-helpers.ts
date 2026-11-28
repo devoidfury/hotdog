@@ -44,13 +44,19 @@ export function createMockRegistry(): {
 }
 
 /**
- * Create a mock core context for extension tests.
+ * Create a SHALLOW mock core context for extension tests: hooks, config,
+ * resolved, toolRegistry, extensions, and a service registry -- nothing more.
  * `resolved` overrides are merged over the defaults; any other core member
  * (e.g. `createLlmClient`) can be passed through as-is.
  * Usage:
- *   const core = createMockCore({ hooks, config: { webui: { port: 3000 } } });
+ *   const core = createBaseMockCore({ hooks, config: { webui: { port: 3000 } } });
+ *
+ * This is NOT tests/helpers.ts's createMockCore (the full CoreContext-shaped
+ * double from tests/mocks/fixtures.ts). The webui suites wrap this base with
+ * webui-specific config/resolved and would break on the full double's shape,
+ * so the name says "base": import this one only when a shallow bag is wanted.
  */
-export function createMockCore(
+export function createBaseMockCore(
   overrides: Partial<{
     hooks: { notifyHooks?: () => void; notifyHooksAsync?: () => Promise<void> } | null;
     config: Record<string, unknown>;

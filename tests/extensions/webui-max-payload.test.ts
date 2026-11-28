@@ -11,7 +11,7 @@ import { createWebuiServer as createWebuiServerServed } from "@extensions/webui/
 import type { createWsServer } from "@extensions/websocket/server.ts";
 import { C2S, S2C } from "@extensions/websocket/protocol.ts";
 import { LlmClient } from "@core/llm-client/client.ts";
-import { createMockCore as createBaseMockCore } from "../test-helpers.ts";
+import { createBaseMockCore } from "../test-helpers.ts";
 import { createRoleMappingRegistry } from "@core/extensions/role-mapping.ts";
 import {
   systemFirstRoleMapping,

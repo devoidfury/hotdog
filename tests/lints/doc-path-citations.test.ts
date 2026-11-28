@@ -9,7 +9,10 @@
 //
 // Rules:
 // - Scope: root docs + docs/**. Postmortems are excluded on purpose: they
-//   describe states that were deliberately removed.
+//   describe states that were deliberately removed. Reviews are excluded the
+//   same way: a review is meta-analysis, not navigation -- it cites paths
+//   that were removed, renamed, or only planned, so a strict existence check
+//   would block the document the review process itself produces.
 // - A citation is a token starting at a repo root (`src/`, `docs/`, ...) or a
 //   tsconfig path alias (`@core/`, ...), not preceded by a word char, dot or
 //   slash (so `/bin/sh` and `https://host/docs/x` are not citations).
@@ -32,7 +35,7 @@ const DOC_FILES = [
   "README.md",
   "SECURITY.md",
   ...Array.from(new Glob("docs/**/*.md").scanSync({ cwd: ROOT })),
-].filter((f) => !f.startsWith("docs/postmortems/"));
+].filter((f) => !f.startsWith("docs/postmortems/") && !f.startsWith("docs/reviews/"));
 
 /** The four tsconfig path aliases, as directory prefixes. */
 const ALIASES: Array<[string, string]> = [

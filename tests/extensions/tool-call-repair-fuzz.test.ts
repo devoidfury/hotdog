@@ -259,12 +259,11 @@ describe("tool-call-repair grammar fuzz", () => {
         // Unknown names must report unknown; known names must validate cleanly or with a schema
         // error -- never throw, never hand malformed JSON downstream.
         const outcome = await registry.validateToolArgs(call.function.name, call.function.arguments);
-        if (outcome !== null && typeof outcome !== "string") {
-          expect(outcome).toBeTypeOf("string");
-        }
+        // validateToolArgs returns string | null (schema message or clean);
+        // anything else is a protocol regression. Assert the union directly.
+        expect(outcome === null || typeof outcome === "string").toBe(true);
       }
     }
-    expect(true).toBe(true); // the invariant is "no throw"; explicit anchor for the reader
   });
 });
 

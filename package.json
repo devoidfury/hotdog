@@ -28,7 +28,7 @@
     "start": "bun bin/hotdog",
     "loud-test": "bun test --parallel",
     "test": "HOTDOG_LOG_LEVEL=error HOTDOG_LOG_TARGET=none bun test --only-failures --parallel",
-    "coverage": "HOTDOG_LOG_LEVEL=error HOTDOG_LOG_TARGET=none bun test --only-failures --coverage",
+    "coverage": "HOTDOG_LOG_LEVEL=error HOTDOG_LOG_TARGET=none bun test --only-failures --coverage --parallel",
     "check": "bun check",
     "gen-fixtures": "bun evals/tools/prepare.ts"
   },

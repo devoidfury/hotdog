@@ -37,9 +37,10 @@ jobs:
       - name: "Install bun"
         run: examples/docker/bun-install.sh "$BUN_VERSION"
 
-      - name: "Run tests"
-        run: bun run loud-test
-
+      # No separate `bun run loud-test` step: the coverage run below executes
+      # the same full suite (with --parallel), so a plain pass would only
+      # double the job. Failures print via --only-failures; the annotate step
+      # catches the silent coverageThreshold gate.
       - name: "Run tests with coverage"
         shell: bash
         run: |

@@ -1476,3 +1476,74 @@ describe("engine: enableRuntimeTimeouts toggle", () => {
     expect(log.at(-1)!.ev).toBe("finished");
   });
 });
+
+
+describe("engine: attempt-failed turns release the backing task", () => {
+  it("node attempt-failed: interruptTask fires and the run settles failed", async () => {
+    const dir = freshDir();
+    const { port, spawned } = makeManualPort();
+    const workflow = wf(`
+      version: 1
+      name: rel-node
+      description: node infra fail releases its task
+      nodes:
+        - id: a
+          accept:
+            files: [out.txt]
+            maxAttempts: 1
+    `);
+    const runP = new WorkflowRun({
+      workflow,
+      runId: "rel-node",
+      runDir: dir,
+      tasks: port,
+      enableRuntimeTimeouts: false,
+    }).run();
+    await settle(() => spawned.length === 1, "spawn");
+    spawned[0]!.endTurn({ status: "failed", result: "infra boom" });
+    const summary = await runP;
+    expect(summary.outcome).toBe("failed");
+    // The attempt-failed branch must release (interruptTask), never abandon
+    // the task it spawned: this is the regression guard for the parked-task
+    // drop (engine.ts attempt-failed disposition).
+    expect(spawned[0]!.interrupts).toBe(1);
+  });
+
+  it("judge attempt-failed: interruptTask fires on the judge task", async () => {
+    const dir = freshDir();
+    const { port, spawned } = makeManualPort();
+    const workflow = wf(`
+      version: 1
+      name: rel-judge
+      description: judge infra fail releases its task
+      nodes:
+        - id: p
+          accept:
+            files: [out.txt]
+            judge: j
+            maxAttempts: 1
+        - id: j
+          dependsOn: [p]
+          accept:
+            files: [j.verdict]
+            maxAttempts: 1
+    `);
+    const runP = new WorkflowRun({
+      workflow,
+      runId: "rel-judge",
+      runDir: dir,
+      tasks: port,
+      enableRuntimeTimeouts: false,
+    }).run();
+    await settle(() => spawned.length === 1, "producer spawn");
+    writeFile(dir, "out.txt", "artifact");
+    writeFile(dir, "p.verdict", "pass");
+    spawned[0]!.endTurn({ status: "completed", result: "p pointer-summary" });
+    await settle(() => spawned.length === 2, "judge spawn");
+    spawned[1]!.endTurn({ status: "failed", result: "judge infra boom" });
+    const summary = await runP;
+    expect(summary.outcome).toBe("failed");
+    // The judge attempt-failed branch releases the judge's backing task too.
+    expect(spawned[1]!.interrupts).toBe(1);
+  });
+});

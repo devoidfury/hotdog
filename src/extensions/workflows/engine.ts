@@ -570,8 +570,14 @@ export class WorkflowRun {
         return;
       }
       if (turn.status !== "completed") {
+        // Release, never abandon: interruptTask terminates a backing task that
+        // is still live (an abandoned queued warm turn, a race window), and is
+        // a no-op when the manager's finalizeTurn already ended the
+        // non-completed turn terminal. Either way the engine does not drop a
+        // task it spawned without releasing it -- the invariant every other
+        // terminal path here follows.
+        this.#releaseTask(nr);
         task = null;
-        nr.task = null;
         critique = null;
         if (nr.runtimeKilled) {
           this.#settleNode(nr, "failed", this.#maxRuntimeDetail(nr));
@@ -806,7 +812,9 @@ export class WorkflowRun {
         return { kind: "cancel" };
       }
       if (turn.status !== "completed") {
-        jnr.task = null;
+        // Release-never-abandon, same as the node attempt-failed branch:
+        // interruptTask on the judge's backing task (no-op if already terminal).
+        this.#releaseTask(jnr);
         continue; // judge attempts are cold; their failures are infra noise
       }
       const g = await this.#evaluateGate(jn, true);

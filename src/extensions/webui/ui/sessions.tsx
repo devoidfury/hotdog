@@ -861,6 +861,7 @@ export function Sidebar(p: SidebarProps) {
           lives in app.tsx; hidden by CSS in the mobile drawer media query. */}
       <div
         id="sidebar-resize"
+        className="vertical-resize-handle"
         role="separator"
         aria-orientation="vertical"
         aria-label="Resize sidebar"

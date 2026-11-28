@@ -58,62 +58,60 @@ describe("resize seams ride off the scrollbar track (styles.css)", () => {
   });
 
   it("hit pads widen OUTWARD only (left:0), never back across the border over the track", () => {
-    for (const sel of ["#sidebar-resize::after", "#workbench-resize::after", "#tree-col-resize::after"]) {
-      expect(bodies(sel).length).toBeGreaterThan(0);
-      for (const body of bodies(sel)) {
-        expect(body).toContain("left: 0;");
-        expect(body).not.toContain("-4px");
-      }
+    // ONE shared pad rule on the seam class -- no per-handle geometry can
+    // drift back a track-eating width.
+    const pads = bodies(".vertical-resize-handle::after");
+    expect(pads.length).toBe(1);
+    for (const body of pads) {
+      expect(body).toContain("left: 0;");
+      expect(body).not.toContain("-4px");
     }
-    // The dock pad is the tree pad (one shared rule) -- pin the pairing so
-    // the dock cannot regain a track-eating pad through a split rule.
-    expect(CSS).toMatch(/#dock-resize::after,\s*#tree-col-resize::after\s*\{/);
+    for (const sel of ["#sidebar-resize::after", "#workbench-resize::after", "#dock-resize::after", "#tree-col-resize::after"]) {
+      expect(bodies(sel).length).toBe(0);
+    }
   });
 
   it("the strips keep their full hit geometry (6px + col-resize) despite the slimmer paint", () => {
-    for (const sel of ["#sidebar-resize", "#workbench-resize", "#dock-resize", "#tree-col-resize"]) {
-      // dock/tree share their base rule (width lives there, answering under
-      // the tree name); sidebar/workbench carry it on their own rules.
-      const owner = sel === "#dock-resize" ? "#tree-col-resize" : sel;
-      expect(some(owner, "width: 6px")).toBe(true);
-      expect(some(owner, "cursor: col-resize")).toBe(true);
-    }
+    expect(some(".vertical-resize-handle", "width: 6px")).toBe(true);
+    expect(some(".vertical-resize-handle", "cursor: col-resize")).toBe(true);
+    // The pairing gate (both dock seams still share their release rules).
     expect(CSS).toMatch(/#dock-resize,\s*#tree-col-resize\s*\{/);
   });
 });
 
 describe("resize seam highlight is a 2px line, not a 6px slab (styles.css)", () => {
-  // Hover shares each drag rule (compound selector, one body).
-  const activeStates = [
+  const dragStates = [
     "body.sidebar-resizing #sidebar-resize",
     "body.workbench-resizing #workbench-resize",
     "body.workbench-resizing #dock-resize",
     "body.sidebar-resizing #tree-col-resize",
   ];
 
-  it("hover/drag paint a 2px accent-soft line at the border edge", () => {
-    for (const sel of activeStates) {
-      expect(bodies(sel).length).toBeGreaterThan(0);
-      for (const body of bodies(sel)) {
-        expect(body).toContain(SEAM_LINE);
-        expect(body).not.toContain("background: var(--accent-soft);");
-      }
-    }
+  it("hover/drag paint a 2px accent-soft line at the border edge (one shared rule)", () => {
+    // The shared compound rule: hover + every handle's drag state.
+    const soft = [...CSS.matchAll(/([^{}]*)\{([^}]*)\}/g)].find((m) =>
+      m[1]!.includes(".vertical-resize-handle:hover"),
+    );
+    expect(soft).toBeDefined();
+    for (const s of dragStates) expect(soft![1]!).toContain(s);
+    expect(soft![2]!).toContain(SEAM_LINE);
+    expect(soft![2]!).not.toContain("background: var(--accent-soft);");
   });
 
-  it("focus-visible paints the SAME line at full accent -- no outline box around the invisible strip", () => {
+  it("the invisible strips carry no focus ring; focus-visible paints the line at full accent", () => {
+    expect(some(".vertical-resize-handle", "outline: none")).toBe(true);
+    const focus = bodies(".vertical-resize-handle:focus-visible");
+    expect(focus.length).toBe(1);
+    expect(focus[0]).toContain(SEAM_LINE);
+    expect(focus[0]).toContain("var(--accent)");
+    // No per-handle focus rules survive -- the class is the only home.
     for (const sel of [
       "#sidebar-resize:focus-visible",
       "#workbench-resize:focus-visible",
       "#dock-resize:focus-visible",
       "#tree-col-resize:focus-visible",
     ]) {
-      expect(bodies(sel).length).toBeGreaterThan(0);
-      for (const body of bodies(sel)) {
-        expect(body).toContain(SEAM_LINE);
-        expect(body).toContain("var(--accent)");
-        expect(body).not.toContain("outline");
-      }
+      expect(bodies(sel).length).toBe(0);
     }
   });
 });

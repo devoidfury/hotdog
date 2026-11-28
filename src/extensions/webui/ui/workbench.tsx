@@ -306,6 +306,7 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
           nearEdge (see app.tsx workbenchPanel): drag LEFT to grow. */}
       <div
         id="workbench-resize"
+        className="vertical-resize-handle"
         role="separator"
         aria-orientation="vertical"
         aria-label="Resize workbench width"
@@ -329,6 +330,7 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
       {pinned && p.treeResize ? (
         <div
           id="tree-col-resize"
+          className="vertical-resize-handle"
           role="separator"
           aria-orientation="vertical"
           aria-label="Resize workspace tree width"

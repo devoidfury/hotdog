@@ -4421,6 +4421,7 @@ function App() {
         {editorMode ? (
           <div
             id="dock-resize"
+            className="vertical-resize-handle"
             role="separator"
             aria-orientation="vertical"
             aria-label="Resize the right dock"

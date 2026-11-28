@@ -642,25 +642,33 @@ body {
     display: none;
 }
 
-/* Sidebar resize handle: the 6px strip starts AT the right border and
-   extends onto the (non-scrolling) chat side -- a straddling strip would
-   cover the session list's 6px scrollbar track (which sits inside the
-   sidebar) and a thumb press would land on the handle instead. The ::after
-   hit pad widens OUTWARD only (left:0), keeping a ~14px target off the
-   track. Keyboard-operable (onSidebarResizeKey in app.tsx). */
-#sidebar-resize {
+/* ── Vertical resize seams (shared) ───────────────────────────────────────
+   Every col-resize handle (#sidebar-resize, #workbench-resize,
+   #tree-col-resize, #dock-resize) shares this geometry: the 6px strip
+   starts AT the border it owns and extends onto the (non-scrolling) side
+   -- a straddling strip would cover the neighbor's 6px scrollbar track and
+   a thumb press would land on the handle instead -- and the ::after hit
+   pad widens OUTWARD only (left:0), keeping a ~14px target off the track.
+   The only paint is a 2px line at the border edge (a full 6px slab reads
+   as a layout edge; the line names the seam without pretending to be one):
+   accent-soft on hover/drag, full accent on keyboard focus. outline: none
+   -- the browser's default focus ring would box an invisible strip; the
+   accent line IS the focus indicator. Per-id rules carry only the anchor
+   (left/right) and the shape gates; every handle is keyboard-operable
+   (role="separator" + the panel's own key handlers). */
+.vertical-resize-handle {
     position: absolute;
     top: 0;
-    right: -6px;
     width: 6px;
     height: 100%;
     cursor: col-resize;
     background: transparent;
     touch-action: none;
     z-index: 10;
+    outline: none;
 }
 
-#sidebar-resize::after {
+.vertical-resize-handle::after {
     content: "";
     position: absolute;
     top: 0;
@@ -669,16 +677,21 @@ body {
     right: -8px;
 }
 
-/* The highlight is a 2px line at the border edge (a full 6px slab reads as
-   a layout edge; the line names the seam without pretending to be one).
-   focus-visible paints the same line at full strength, no outline box. */
-#sidebar-resize:hover,
+.vertical-resize-handle:hover,
+body.sidebar-resizing #tree-col-resize,
+body.workbench-resizing #dock-resize,
+body.workbench-resizing #workbench-resize,
 body.sidebar-resizing #sidebar-resize {
     background: linear-gradient(var(--accent-soft), var(--accent-soft)) left/2px 100% no-repeat;
 }
 
-#sidebar-resize:focus-visible {
+.vertical-resize-handle:focus-visible {
     background: linear-gradient(var(--accent), var(--accent)) left/2px 100% no-repeat;
+}
+
+/* Sidebar: the session list scrolls, so the strip rides the chat side. */
+#sidebar-resize {
+    right: -6px;
 }
 
 body.sidebar-resizing {
@@ -3408,38 +3421,10 @@ body.logs-resizing .sidebar-header-resize {
 }
 
 /* Left-edge handle: the sidebar's strip one border over. nearEdge means the
-   drag grows LEFT (the seam flips the sign); visuals are the house match. */
+   drag grows LEFT (the seam flips the sign); the chat scrolls, so the strip
+   rides the workbench side. Geometry: .vertical-resize-handle. */
 #workbench-resize {
-    position: absolute;
-    top: 0;
     left: 0;
-    width: 6px;
-    height: 100%;
-    cursor: col-resize;
-    background: transparent;
-    touch-action: none;
-    z-index: 10;
-}
-
-/* Same idiom as #sidebar-resize: the strip starts at the border and rides
-   the WORKBENCH side -- the chat's scrollbar track sits just outside this
-   edge -- and the hit pad widens outward only. Highlight: 2px line. */
-#workbench-resize::after {
-    content: "";
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    left: 0;
-    right: -8px;
-}
-
-#workbench-resize:hover,
-body.workbench-resizing #workbench-resize {
-    background: linear-gradient(var(--accent-soft), var(--accent-soft)) left/2px 100% no-repeat;
-}
-
-#workbench-resize:focus-visible {
-    background: linear-gradient(var(--accent), var(--accent)) left/2px 100% no-repeat;
 }
 
 body.workbench-resizing {
@@ -3455,25 +3440,18 @@ body.workbench-resizing {
    - #dock-resize: the editor dock BLOCK's seam (editorDockPanel) at the
      block's LEFT border (geometry = #workbench-resize; nearEdge: drag LEFT
      grows), a child of #workspace-row anchored from its RIGHT edge.
-   DISPLAY-NONE by default, released by a min-width block; on phones CSS
-   owns the sizes, so the handles would be inert (offsetParent guard). */
+   Geometry/hit pad/paint: .vertical-resize-handle. DISPLAY-NONE by
+   default, released by a min-width block; on phones CSS owns the sizes, so
+   the handles would be inert (offsetParent guard). */
 #dock-resize,
 #tree-col-resize {
     display: none;
-    position: absolute;
-    top: 0;
-    width: 6px;
-    height: 100%;
-    cursor: col-resize;
-    background: transparent;
-    touch-action: none;
-    z-index: 10;
 }
 
 #dock-resize {
-    /* The block is the last D pixels of the row. Same doctrine as
-       #sidebar-resize: the strip starts AT the border and rides the dock
-       side, clear of the chat's scrollbar track just left of it. */
+    /* The block is the last D pixels of the row. The strip starts AT the
+       border and rides the dock side, clear of the chat's scrollbar track
+       just left of it. */
     right: calc(var(--editor-dock-width, 720px) - 6px);
 }
 
@@ -3492,34 +3470,6 @@ body.workbench-resizing {
     #tree-col-resize {
         display: block;
     }
-}
-
-#dock-resize::after,
-#tree-col-resize::after {
-    content: "";
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    left: 0;
-    right: -8px;
-}
-
-#dock-resize:hover,
-body.workbench-resizing #dock-resize {
-    background: linear-gradient(var(--accent-soft), var(--accent-soft)) left/2px 100% no-repeat;
-}
-
-#dock-resize:focus-visible {
-    background: linear-gradient(var(--accent), var(--accent)) left/2px 100% no-repeat;
-}
-
-#tree-col-resize:hover,
-body.sidebar-resizing #tree-col-resize {
-    background: linear-gradient(var(--accent-soft), var(--accent-soft)) left/2px 100% no-repeat;
-}
-
-#tree-col-resize:focus-visible {
-    background: linear-gradient(var(--accent), var(--accent)) left/2px 100% no-repeat;
 }
 
 /* Tab strip: scrolls sideways instead of overflowing; the active tab lifts

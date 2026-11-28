@@ -589,6 +589,9 @@ function SearchPanel(p: {
         <input
           id="search-input"
           className="search-input"
+          data-bwignore="true"
+          data-1p-ignore="true"
+          data-lpignore="true"
           type="text"
           placeholder="Search logs…"
           autocomplete="off"

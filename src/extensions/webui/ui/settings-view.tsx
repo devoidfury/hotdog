@@ -1088,6 +1088,9 @@ function SettingsControl({ row, ui }: { row: ConfigKeyEntryWire; ui: RowUI }) {
       <span className="settings-edit settings-edit-secret-wrap">
         <input
           className="settings-edit-input settings-edit-secret"
+          data-bwignore="true"
+          data-1p-ignore="true"
+          data-lpignore="true"
           type="password"
           value=""
           placeholder="set a new value (never shown)"
@@ -1128,6 +1131,9 @@ function SettingsControl({ row, ui }: { row: ConfigKeyEntryWire; ui: RowUI }) {
       <span className="settings-edit settings-edit-json-wrap">
         <textarea
           className="settings-edit-input settings-edit-json"
+          data-bwignore="true"
+          data-1p-ignore="true"
+          data-lpignore="true"
           rows={6}
           spellcheck="false"
           aria-label={`New JSON value for ${row.key}`}
@@ -1253,6 +1259,9 @@ function SettingsControl({ row, ui }: { row: ConfigKeyEntryWire; ui: RowUI }) {
         <input
           key={`${row.key}:${shown}`}
           className="settings-edit-input settings-step-value"
+          data-bwignore="true"
+          data-1p-ignore="true"
+          data-lpignore="true"
           type="number"
           value={shown}
           min={edit.minimum}
@@ -1284,6 +1293,9 @@ function SettingsControl({ row, ui }: { row: ConfigKeyEntryWire; ui: RowUI }) {
         <textarea
           key={`${row.key}:${shown}`}
           className="settings-edit-input settings-edit-longtext"
+          data-bwignore="true"
+          data-1p-ignore="true"
+          data-lpignore="true"
           rows={textRows}
           spellcheck="false"
           aria-label={`Value for ${row.key}`}
@@ -1315,6 +1327,9 @@ function SettingsControl({ row, ui }: { row: ConfigKeyEntryWire; ui: RowUI }) {
       <input
         key={`${row.key}:${shown}`}
         className="settings-edit-input"
+        data-bwignore="true"
+        data-1p-ignore="true"
+        data-lpignore="true"
         type="text"
         value={shown}
         placeholder={
@@ -1608,6 +1623,9 @@ function ListBlock({ chrome, elements, ui }: { chrome: ConfigKeyEntryWire; eleme
               ) : (
                 <input
                   className="settings-list-add-input"
+                  data-bwignore="true"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
                   type={addEdit?.writeOnly === true ? "password" : isNum ? "number" : "text"}
                   placeholder={addEdit?.writeOnly === true ? "new value (never shown)" : "new value"}
                   autocomplete={addEdit?.writeOnly === true ? "new-password" : undefined}
@@ -1909,6 +1927,9 @@ function ProviderAddControl({ adding, busy, error, onAdd, onCommit, onCancel }: 
         <span className="settings-provider-add-row">
           <input
             className="settings-provider-add-input"
+            data-bwignore="true"
+            data-1p-ignore="true"
+            data-lpignore="true"
             type="text"
             placeholder="new provider name"
             aria-label="New provider name"
@@ -2321,6 +2342,9 @@ export function SettingsViewer({
             <div className="settings-search-wrap">
               <input
                 className={`settings-search${query !== "" ? " settings-search-filled" : ""}`}
+                data-bwignore="true"
+                data-1p-ignore="true"
+                data-lpignore="true"
                 type="search"
                 placeholder="Search settings"
                 aria-label="Search settings"

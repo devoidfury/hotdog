@@ -845,6 +845,9 @@ export function FileEditor(p: FileEditorProps): JsxChild {
         <div className="editor-canvas" style={{ height: `${total * EDIT_LINE_H}px` }}>
           <textarea
             className="editor-input"
+            data-bwignore="true"
+            data-1p-ignore="true"
+            data-lpignore="true"
             aria-label={`Editing ${p.path}`}
             spellcheck="false"
             autocorrect="off"
@@ -1062,6 +1065,9 @@ export function FileEditor(p: FileEditorProps): JsxChild {
               >
                 <input
                   className="editor-goto-input editor-find-query"
+                  data-bwignore="true"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
                   style={{ width: "18ch" }}
                   type="text"
                   placeholder="Find"
@@ -1132,6 +1138,9 @@ export function FileEditor(p: FileEditorProps): JsxChild {
                 </button>
                 <input
                   className="editor-goto-input editor-find-replace"
+                  data-bwignore="true"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
                   style={{ width: "18ch" }}
                   type="text"
                   placeholder="Replace"
@@ -1219,6 +1228,9 @@ export function FileEditor(p: FileEditorProps): JsxChild {
         {v.gotoOpen ? (
           <input
             className="editor-goto-input"
+            data-bwignore="true"
+            data-1p-ignore="true"
+            data-lpignore="true"
             type="text"
             aria-label="Go to line: N, or N:col (both 1-based)"
             spellcheck="false"

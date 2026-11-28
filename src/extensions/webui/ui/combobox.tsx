@@ -318,6 +318,9 @@ export function ComboboxPopup(): JsxChild {
       <input
         type="text"
         className="combobox-filter"
+        data-bwignore="true"
+        data-1p-ignore="true"
+        data-lpignore="true"
         ref={filterRef}
         placeholder="Type to filter"
         aria-label={`${entry.label} filter`}

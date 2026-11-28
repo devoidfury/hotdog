@@ -356,6 +356,9 @@ export function ThemeEditor({
             <>
               <input
                 className="theme-name"
+                data-bwignore="true"
+                data-1p-ignore="true"
+                data-lpignore="true"
                 type="text"
                 placeholder="New theme name"
                 aria-label="New theme name"

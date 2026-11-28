@@ -733,6 +733,46 @@ describe("webui download route", () => {
     }
   });
 
+  it("inline mode: the image allowlist gets its real type inline; all else stays an attachment", async () => {
+    const root = join(TMP, "root");
+    mkdirSync(root);
+    writeFileSync(join(root, "shot.png"), "\x89PNG-not-really\n");
+    writeFileSync(join(root, "notes.txt"), "text\n");
+    const base = await start([root]);
+    const token = await getToken(base);
+
+    const pngSize = readFileSync(join(root, "shot.png")).byteLength;
+    const img = await fetch(`${base}/download/${encodeURIComponent(join(root, "shot.png"))}?token=${token}&inline=1`);
+    expect(img.status).toBe(200);
+    expect(img.headers.get("content-type")).toBe("image/png");
+    expect(img.headers.get("content-disposition")).toContain("inline;");
+    expect(img.headers.get("x-content-type-options")).toBe("nosniff");
+    // The viewer's foot probe: HEAD on the same URL must answer size +
+    // mtime (Content-Length is Bun's, Last-Modified the route's own).
+    expect(img.headers.get("content-length")).toBe(String(pngSize));
+    const head = await fetch(`${base}/download/${encodeURIComponent(join(root, "shot.png"))}?token=${token}&inline=1`, { method: "HEAD" });
+    expect(head.status).toBe(200);
+    expect(head.headers.get("content-length")).toBe(String(pngSize));
+    expect(head.headers.get("last-modified")).not.toBeNull();
+    expect(Number.isNaN(Date.parse(head.headers.get("last-modified")!))).toBe(false);
+
+    // Without inline=1 the SAME image keeps the old attachment shape (the
+    // tree's Download item cannot silently turn into a viewer response).
+    const plain = await fetch(`${base}/download/${encodeURIComponent(join(root, "shot.png"))}?token=${token}`);
+    expect(plain.headers.get("content-type")).toContain("application/octet-stream");
+    expect(plain.headers.get("content-disposition")).toContain("attachment;");
+
+    // inline=1 on a non-allowlisted extension is ignored, never a way to
+    // get arbitrary bytes rendered inline.
+    const txt = await fetch(`${base}/download/${encodeURIComponent(join(root, "notes.txt"))}?token=${token}&inline=1`);
+    expect(txt.headers.get("content-type")).toContain("application/octet-stream");
+    expect(txt.headers.get("content-disposition")).toContain("attachment;");
+
+    // inline never bypasses auth: the 401 stays before any byte.
+    const anon = await fetch(`${base}/download/${encodeURIComponent(join(root, "shot.png"))}?inline=1`);
+    expect(anon.status).toBe(401);
+  });
+
   it("refuses a DIRECTORY (400) and 404s a valid-but-missing path", async () => {
     const root = join(TMP, "root");
     mkdirSync(join(root, "dir"), { recursive: true });

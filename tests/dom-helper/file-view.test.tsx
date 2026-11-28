@@ -15,6 +15,9 @@ import {
   moreFileView,
   applyReadFile,
   setFileViewLang,
+  fileViewImageFailed,
+  fileViewImageInfo,
+  formatBytes,
   retargetFileView,
   forgetFileViews,
   guessLang,
@@ -23,6 +26,8 @@ import {
   revealLine,
   type FileViewsState,
 } from "@extensions/webui/ui/file-view.tsx";
+import { formatDateTime } from "@extensions/webui/ui/sessions.tsx";
+import { imageInlineMime } from "@extensions/websocket/protocol.ts";
 import { FileEditor } from "@extensions/webui/ui/editor.tsx";
 import { getTokenizer, registerTokenizer } from "@utils/syntax/index.ts";
 import { bufferFromContent, type EditorSession } from "@extensions/webui/ui/editor-buffer.ts";
@@ -453,9 +458,9 @@ describe("viewer rendering", () => {
     // Reload re-reads the BYTES; the chosen paint rides through.
     const r = reloadFileView(s, PATH);
     expect(r.state.views[PATH]!.lang).toBe("go");
-    const s2 = applyReadFile(r.state, r.fetch.requestId, {
+    const s2 = applyReadFile(r.state, r.fetch!.requestId, {
       type: "readFileResult",
-      requestId: r.fetch.requestId,
+      requestId: r.fetch!.requestId,
       path: PATH,
       content: "echo one\necho two",
     });
@@ -821,3 +826,174 @@ describe("viewer row vnode cache", () => {
     expect(host.querySelector(`.file-line[data-line="4200"]`)).toBe(row4200);
     expect(host.querySelector(`.file-line[data-line="4500"]`)).toBe(last);
   });
+
+// ── Image tabs (server allowlist, <img> body, honest failure) ───────────────
+
+describe("image tabs", () => {
+  const IMG = "/rootA/shots/Screenshot_20261118_1.png";
+
+  function renderImage(props: {
+    path?: string;
+    view: FileViewsState["views"][string] | undefined;
+    imageUrl?: (p: string, v: number) => string;
+    onImageError?: (p: string) => void;
+    onImageLoaded?: (p: string, w: number, h: number) => void;
+  }): HTMLElement {
+    const host = document.createElement("div");
+    current = mount(
+      <FileView
+        path={props.path ?? IMG}
+        view={props.view}
+        onReload={noop}
+        onMore={noop}
+        onLang={noop}
+        imageUrl={props.imageUrl}
+        onImageError={props.onImageError}
+        onImageLoaded={props.onImageLoaded}
+      />,
+      host as unknown as DomNode,
+    );
+    return host.querySelector(".file-view") as unknown as HTMLElement;
+  }
+
+  const renderStatus = (view: FileViewsState["views"][string] | undefined): Element | null =>
+    renderImage({ view, imageUrl: () => "/download/x.png?inline=1" }).querySelector(".file-view-status");
+
+  it("imageInlineMime: the allowlist answers; unknown, absent and dotfile extensions say nothing", () => {
+    expect(imageInlineMime("a/b/shot.PNG")).toBe("image/png"); // case-insensitive
+    expect(imageInlineMime("photo.jpeg")).toBe("image/jpeg");
+    expect(imageInlineMime("icon.svg")).toBe("image/svg+xml");
+    expect(imageInlineMime("anim.gif")).toBe("image/gif");
+    expect(imageInlineMime("pic.webp")).toBe("image/webp");
+    expect(imageInlineMime("legacy.bmp")).toBe("image/bmp");
+    expect(imageInlineMime("no-image.txt")).toBeUndefined();
+    expect(imageInlineMime("LICENSE")).toBeUndefined();
+    expect(imageInlineMime(".env.png")).toBeDefined(); // ".env.png" IS a png
+    expect(imageInlineMime(".png")).toBeUndefined(); // dotfile, not an extension
+    expect(imageInlineMime("/win\\path\\shot.png")).toBe("image/png");
+  });
+
+  it("open mints a READY entry with no wire fetch; reload re-mints a fresh cache-buster", () => {
+    const o = openFileView(emptyFileViews(), IMG);
+    expect(o.fetch).toBeNull();
+    expect(o.state.views[IMG]?.status).toBe("ready");
+    expect(o.state.views[IMG]?.imageV).toBe(1);
+    expect(o.state.pending).toEqual({}); // nothing asked of the wire
+    const again = openFileView(o.state, IMG);
+    expect(again.state).toBe(o.state); // reopen stays idempotent
+    const r = reloadFileView(o.state, IMG);
+    expect(r.fetch).toBeNull();
+    expect(r.state.views[IMG]?.imageV).toBe(2);
+    expect(r.state.pending).toEqual({});
+  });
+
+  it("renders the <img> on the inline URL -- no rows, no chooser, status leads with the type", () => {
+    const view = openFileView(emptyFileViews(), IMG).state.views[IMG]!;
+    const root = renderImage({
+      view,
+      imageUrl: (p, v) => `/download/${encodeURIComponent(p)}?inline=1&v=${v}`,
+    });
+    const img = root.querySelector(".file-view-image");
+    expect(img).not.toBeNull();
+    expect(img!.getAttribute("src")).toContain(encodeURIComponent(IMG));
+    expect(img!.getAttribute("src")).toContain("inline=1&v=1");
+    expect(root.querySelector(".file-view-rows")).toBeNull();
+    expect(root.querySelector(".file-view-lang")).toBeNull();
+    // Only the type is known before the <img> and the HEAD probe answer.
+    expect(text(root.querySelector(".file-view-status"))).toBe("PNG");
+    // The foot bar is still the chrome: reload rides it.
+    expect(root.querySelector(".file-view-bar .file-bar-reload")).not.toBeNull();
+  });
+
+  it("formatBytes: raw B under 1 KiB, then binary KiB/MiB", () => {
+    expect(formatBytes(0)).toBe("0 B");
+    expect(formatBytes(74)).toBe("74 B");
+    expect(formatBytes(1023)).toBe("1023 B");
+    expect(formatBytes(1024)).toBe("1.0 KiB");
+    expect(formatBytes(40 * 1024)).toBe("40.0 KiB");
+    expect(formatBytes(1024 * 1024)).toBe("1.0 MiB");
+    expect(formatBytes(Math.round(3.25 * 1024 * 1024))).toBe("3.3 MiB");
+  });
+
+  it("foot facts merge piecewise; the line says only what has landed", () => {
+    let s = openFileView(emptyFileViews(), IMG).state;
+    const view = () => s.views[IMG]!;
+    // Nothing yet: type alone.
+    expect(text(renderStatus(view()))).toBe("PNG");
+    // Dimensions from the loaded <img>.
+    s = fileViewImageInfo(s, IMG, 1, { w: 1200, h: 800 });
+    expect(text(renderStatus(view()))).toBe("PNG \u00b7 1200\u00d7800");
+    // Size and mtime from the HEAD probe: full bar, the user's order.
+    const mtime = Date.parse("2026-11-28T10:15:00");
+    s = fileViewImageInfo(s, IMG, 1, { size: 40746, mtime });
+    expect(text(renderStatus(view()))).toBe(
+      `PNG \u00b7 1200\u00d7800 \u00b7 39.8 KiB \u00b7 ${formatDateTime(mtime)}`,
+    );
+    // A merge never drops the earlier pieces.
+    expect(view().img).toEqual({ w: 1200, h: 800, size: 40746, mtime });
+  });
+
+  it("stale mints and dead entries drop foot facts (same state object)", () => {
+    let s = openFileView(emptyFileViews(), IMG).state;
+    const s1 = fileViewImageInfo(s, IMG, 99, { size: 10 }); // wrong mint
+    expect(s1).toBe(s);
+    s = fileViewImageFailed(s, IMG, "image could not be loaded");
+    expect(fileViewImageInfo(s, IMG, 1, { w: 2, h: 2 })).toBe(s); // errored stays honest
+    expect(fileViewImageInfo(s, "/nope/x.png", 1, { w: 2, h: 2 })).toBe(s);
+    // Reload mints fresh: facts land again on the new version.
+    s = reloadFileView(s, IMG).state;
+    const s2 = fileViewImageInfo(s, IMG, s.views[IMG]!.imageV!, { size: 74 });
+    expect(s2.views[IMG]!.img).toEqual({ size: 74 }); // the failed view's pieces did not ride
+  });
+
+  it("the loaded <img> hands its natural size to the app seam", () => {
+    const view = openFileView(emptyFileViews(), IMG).state.views[IMG]!;
+    const seen: Array<[string, number, number]> = [];
+    const root = renderImage({
+      view,
+      imageUrl: () => "/download/x.png?inline=1",
+      onImageLoaded: (p, w, h) => seen.push([p, w, h]),
+    });
+    const img = root.querySelector(".file-view-image")!;
+    img.dispatchEvent({
+      type: "load",
+      currentTarget: { naturalWidth: 800, naturalHeight: 600 },
+    } as unknown as Event);
+    expect(seen).toEqual([[IMG, 800, 600]]);
+  });
+
+  it("a failed load marks the entry honest; reload retries through a fresh mint", () => {
+    let s = openFileView(emptyFileViews(), IMG).state;
+    const errs: string[] = [];
+    const root = renderImage({
+      view: s.views[IMG]!,
+      imageUrl: () => "/download/x.png?inline=1",
+      onImageError: (p) => errs.push(p),
+    });
+    const img = root.querySelector(".file-view-image") as unknown as HTMLElement;
+    img.dispatchEvent({ type: "error" } as unknown as Event);
+    expect(errs).toEqual([IMG]);
+    s = fileViewImageFailed(s, IMG, "image could not be loaded");
+    expect(s.views[IMG]!.status).toBe("error");
+    expect(fileViewImageFailed(s, IMG, "again")).toBe(s); // already-error: same state
+    const failed = renderImage({
+      view: s.views[IMG]!,
+      imageUrl: () => "/download/x.png?inline=1",
+      onImageError: noop,
+    });
+    expect(failed.querySelector(".file-view-image")).toBeNull();
+    expect(text(failed.querySelector(".file-view-error"))).toContain("could not be loaded");
+    expect(text(failed.querySelector(".file-view-status"))).toBe("unread");
+    // Reload is the retry: a fresh image mint, not a text read.
+    const r = reloadFileView(s, IMG);
+    expect(r.fetch).toBeNull();
+    expect(r.state.views[IMG]!.status).toBe("ready");
+    expect(r.state.views[IMG]!.imageV).toBe(2);
+  });
+
+  it("svg counts as an image; a renamed-to-text path still answers text reads", () => {
+    const s = openFileView(emptyFileViews(), "/a/icon.svg").state;
+    expect(s.views["/a/icon.svg"]?.status).toBe("ready");
+    expect(openFileView(emptyFileViews(), "/a/icon.svg.txt").fetch).not.toBeNull();
+  });
+});

@@ -56,6 +56,20 @@ describe("file viewer: head is pure sheet, chrome rides the foot (styles.css)", 
     expect(body).toContain("border-top: 1px solid var(--border)");
   });
 
+  it("the foot bar is ANCHORED at the foot in every state, sheet or no sheet", () => {
+    // The loading / error / no-view renders emit no flex-growing rows
+    // above the bar; without the auto margin it piles up under the note
+    // at the head (the screenshot tell).
+    expect(declarations(".file-view-bar")).toContain("margin-top: auto");
+  });
+
+  it("the image sheet takes the rows' flex seat (foot bar still rides the bottom)", () => {
+    const body = declarations(".file-view-image-wrap");
+    expect(body).toContain("flex: 1 1 auto");
+    expect(body).toContain("min-height: 0");
+    expect(declarations(".file-view-image")).toContain("object-fit: contain");
+  });
+
   it("the syntax chooser ghosts at rest and flags overrides with the accent", () => {
     expect(declarations(".file-view-lang")).toContain("background: transparent");
     expect(declarations(".file-view-lang.is-overridden")).toContain("color: var(--accent)");

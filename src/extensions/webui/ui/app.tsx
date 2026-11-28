@@ -61,6 +61,7 @@ import { Combobox, ComboboxPopup, comboboxAtom } from "./combobox.tsx";
 import type { SearchHitWire, ConfigSnapshotResultWire, SetConfigKeyResultWire, ListDirResultWire, ReadFileResultWire, FileOpResultWire } from "./chat.ts";
 import {
   compareLogRowsDesc,
+  imageInlineMime,
   type ConfigKeyEditWire,
   type EditConfigListResultWire,
   type LogListCursorWire,
@@ -98,6 +99,8 @@ import {
   moreFileView,
   applyReadFile,
   setFileViewLang,
+  fileViewImageFailed,
+  fileViewImageInfo,
   retargetFileView,
   forgetFileViews,
   guessLang,
@@ -105,6 +108,7 @@ import {
   type FileViewEntry,
   type FileViewsState,
   type FileFetch,
+  type ImageFootInfo,
 } from "./file-view.tsx";
 import { FileEditor, loadShowWs, saveShowWs } from "./editor.tsx";
 import {
@@ -2071,9 +2075,14 @@ const baseName = (p: string): string => p.split(/[/\\]/).pop() || p;
  *  idempotent by path). Also wired to tab activation: a tab whose view went
  *  missing re-requests rather than staring at the pending note forever. */
 function ensureFileView(path: string): void {
-  const { state, fetch } = openFileView(fileViewsAtom(), path);
+  const prior = fileViewsAtom();
+  const { state, fetch } = openFileView(prior, path);
   fileViewsAtom(state);
   dispatchFileFetch(fetch);
+  // A freshly minted image view (no prior mint for it) gets its foot probe;
+  // activation of an existing entry (same mint) rides the facts it has.
+  const imageV = state.views[path]?.imageV;
+  if (imageV !== undefined && imageV !== prior.views[path]?.imageV) fetchImageMeta(path, imageV);
   // A CACHED ready view never gets a reply to trigger maintainEditor, so
   // activation is its "open editable" hook (zero traffic, the base mtime
   // survived the close). A fresh fetch bails on status/loading here and
@@ -2116,6 +2125,53 @@ function dispatchFileFetch(fetch: FileFetch | null): void {
   if (fetch) chat?.readFile(fetch.requestId, fetch.path, fetch.offset);
 }
 
+/** Inline image bytes for the viewer's <img>: the SAME /download route the
+ *  tree's Download item uses (same auth, same resolveSafe gate), with
+ *  ?inline=1 flipping the disposition for the server's image allow-list.
+ *  The version is the entry's mint (reload mints a new one), which busts
+ *  the browser cache without churning the src -- and the fetch -- on every
+ *  re-render. */
+function fileImageUrl(path: string, version: number): string {
+  return `/download/${encodeURIComponent(path)}?token=${encodeURIComponent(token ?? "")}&inline=1&v=${version}`;
+}
+
+/** <img> load failure (401, 404, undecodable bytes): honest one-liner
+ *  through the viewer's own error channel; the foot bar's reload retries. */
+function onFileImageError(path: string): void {
+  fileViewsAtom(fileViewImageFailed(fileViewsAtom(), path, "image could not be loaded -- reload to retry."));
+}
+
+/** Image foot facts the <img> cannot know: one HEAD on the same inline URL
+ *  reads Content-Length and Last-Modified (both ride the route's response).
+ *  Silent on failure -- the <img> itself is the honest reporter, and a foot
+ *  with two pieces beats one that lied about three. The mint drops replies
+ *  for superseded views. */
+function fetchImageMeta(path: string, version: number): void {
+  fetch(fileImageUrl(path, version), { method: "HEAD" })
+    .then((res) => {
+      if (!res.ok) return;
+      const size = Number(res.headers.get("content-length"));
+      const lm = res.headers.get("last-modified");
+      const mtime = lm !== null ? Date.parse(lm) : NaN;
+      const patch: ImageFootInfo = {};
+      if (Number.isFinite(size) && size >= 0) patch.size = size;
+      if (Number.isFinite(mtime)) patch.mtime = mtime;
+      if (Object.keys(patch).length > 0) {
+        fileViewsAtom(fileViewImageInfo(fileViewsAtom(), path, version, patch));
+      }
+    })
+    .catch(() => {});
+}
+
+/** The loaded <img>'s natural size is the only place the dimensions live;
+ *  same numbers, same state object (no re-render for a no-op). */
+function onFileImageLoaded(path: string, w: number, h: number): void {
+  const entry = fileViewsAtom().views[path];
+  const version = entry?.imageV;
+  if (version === undefined || (entry?.img?.w === w && entry?.img?.h === h)) return;
+  fileViewsAtom(fileViewImageInfo(fileViewsAtom(), path, version, { w, h }));
+}
+
 /** Reload from disk. A dirty buffer must not vanish silently (the reload
  *  IS a discard); `discardConfirmed` is the conflict dialog's Cancel door,
  *  which already said the quiet part. */
@@ -2128,6 +2184,8 @@ function onFileReload(path: string, discardConfirmed = false): void {
   const { state, fetch } = reloadFileView(fileViewsAtom(), path);
   fileViewsAtom(state);
   dispatchFileFetch(fetch);
+  const imageV = state.views[path]?.imageV;
+  if (imageV !== undefined) fetchImageMeta(path, imageV); // images: the fresh mint probes fresh facts
 }
 
 function onFileMore(path: string): void {
@@ -2169,6 +2227,7 @@ function onReadFileReply(requestId: number | undefined, result: ReadFileResultWi
  *  existing session (possibly dirty) is never rebuilt from a late page. */
 function maintainEditor(path: string, entry: FileViewEntry | undefined): void {
   if (!entry || entry.status !== "ready" || entry.error !== undefined) return;
+  if (imageInlineMime(path)) return; // an image's bytes belong to the <img>, never to a buffer
   const chars = contentChars(entry.lines);
   if (chars > EDIT_CHAR_CAP) return; // over the edit cap: the viewer keeps it
   if (entry.truncated) {
@@ -4428,6 +4487,9 @@ function App() {
                   onLang={onFileViewLang}
                   showWhitespace={showWs}
                   onToggleWhitespace={onToggleWhitespace}
+                  imageUrl={fileImageUrl}
+                  onImageError={onFileImageError}
+                  onImageLoaded={onFileImageLoaded}
                   note={
                     overCap
                       ? "Over the 256 KiB edit cap -- this file stays read-only (Load more still pages the viewer)."

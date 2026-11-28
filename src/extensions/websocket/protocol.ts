@@ -1092,6 +1092,36 @@ export const MAX_READ_LINES = 5000;
  *  MAX_FILE_WRITE_BYTES === MAX_FILE_READ_CHARS, pinned in tests. */
 export const MAX_FILE_WRITE_BYTES = MAX_FILE_READ_CHARS;
 
+/** The image allow-list for inline display: the webui GET /download route
+ *  serves these extensions with their real Content-Type and `inline`
+ *  disposition only when asked (`?inline=1`); everything else stays the
+ *  attachment/octet-stream it has always been. The workbench viewer reads
+ *  the SAME map to decide which tabs render an <img> instead of a text
+ *  read -- a guess the server would not honor (or vice versa) is exactly
+ *  the divergence this single source prevents. svg rides because scripts
+ *  never run in an <img> context (the browser's own posture, pinned by the
+ *  jsx url guard's data:image/* carve-out for the same reason). */
+export const IMAGE_INLINE_MIME: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  avif: "image/avif",
+  bmp: "image/bmp",
+  ico: "image/vnd.microsoft.icon",
+  svg: "image/svg+xml",
+};
+
+/** Inline-viewable image MIME from a path's extension; undefined = not an
+ *  image (dotfiles like ".bashrc" have no extension -- dot <= 0). */
+export function imageInlineMime(path: string): string | undefined {
+  const base = path.split(/[/\\]/).pop() ?? "";
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0) return undefined;
+  return IMAGE_INLINE_MIME[base.slice(dot + 1).toLowerCase()];
+}
+
 /** One entry of a directory listing. `path` is absolute (the roots listing
  *  already exposes absolute spellings; the tree walks down from there). */
 export interface DirEntryWire {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **webui - the file viewer shows images.** A tab opened on an image extension (png, jpg, jpeg, gif, webp, avif, bmp, ico, svg) renders the bitmap centered in the pane; the bytes stream straight from the download route's new `?inline=1` mode (same auth, same workspace gate, real Content-Type, and only for that allow-list).
+
 - **interactive CLI - `/sessions` is a session browser now.** On the split renderer it opens an interactive picker over live sessions and stored logs; every other surface keeps the plain-text `/sessions` list.
 
 - **interactive CLI - the split renderer's status row follows the session.** It was subscribed to the session the process booted with, so after `/fork` (and now a `/sessions` resume) the working edge, in-flight call rows and queue chip stopped arriving while the abandoned session's cost and context numbers kept painting under the new session. The subscription re-targets on every swap and takes the old session's numbers down with it.

@@ -2,7 +2,7 @@ import { createWsServer, type CreateWsServerOptions } from "../websocket/server.
 import { canonEqual, registerConfigApplyHook } from "@core/config/apply-hooks.ts";
 import { registerConfigAuditSurface } from "@core/config/audit.ts";
 import { Message } from "@core/context/message.ts";
-import { S2C } from "../websocket/protocol.ts";
+import { S2C, imageInlineMime } from "../websocket/protocol.ts";
 import { wsMaxPayloadBytes } from "../websocket/constants.ts";
 import { uploadLimits } from "@core/config/upload-limits.ts";
 import { assertTrustedProxy, apiKeyEquals, createAuthRef, type AuthRef } from "../websocket/auth.ts";
@@ -370,11 +370,29 @@ export async function createWebuiServer(
     // attachment name down to characters that cannot break the header
     // (quotes, separators, controls, and non-ASCII all fold to "_").
     const safeName = basename(resolved).replace(/[^A-Za-z0-9._~-]/g, "_") || "download";
+    // ?inline=1 asks for VIEWER bytes: only the shared image allow-list
+    // (IMAGE_INLINE_MIME) gets its real Content-Type and an inline
+    // disposition, nosniff-sealed; anything else rides the plain attachment
+    // it always has. The <img> never executes what it loads (svg included).
+    // Last-Modified rides BOTH shapes (Bun streams the body but sets no
+    // mtime header of its own): the viewer's HEAD probe reads size and
+    // mtime off it for the foot bar.
+    const lastModified = { "Last-Modified": entryStat.mtime.toUTCString() };
+    const inlineMime =
+      url.searchParams.get("inline") === "1" ? imageInlineMime(resolved) : undefined;
     return new Response(Bun.file(resolved), {
-      headers: {
-        "Content-Type": "application/octet-stream",
-        "Content-Disposition": `attachment; filename="${safeName}"`,
-      },
+      headers: inlineMime
+        ? {
+            "Content-Type": inlineMime,
+            "Content-Disposition": `inline; filename="${safeName}"`,
+            "X-Content-Type-Options": "nosniff",
+            ...lastModified,
+          }
+        : {
+            "Content-Type": "application/octet-stream",
+            "Content-Disposition": `attachment; filename="${safeName}"`,
+            ...lastModified,
+          },
     });
   };
 

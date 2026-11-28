@@ -2,7 +2,10 @@
 // READ-ONLY file VIEWER: the workbench's "file" tab body (tab id = path, so
 // reopening the same path reuses the tab). Pages come from C2S readFile
 // (see ../websocket/handlers-files.ts): TEXT ONLY, line-addressed, with the
-// server's honest one-line rejections rendered VERBATIM.
+// server's honest one-line rejections rendered VERBATIM. Image tabs (the
+// shared IMAGE_INLINE_MIME allowlist) are the one exception to the read:
+// they mint ready with no wire traffic and paint an <img> on the webui
+// download route's inline mode.
 //
 // State doctrine mirrors file-tree.tsx: pure (state, args) -> { state,
 // fetch }; the app dispatches fetches and feeds replies back through
@@ -28,8 +31,9 @@
 import { getTokenizer, guessLangForBase, listRenderableLangs, type SyntaxRun, type SyntaxTokenizer } from "@utils/syntax/index.ts";
 import type { JsxChild } from "@utils/jsx";
 import { hasFrontmatter, tokenizeMarkdownDoc } from "@utils/syntax/markdown.ts";
-import type { ReadFileResultWire } from "@extensions/websocket/protocol.ts";
+import { imageInlineMime, type ReadFileResultWire } from "@extensions/websocket/protocol.ts";
 import { IconReload, IconWhitespace } from "./icons.tsx";
+import { formatDateTime } from "./sessions.tsx";
 import { codeSpans } from "./ws-render.tsx";
 
 // ── Language guessing (display only) ────────────────────────────────────────
@@ -146,6 +150,22 @@ export interface FileViewEntry {
    *  auto-guess. It is how the user asked to LOOK at the file, not part of
    *  the read: reload and paging preserve it, only setFileViewLang moves it. */
   lang?: string;
+  /** Image tabs only: the mint number the <img> src carries as its cache
+   *  buster (reload mints a new one). Stable across re-renders on purpose:
+   *  a src that changed per frame would re-fetch the bytes every tick. */
+  imageV?: number;
+  /** Image foot facts, merged as they arrive: w/h from the loaded <img>,
+   *  size/mtime from a HEAD on the same URL. Absent pieces are simply not
+   *  painted -- the bar never claims what it does not know. */
+  img?: ImageFootInfo;
+}
+
+/** What an image tab's status segment can say once its parts land. */
+export interface ImageFootInfo {
+  w?: number;
+  h?: number;
+  size?: number;
+  mtime?: number;
 }
 
 export interface FileViewsState {
@@ -182,6 +202,26 @@ function mintAndFetch(
   return { state, fetch: { requestId, path, offset: entry.lines.length } };
 }
 
+/** Image tabs mint READY with no fetch: the bytes are never meant to pass
+ *  through the text reader (it can only refuse them binary), the body is an
+ *  `<img>` on the download route's inline mode. The minted seq number rides
+ *  the src as its cache buster; the pending map stays untouched (nothing
+ *  was asked of the wire). */
+function mintImageView(
+  s: FileViewsState,
+  path: string,
+): { state: FileViewsState; fetch: FileFetch | null } {
+  const requestId = s.seq + 1;
+  return {
+    state: {
+      ...s,
+      seq: requestId,
+      views: { ...s.views, [path]: { status: "ready", lines: [], truncated: false, imageV: requestId } },
+    },
+    fetch: null,
+  };
+}
+
 /** Tab opened (or the same tab re-activated): fetch ONLY when the path has
  *  no entry yet -- "reopen must not wipe the state hung off the tab"
  *  (openTab doctrine). Reload is the explicit re-read. */
@@ -190,16 +230,20 @@ export function openFileView(
   path: string,
 ): { state: FileViewsState; fetch: FileFetch | null } {
   if (s.views[path]) return { state: s, fetch: null };
+  if (imageInlineMime(path)) return mintImageView(s, path);
   return mintAndFetch(s, path, { status: "loading", lines: [], truncated: false });
 }
 
 /** Reload: drop the accumulated page(s) and re-read from the top. The
  * chosen paint rides through: reload re-reads the BYTES, it does not
- * forget how the user asked to see them. */
+ * forget how the user asked to see them. An image path reloads through
+ * the same door (a fresh mint busts the browser cache; a load failure
+ * lands here too, retrying the <img>). */
 export function reloadFileView(
   s: FileViewsState,
   path: string,
-): { state: FileViewsState; fetch: FileFetch } {
+): { state: FileViewsState; fetch: FileFetch | null } {
+  if (imageInlineMime(path)) return mintImageView(s, path);
   return mintAndFetch(s, path, {
     status: "loading",
     lines: [],
@@ -282,6 +326,34 @@ export function setFileViewLang(
   return { ...s, views: { ...s.views, [path]: next } };
 }
 
+/** An image tab whose <img> failed to load (401, 404, undecodable bytes):
+ *  the honest one-liner through the SAME error channel a text read uses, so
+ *  the note and the anchored foot render one way. Reload is the retry. */
+export function fileViewImageFailed(
+  s: FileViewsState,
+  path: string,
+  error: string,
+): FileViewsState {
+  const entry = s.views[path];
+  if (!entry || entry.status === "error") return s;
+  return { ...s, views: { ...s.views, [path]: { ...entry, status: "error", error } } };
+}
+
+/** Merge image foot facts (dimensions from the loaded <img>, size/mtime
+ *  from the HEAD probe) onto an image entry. The mint guards staleness: a
+ *  reply minted for a superseded view dies here, and an errored entry stays
+ *  errored -- the note owns the pane. */
+export function fileViewImageInfo(
+  s: FileViewsState,
+  path: string,
+  version: number,
+  patch: ImageFootInfo,
+): FileViewsState {
+  const entry = s.views[path];
+  if (!entry || entry.status === "error" || entry.imageV !== version) return s;
+  return { ...s, views: { ...s.views, [path]: { ...entry, img: { ...entry.img, ...patch } } } };
+}
+
 /** Rename landed: the entry MOVES with the file (tab identity follows the
  *  file, and the viewer's held lines are the same bytes under the new
  *  spelling -- the paint override rides too). In-flight requests for the OLD
@@ -355,6 +427,28 @@ export function revealLine(root: HTMLElement, line: number): boolean {
 
 // ── Rendering ────────────────────────────────────────────────────────────────
 
+/** Compact bytes for the foot: B under 1 KiB, then binary KiB/MiB (the
+ *  units the project's own size caps are spelled in). */
+export function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+/** The image status segment: the type (the allowlisted extension, the same
+ *  fact that made this tab an image) first, then every foot fact that has
+ *  actually landed ("PNG · 4×4 · 74 B · 11-28 14:27"). Nothing is guessed:
+ *  before the <img> and the HEAD probe answer, the bar says only what it
+ *  knows. */
+function imageStatusLine(path: string, img: ImageFootInfo | undefined): string {
+  const base = path.split(/[/\\]/).pop() ?? "";
+  const parts: string[] = [base.slice(base.lastIndexOf(".") + 1).toUpperCase()];
+  if (img?.w !== undefined && img.h !== undefined) parts.push(`${img.w}\u00d7${img.h}`);
+  if (img?.size !== undefined) parts.push(formatBytes(img.size));
+  if (img?.mtime !== undefined) parts.push(formatDateTime(img.mtime));
+  return parts.join(" \u00b7 ");
+}
+
 export interface FileViewProps {
   /** The tab's path (= tab id). */
   path: string;
@@ -378,6 +472,16 @@ export interface FileViewProps {
   /** One honest muted line under the head (the editor seam uses it for the
    *  "over the edit cap" verdict on read-only fallbacks). */
   note?: string;
+  /** Inline source for image tabs: the app builds it against the webui
+   *  download route (path + token + the entry's mint as cache buster).
+   *  Absent = no image body is rendered for image paths. */
+  imageUrl?: (path: string, version: number) => string;
+  /** The <img> failed to load: the app records the honest one-liner through
+   *  fileViewImageFailed (reload is the retry). */
+  onImageError?: (path: string) => void;
+  /** The <img> loaded: its natural size feeds the foot's dimension piece
+   *  through fileViewImageInfo. */
+  onImageLoaded?: (path: string, w: number, h: number) => void;
 }
 
 /** The chooser's language list: what the registry can actually color, plus
@@ -433,6 +537,10 @@ function LineRow({ n, text, runs, showWs }: { n: number; text: string; runs: Syn
 
 export function FileView(p: FileViewProps) {
   const view = p.view;
+  // Image path (the shared server allowlist decides, not a guess): the body
+  // is the bitmap, the text plumbing (tokenizer, rows, lang chooser, ws
+  // marks) has nothing to say about it.
+  const image = imageInlineMime(p.path);
   // PAINT: the foot bar's override wins over the guess (see
   // FileViewEntry.lang). "plain" is no registry lang, so the tokenizer
   // lookup misses it exactly like an unknown name -- one honest path to an
@@ -443,16 +551,20 @@ export function FileView(p: FileViewProps) {
   // Tokenized once per render pass, in line order: markdown carries
   // cross-line state (see tokenizeFileLines); everything else is the same
   // per-line registry path, just hoisted out of the row map.
-  const rows = view ? tokenizeFileLines(view.lines, lang) : [];
+  const rows = view && !image ? tokenizeFileLines(view.lines, lang) : [];
   const loading = !view || view.status === "loading";
   const failedHard = view?.status === "error";
-  const statusLine = view
-    ? view.status === "ready"
-      ? `${view.lines.length} line${view.lines.length === 1 ? "" : "s"}${view.truncated ? " so far" : ""}`
-      : view.status === "loading"
-        ? "reading..."
-        : "unread"
-    : "reading...";
+  const statusLine = image
+    ? view?.status === "error"
+      ? "unread"
+      : imageStatusLine(p.path, view?.img)
+    : view
+      ? view.status === "ready"
+        ? `${view.lines.length} line${view.lines.length === 1 ? "" : "s"}${view.truncated ? " so far" : ""}`
+        : view.status === "loading"
+          ? "reading..."
+          : "unread"
+      : "reading...";
   return (
     <div className="file-view" data-path={p.path}>
       {/* NO HEAD CHROME: the tab already names the
@@ -467,10 +579,28 @@ export function FileView(p: FileViewProps) {
       {p.note ? (
         <div className="file-view-note" role="status">{p.note}</div>
       ) : null}
-      {!loading && !failedHard && view && view.lines.length === 0 ? (
+      {!loading && !failedHard && view && view.lines.length === 0 && !image ? (
         <div className="file-view-note">(empty file)</div>
       ) : null}
-      {!failedHard && view ? (
+      {!failedHard && image && p.imageUrl ? (
+        // The bitmap sheet: centered, shrunk to fit the pane, scrolling
+        // wrap for whatever the shrink cannot cover. The mint in the src
+        // is the reload's cache buster; a failed load rides the SAME error
+        // note a text read uses (the route's refusal is otherwise silent).
+        <div className="file-view-image-wrap">
+          <img
+            className="file-view-image"
+            src={p.imageUrl(p.path, view?.imageV ?? 0)}
+            alt={p.path.split(/[/\\]/).pop() ?? p.path}
+            onLoad={(e: Event) => {
+              const el = e.currentTarget as unknown as { naturalWidth: number; naturalHeight: number };
+              p.onImageLoaded?.(p.path, el.naturalWidth, el.naturalHeight);
+            }}
+            onError={() => p.onImageError?.(p.path)}
+          />
+        </div>
+      ) : null}
+      {!failedHard && !image && view ? (
         <div className="file-view-rows">
           {view.lines.map((line, i) => (
             <LineRow key={i + 1} n={i + 1} text={line} runs={rows[i]!} showWs={p.showWhitespace} />
@@ -486,7 +616,7 @@ export function FileView(p: FileViewProps) {
           while long files scroll under it -- chrome that never costs a line
           at the head. */}
       <div className="file-view-bar">
-        {p.onLang ? (
+        {p.onLang && !image ? (
           // The paint list: a NATIVE select --
           // the popup, keyboard and the selected-row highlight arrive free
           // (the composer's #model-select wore this idiom until the
@@ -539,7 +669,7 @@ export function FileView(p: FileViewProps) {
             Load more from line {view.lines.length + 1}
           </button>
         ) : null}
-        {p.onToggleWhitespace ? (
+        {p.onToggleWhitespace && !image ? (
           // The same per-browser whitespace mark the editor wears (shared
           // ws-render decoration; the pref lives with the app/editor seam).
           <button

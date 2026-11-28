@@ -15,6 +15,7 @@ import {
   openFileTree,
   attachOpensTree,
   revealDir,
+  revealActiveFile,
   toggleDir,
   applyListDir,
   refreshTreeDir,
@@ -232,6 +233,51 @@ describe("file tree state ops", () => {
     // root anyway; the roots reply prunes anything that lists outside).
     expect(Object.keys(rel.state.expanded)).toEqual([]);
   });
+
+  it("revealActiveFile expands the ancestor chain, marks activePath, and fetches ONLY dirs with no live listing", () => {
+    const s = treeWith({
+      roots: { status: "ok", entries: [{ name: "rootA", path: "/rootA" }] },
+      dirs: { "/rootA": { status: "ok", entries: [{ name: "sub", path: "/rootA/sub", isDir: true }] } },
+    });
+    const { state, fetches } = revealActiveFile(s, "/rootA/sub/deep/f.ts");
+    expect(state.activePath).toBe("/rootA/sub/deep/f.ts");
+    expect(Object.keys(state.expanded).sort()).toEqual(["/rootA", "/rootA/sub", "/rootA/sub/deep"]);
+    // The cached-ok /rootA serves without a re-request; the two unknowns
+    // mint exactly one listDir each (NO roots request: a tab change is not
+    // a tree open).
+    expect(fetches).toEqual([
+      { requestId: 1, path: "/rootA/sub" },
+      { requestId: 2, path: "/rootA/sub/deep" },
+    ]);
+    expect(state.pending).toEqual({ "1": "/rootA/sub", "2": "/rootA/sub/deep" });
+    expect(state.dirs["/rootA/sub"]!.status).toBe("loading");
+    expect(state.dirs["/rootA"]).toBe(s.dirs["/rootA"]); // the ok cache rides untouched
+  });
+
+  it("revealActiveFile re-fetches an errored ancestor, rides a loading one, and a relative path marks only", () => {
+    const s = treeWith({
+      expanded: { "/rootA": true },
+      dirs: {
+        "/rootA": { status: "error", entries: [], error: "nope" },
+        "/rootA/sub": { status: "loading", entries: [] },
+      },
+      pending: { "7": "/rootA/sub" },
+      seq: 7,
+    });
+    const { state, fetches } = revealActiveFile(s, "/rootA/sub/f.ts");
+    expect(fetches).toEqual([{ requestId: 8, path: "/rootA" }]); // error retries; loading rides
+    expect(state.pending["7"]).toBe("/rootA/sub"); // the in-flight request survives
+    const rel = revealActiveFile(emptyFileTree(), "rel/f.ts");
+    expect(rel.state.activePath).toBe("rel/f.ts");
+    expect(rel.state.expanded).toEqual({});
+    expect(rel.fetches).toEqual([]);
+  });
+
+  it("revealActiveFile's expansions land in the sessionStorage memory", () => {
+    const map = fakeSession();
+    revealActiveFile(emptyFileTree(), "/rootA/sub/f.ts");
+    expect(JSON.parse(map.get(FILE_TREE_EXPANDED_STORAGE_KEY)!)).toEqual(["/rootA", "/rootA/sub"]);
+  });
 });
 
 // ── Rendering ────────────────────────────────────────────────────────────────
@@ -271,6 +317,38 @@ describe("file tree rendering", () => {
       tree: treeWith({ roots: { status: "ok", entries: [{ name: "rootA", path: "/rootA" }] } }),
     });
     expect(plain.querySelector(".ft-selected")).toBeNull();
+  });
+
+  it("the ACTIVE file's row carries ft-active-file + aria-current=location (the reveal marker stays distinct)", () => {
+    const root = renderTree({
+      tree: treeWith({
+        roots: { status: "ok", entries: [{ name: "rootA", path: "/rootA" }] },
+        expanded: { "/rootA": true },
+        activePath: "/rootA/f.ts",
+        selected: "/rootA/other",
+        dirs: {
+          "/rootA": {
+            status: "ok",
+            entries: [
+              { name: "other", path: "/rootA/other", isDir: true },
+              { name: "f.ts", path: "/rootA/f.ts", isDir: false, size: 2 },
+            ],
+          },
+        },
+      }),
+    });
+    const active = root.querySelector(".ft-active-file") as unknown as HTMLElement;
+    expect(active.getAttribute("data-path")).toBe("/rootA/f.ts");
+    expect(active.getAttribute("aria-current")).toBe("location");
+    // The reveal row keeps its own marker; the two never collapse into one.
+    const sel = root.querySelector(".ft-selected") as unknown as HTMLElement;
+    expect(sel.getAttribute("data-path")).toBe("/rootA/other");
+    expect(sel.getAttribute("aria-current")).toBe("true");
+    // No active file: no row wears the location marker.
+    const plain = renderTree({
+      tree: treeWith({ roots: { status: "ok", entries: [{ name: "rootA", path: "/rootA" }] } }),
+    });
+    expect(plain.querySelector(".ft-active-file")).toBeNull();
   });
 
   it("empty roots answer honestly; loading states render", () => {

@@ -3655,6 +3655,14 @@ body.workbench-resizing {
     color: var(--text-primary);
 }
 
+/* The ACTIVE workbench file (the tab the viewer shows): its row wears the
+   same wash whenever the tree is on screen beside it, so the tree always
+   names the file you are looking at. aria-current="location". Paint only. */
+.ft-row.ft-active-file>.ft-row-btn {
+    background: var(--accent-soft);
+    color: var(--text-primary);
+}
+
 .ft-caret {
     color: var(--text-muted);
     width: 10px;

@@ -7327,6 +7327,90 @@ describe("workbench file tree (real app wiring)", () => {
     expect(el(".file-view-lang").classList.contains("is-overridden")).toBe(false);
     expect(selectedValue()).toBe("");
   });
+
+  it("the tree follows the active file tab: ancestors expand lazily, the row marks, tab changes move it", async () => {
+    await attach();
+    await openPane();
+    await closeTabs();
+    clearSent();
+    el("#wtab-files").click();
+    await tick();
+    // Shape-addressed replies (the shared atom may carry expansions + stale
+    // slots from the sections above): roots, and per-dir listings with src
+    // COLLAPSED inside /rootA.
+    const replyTree = (): void => {
+      for (const r of sent<{ requestId: number; path?: string }>("listDir")) {
+        ws.fireMessage(
+          r.path === undefined
+            ? { type: "listDirResult", requestId: r.requestId, roots: [{ name: "rootA", path: "/rootA" }] }
+            : r.path === "/rootA"
+              ? {
+                  type: "listDirResult",
+                  requestId: r.requestId,
+                  path: "/rootA",
+                  entries: [
+                    { name: "src", path: "/rootA/src", isDir: true },
+                    { name: "run.sh", path: "/rootA/run.sh", isDir: false, size: 9 },
+                  ],
+                }
+              : r.path === "/rootA/src"
+                ? {
+                    type: "listDirResult",
+                    requestId: r.requestId,
+                    path: "/rootA/src",
+                    entries: [{ name: "deep.txt", path: "/rootA/src/deep.txt", isDir: false, size: 2 }],
+                  }
+                : { type: "listDirResult", requestId: r.requestId, path: r.path, entries: [] },
+        );
+      }
+    };
+    replyTree();
+    await tick();
+    const rowByPath = (p: string): HTMLElement | undefined =>
+      els(".ft-row").find((r) => r.getAttribute("data-path") === p);
+    expect(rowByPath("/rootA/run.sh")).toBeTruthy();
+    expect(rowByPath("/rootA/src/deep.txt")).toBeUndefined(); // src not expanded yet
+    // The file-tab activation the user cannot click (producer bypass): the
+    // tree must reveal it. /rootA is cached-ok -> NO re-request; only the
+    // never-listed src mints exactly one listDir. The tree itself is not on
+    // screen while the file tab holds the seat -- the reveal is state, the
+    // DOM lands when the tree tab opens.
+    clearSent();
+    workbenchStore.open({ id: "/rootA/src/deep.txt", kind: "file", label: "deep.txt", dirty: false });
+    await tick();
+    const revealed = sent<{ requestId: number; path?: string }>("listDir");
+    expect(revealed.map((r) => r.path)).toEqual(["/rootA/src"]);
+    replyTree();
+    await tick();
+    // Open the Files tab: the row renders, marked, and the scroll attempt
+    // rides the activation (the dom-helper records scrollIntoView -- there
+    // is no layout to move).
+    els("#workbench-tabs [role=tab]")[0]!.click(); // the tree seat
+    await tick();
+    const deep = rowByPath("/rootA/src/deep.txt");
+    expect(deep).toBeTruthy();
+    expect(deep!.getAttribute("class")).toContain("ft-active-file");
+    expect(deep!.getAttribute("aria-current")).toBe("location");
+    expect(((deep as unknown as { scrollIntoViewCalls: unknown[] }).scrollIntoViewCalls ?? []).length).toBeGreaterThan(0);
+    // Switching to a file under an ALREADY-LISTED dir: zero frames.
+    clearSent();
+    workbenchStore.open({ id: "/rootA/run.sh", kind: "file", label: "run.sh", dirty: false });
+    await tick();
+    expect(sent("listDir")).toHaveLength(0);
+    // Back to the tree: the mark MOVED from deep.txt to the active run.sh.
+    els("#workbench-tabs [role=tab]")[0]!.click();
+    await tick();
+    expect(els(".ft-active-file").map((r) => r.getAttribute("data-path"))).toEqual(["/rootA/run.sh"]);
+    // Suite hygiene: collapse src again (the row-menu fixture below replies
+    // DIR_FIXTURE, src inside src, to every path), and close the tabs in an
+    // order that never activates deep.txt -- an activation mid-close would
+    // re-expand src through this feature itself and poison the next
+    // section's fixture.
+    (rowByPath("/rootA/src")!.querySelector(".ft-row-btn") as HTMLElement).click();
+    await tick();
+    for (const id of ["/rootA/run.sh", "/rootA/src/deep.txt", "files"]) workbenchStore.close(id);
+    await tick();
+  });
 });
 
 // ── Workbench file ops (row menu write family, real app wiring) ─────────────

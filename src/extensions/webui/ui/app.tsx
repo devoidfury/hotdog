@@ -80,6 +80,7 @@ import {
   openFileTree,
   attachOpensTree,
   revealDir,
+  revealActiveFile,
   toggleDir,
   applyListDir,
   refreshTreeDir,
@@ -2067,6 +2068,67 @@ function onListDirReply(requestId: number | undefined, result: ListDirResultWire
   // Stale ids drop inside applyListDir (pending map); rejections ride the
   // payload's error field and render verbatim on their row -- no toast.
   fileTreeAtom(applyListDir(fileTreeAtom(), requestId, result));
+  // The reply may have just mounted the row a reveal is chasing: the render
+  // effect queues its patch first, so this microtask lands on fresh DOM.
+  if (revealScrollPath !== null) queueMicrotask(tryRevealScroll);
+}
+
+// ── Active-file tree sync (the tree follows the active tab) ────────────────
+// When the ACTIVE workbench tab becomes a different file, the tree marks
+// its row (the ft-active-file wash -- visible whenever the tree itself is,
+// which is exactly "file and tree on screen together"), expands its
+// ancestor chain lazily (revealActiveFile), and scrolls the row into view
+// the moment it can mount. The scroll attempt rides every render and every
+// listDir reply until it lands; it is retargeted by the next activation and
+// dropped once no listing is still in flight (a row the tree cannot list
+// never renders, and a stale target must not yank later replies). Paths are
+// user data: ATTRIBUTE iteration, never a built selector (audit finding 6).
+
+let lastRevealedTabId: string | null = null;
+let revealScrollPath: string | null = null;
+
+function syncTreeToActiveTab(): void {
+  const s = workbenchStore.get();
+  if (s.activeId === lastRevealedTabId) return; // dirty flips and labels ride
+  lastRevealedTabId = s.activeId;
+  const tab = s.tabs.find((t) => t.id === s.activeId);
+  if (tab?.kind === "file") {
+    const { state, fetches } = revealActiveFile(fileTreeAtom(), tab.id);
+    fileTreeAtom(state);
+    dispatchTreeFetches(fetches);
+    revealScrollPath = tab.id;
+    queueMicrotask(tryRevealScroll);
+    return;
+  }
+  if (tab?.kind === "files") {
+    // The tree just came on screen with a marked file: arm the scroll so
+    // "open the Files tab" lands on the file the viewer was showing.
+    const marked = fileTreeAtom().activePath;
+    if (marked !== null) {
+      revealScrollPath = marked;
+      queueMicrotask(tryRevealScroll);
+    }
+    return;
+  }
+  // No tab at all (or a placeholder): the mark and any in-flight reveal
+  // scroll die with the tab that armed them.
+  revealScrollPath = null;
+  if (fileTreeAtom().activePath !== null) fileTreeAtom({ ...fileTreeAtom(), activePath: null });
+}
+
+function tryRevealScroll(): void {
+  const path = revealScrollPath;
+  if (path === null) return;
+  const rows = Array.from(document.querySelectorAll(".file-tree .ft-row")) as unknown as HTMLElement[];
+  const row = rows.find((r) => r.getAttribute("data-path") === path);
+  if (row) {
+    revealScrollPath = null;
+    row.scrollIntoView?.({ block: "nearest" });
+    return;
+  }
+  // Nothing left in flight and no row: the tree cannot show this path right
+  // now (pane closed, path outside the roots) -- stop hunting, keep the mark.
+  if (Object.keys(fileTreeAtom().pending).length === 0) revealScrollPath = null;
 }
 
 const baseName = (p: string): string => p.split(/[/\\]/).pop() || p;
@@ -2746,6 +2808,9 @@ function startChat(): void {
       // The restored rail's tree open (see attachOpensTree): covers editor
       // mode and the pinned rail the tab loop above cannot see.
       if (attachOpensTree(fileTreeAtom(), editorModeAtom() || workbenchTreePinnedAtom())) onTreeRefresh();
+      // The restored ACTIVE file re-marks its tree row the moment the wire
+      // is alive (the reveal's listDirs ride the same attach-time point).
+      syncTreeToActiveTab();
     },
     onSessionsUpdate: (sessions) => {
       // The display pointer must not move here: the socket stays attached to
@@ -4667,6 +4732,11 @@ async function init(): Promise<void> {
   // machinery on the first sessionCreated (see startChat's onSessionCreated).
   seedWorkbenchStoreFromStorage();
   workbenchStore.subscribe(render);
+  // The tree follows the active file tab (mark + lazy reveal + scroll; see
+  // syncTreeToActiveTab). Registered after the seed so restoring the stored
+  // active tab is not a "tab change"; the attach in onSessionCreated runs
+  // the first sync for restored tabs.
+  workbenchStore.subscribe(syncTreeToActiveTab);
   // Persist on every actual change (open/close/activate -- the store's one
   // notify per change is the trigger; no-ops write nothing).
   workbenchStore.subscribe(() => persistWorkbenchTabs(workbenchStore.get()));

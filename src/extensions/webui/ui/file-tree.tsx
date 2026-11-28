@@ -67,6 +67,14 @@ export interface FileTreeState {
    * fetch consequence; null = nothing revealed.
    */
   selected: string | null;
+  /**
+   * The ACTIVE workbench file (revealActiveFile, driven by the tab store):
+   * the row renders the active wash so the tree always names the file the
+   * viewer shows (or last showed -- the mark rides the FILES tab too, which
+   * is where the scroll-into-view lands). Pure display state, same
+   * discipline as `selected`; null only at zero tabs.
+   */
+  activePath: string | null;
   /** Monotonic request sequence. */
   seq: number;
   /** requestId (string-keyed, JSON-safe) -> the dir it asked for ("" = roots). */
@@ -154,7 +162,7 @@ function underAnyRoot(path: string, roots: FileRootWire[]): boolean {
 export function emptyFileTree(): FileTreeState {
   const expanded: Record<string, boolean> = {};
   for (const path of storedExpanded()) expanded[path] = true;
-  return { roots: null, dirs: {}, expanded, selected: null, seq: 0, pending: {} };
+  return { roots: null, dirs: {}, expanded, selected: null, activePath: null, seq: 0, pending: {} };
 }
 
 /**
@@ -183,7 +191,15 @@ export function openFileTree(s: FileTreeState): { state: FileTreeState; fetches:
     if (s.expanded[dir]) dirs[dir] = { status: "loading", entries: [] };
   }
   return {
-    state: { roots: { status: "loading", entries: [] }, dirs, expanded: s.expanded, selected: s.selected, seq, pending },
+    state: {
+      roots: { status: "loading", entries: [] },
+      dirs,
+      expanded: s.expanded,
+      selected: s.selected,
+      activePath: s.activePath,
+      seq,
+      pending,
+    },
     fetches,
   };
 }
@@ -212,21 +228,61 @@ export function attachOpensTree(s: FileTreeState, railRestored: boolean): boolea
  * expands nothing new and only re-selects.
  */
 export function revealDir(s: FileTreeState, path: string): { state: FileTreeState; fetches: TreeFetch[] } {
+  // Absolute paths only (ancestorChain's rule): a relative one just selects.
   const expanded = { ...s.expanded };
-  // Absolute paths only: a relative one has no meaningful ancestor chain in
-  // the tree's coordinate space (rows live under absolute roots), so it just
-  // selects -- and no row can match it anyway. Run dirs are absolute by
-  // construction (the engine's join of an absolute runs root).
-  if (path.startsWith("/")) {
-    let cur = "";
-    for (const seg of path.split("/")) {
-      if (!seg) continue; // absolute leading "" and any doubled slashes
-      cur = `${cur}/${seg}`;
-      expanded[cur] = true;
-    }
-  }
+  for (const dir of ancestorChain(path, true)) expanded[dir] = true;
   persistExpanded(expanded);
   return openFileTree({ ...s, expanded, selected: path });
+}
+
+/**
+ * Reveal the ACTIVE workbench file (the tab store moved to a different
+ * path): expand every ANCESTOR directory so its row renders, mark the file
+ * active, and mint listDir ONLY for ancestors with no live listing (a
+ * cached ok serves the cache, an errored one re-fetches, a loading one
+ * rides its in-flight request -- the toggleDir rules). Deliberately NOT
+ * revealDir's whole-tree re-request: a tab switch happens constantly and
+ * must not spam the roots plus every open directory. The roots reply still
+ * prunes expansions under a vanished root, so the same honest degradation
+ * applies; a relative path marks the row and expands nothing.
+ */
+export function revealActiveFile(
+  s: FileTreeState,
+  path: string,
+): { state: FileTreeState; fetches: TreeFetch[] } {
+  const expanded = { ...s.expanded };
+  const dirs = { ...s.dirs };
+  const pending = { ...s.pending };
+  const fetches: TreeFetch[] = [];
+  let seq = s.seq;
+  for (const dir of ancestorChain(path)) {
+    if (!expanded[dir]) expanded[dir] = true;
+    const cached = dirs[dir];
+    if (cached && cached.status !== "error") continue; // ok serves the cache; loading rides
+    seq++;
+    dirs[dir] = { status: "loading", entries: [] };
+    pending[String(seq)] = dir;
+    fetches.push({ requestId: seq, path: dir });
+  }
+  persistExpanded(expanded);
+  return { state: { ...s, expanded, dirs, pending, seq, activePath: path }, fetches };
+}
+
+/** The ANCESTOR directories of an absolute path (the path itself only with
+ *  includeSelf). Absolute POSIX only -- the same coordinate rule as
+ *  revealDir: a relative path has no ancestor chain the tree can render,
+ *  so it yields none. Segments are re-joined, so doubled/trailing slashes
+ *  normalize away. */
+function ancestorChain(path: string, includeSelf = false): string[] {
+  if (!path.startsWith("/")) return [];
+  const chain: string[] = [];
+  let cur = "";
+  for (const seg of path.split("/")) {
+    if (!seg) continue; // absolute leading "" and any doubled slashes
+    cur = `${cur}/${seg}`;
+    if (includeSelf || cur !== path) chain.push(cur);
+  }
+  return chain;
 }
 
 /**
@@ -513,6 +569,10 @@ function TreeRow({ tree, entry, depth, onToggleDir, onOpenFile, onContextMenu }:
 }) {
   const expanded = entry.isDir === true && tree.expanded[entry.path] === true;
   const selected = tree.selected === entry.path;
+  // The ACTIVE workbench file's row: same accent-wash family, its own class
+  // (the reveal marker and the open-file marker are different meanings --
+  // one row can wear both) and aria-current="location".
+  const activeFile = tree.activePath !== null && tree.activePath === entry.path;
   const open = (): void => (entry.isDir ? onToggleDir(entry.path) : onOpenFile(entry.path));
   const title = entry.isSymlink
     ? `${entry.path} (symlink -- target not resolved)`
@@ -521,10 +581,10 @@ function TreeRow({ tree, entry, depth, onToggleDir, onOpenFile, onContextMenu }:
       : entry.path;
   return (
     <div
-      className={`ft-row${entry.isDir ? " ft-dir" : " ft-file"}${selected ? " ft-selected" : ""}`}
+      className={`ft-row${entry.isDir ? " ft-dir" : " ft-file"}${selected ? " ft-selected" : ""}${activeFile ? " ft-active-file" : ""}`}
       data-path={entry.path}
       data-depth={depth}
-      aria-current={selected ? "true" : undefined}
+      aria-current={selected ? "true" : activeFile ? "location" : undefined}
     >
       <button
         type="button"

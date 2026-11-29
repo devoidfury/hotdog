@@ -264,20 +264,23 @@
        blue accent caps at 4.08:1 with base03 (white would only reach 3.68),
        so this built-in deviates from the luminance heuristic on purpose. */
 
-    /* Background layers -- base03 canvas, base02 first lift, then a
-       1/6..5/6 ramp toward base01 (which stays reserved for the borders). */
+    /* Background layers -- base03 canvas, then a ramp toward base01 (which
+       stays reserved for the borders). Rungs 1..4 and the hover/active fills
+       run under the canonical ramp: the grey inks rode those bright blues
+       washed out, and the chat pane rides surface-1. */
     --bg-canvas: #002b36;
-    --bg-surface-1: #073642;
-    --bg-surface-2: #153f4b;
-    --bg-surface-3: #224953;
-    --bg-surface-4: #30525c;
-    --bg-hover: #3d5b64;
-    --bg-active: #4b656d;
+    --bg-surface-1: #05333e;
+    --bg-surface-2: #0d3944;
+    --bg-surface-3: #14414b;
+    --bg-surface-4: #1b4953;
+    --bg-hover: #23515b;
+    --bg-active: #2c5963;
 
-    /* Text -- base1 / base0 / base00 */
+    /* Text -- base1 primary; secondary/muted lifted off base0/base00 (base00
+       reached only 2.6:1 on the sidebar's surface-2). */
     --text-primary: #93a1a1;
-    --text-secondary: #839496;
-    --text-muted: #657b83;
+    --text-secondary: #8b9d9e;
+    --text-muted: #7b8f91;
     --accent-ink: #002b36;
 
     /* Accent — solarized blue; hover/active scale the base toward black
@@ -318,10 +321,11 @@
     --bg-hover: #a3aba5;
     --bg-active: #909c99;
 
-    /* Text -- base02 / base01 / base00 */
+    /* Text -- base02 primary; secondary/muted pushed from base01/base00
+       toward base02 (base01 reached only 3.8:1 on the sidebar surface). */
     --text-primary: #073642;
-    --text-secondary: #586e75;
-    --text-muted: #657b83;
+    --text-secondary: #445a61;
+    --text-muted: #52666d;
     --accent-ink: #ffffff;
 
     /* Accent — solarized orange; hover/active scale toward black. */
@@ -335,11 +339,12 @@
     --border: #93a1a1;
     --border-strong: #586e75;
 
-    /* Status -- canonical solarized hues, shared with the dark fork (red
-       4.29:1 on canvas; green/yellow are the canonical light pairs, riding
-       the chip/icon idiom at ~3:1). Restated -soft washes, as above. */
-    --success: #859900;
-    --success-soft: rgba(133, 153, 0, 0.12);
+    /* Status -- solarized hues shared with the dark fork (red 4.29:1 on
+       canvas; yellow is the canonical light pair), except green: retuned to
+       #26a269, riding the chip/icon idiom at ~3:1 like the canonical hue.
+       Restated -soft washes, as above. */
+    --success: #26a269;
+    --success-soft: rgba(38, 162, 105, 0.12);
     --warning: #b58900;
     --error: #dc322f;
     --error-soft: rgba(220, 50, 47, 0.12);

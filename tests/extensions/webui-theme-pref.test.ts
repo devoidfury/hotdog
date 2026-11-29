@@ -601,7 +601,7 @@ describe("solarized built-ins", () => {
   it("the accent ink and accent-vs-surface pairs sit where documented", () => {
     const d = colors("solarized-dark");
     expect(cr(d["--accent-ink"]!, d["--accent"]!)).toBeCloseTo(4.08, 1);
-    expect(cr(d["--accent"]!, d["--bg-surface-1"]!)).toBeCloseTo(3.53, 1);
+    expect(cr(d["--accent"]!, d["--bg-surface-1"]!)).toBeCloseTo(3.68, 1);
     // Light went orange precisely because these AA floors must hold.
     const l = colors("solarized-light");
     expect(cr(l["--accent-ink"]!, l["--accent"]!)).toBeGreaterThanOrEqual(4.5);

@@ -3,22 +3,22 @@
 // atoms hold view state and a single render() re-renders on change. The
 // message list container is handed to the imperative renderer via ref.
 
-import { mount, type JsxChild, type Mounted, type Ref, type DomNode } from "@utils/jsx";
+import { mount, type Mounted, type DomNode } from "@utils/jsx";
 import {
-  IconBan,
   IconCheck,
   IconCopy,
   IconGear,
   IconModeSwap,
   IconPalette,
-  IconShield,
-  IconShieldCheck,
   IconThinking,
   IconWorkbench,
 } from "./icons.tsx";
 import { reactiveState, effect, shortId, copyText, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH, LOGS_DEFAULT_HEIGHT, LOGS_MIN_HEIGHT, LOGS_MAX_HEIGHT, LOGS_VIEWPORT_RESERVE, WORKBENCH_MIN_WIDTH, WORKBENCH_MAX_WIDTH, WORKBENCH_DEFAULT_WIDTH, WORKBENCH_TREE_PIN_MIN_WIDTH, WORKBENCH_VIEWER_MIN_WIDTH, CHAT_DOCK_MIN_WIDTH, EDITOR_DOCK_DEFAULT_WIDTH, EDITOR_DOCK_MIN_WIDTH, EDITOR_DOCK_MAX_WIDTH, TREE_COL_MIN_WIDTH, TREE_COL_MAX_WIDTH, TREE_COL_DEFAULT_WIDTH } from "./utils.ts";
 import { createPanelResize, decodeCollapsed, encodeCollapsed } from "./panel-resize.ts";
-import { createChat, type ChatController } from "./chat/chat.ts";
+import { createChat } from "./chat/chat.ts";
+import { getChat, setChat, getToken, setToken } from "./session.ts";
+import { domRef, attachChatInput, chatInputEl, messageListRef, inputAreaRef, messageListEl, inputAreaEl } from "./dom-refs.ts";
+import { classifyFence, fenceGlyph, fenceTitle } from "./fence-chip.tsx";
 import { composerForView, ATTACHED_VIEW } from "./chat/chat-view-state.ts";
 import { normalizeLogListCursor, type CompletionItem, type LogsListWindowMeta } from "./chat/chat-messages.ts";
 import {
@@ -314,7 +314,7 @@ function sendSearch(query: string): void {
   if (q === "") return;
   searchReqId++;
   searchAtom({ ...searchAtom(), pending: true });
-  chat?.searchLogs(q, searchReqId);
+  getChat()?.searchLogs(q, searchReqId);
 }
 
 function onSearchQuery(text: string): void {
@@ -357,7 +357,7 @@ function onActivateHit(hit: SearchHitWire): void {
   // showing the head.
   const query = searchAtom().query;
   if (hit.live) {
-    chat?.peekSession(hit.logId, query);
+    getChat()?.peekSession(hit.logId, query);
     closeSearch();
     // Focus: the chip stands in immediately (the panel unmounts; <body> is
     // not an option), and the peek's arrival upgrades the handoff to the
@@ -370,7 +370,7 @@ function onActivateHit(hit: SearchHitWire): void {
   // scroll box to reveal it in, so expand first (the height the user left
   // is already stored; expand just shows it).
   if (logsPanel.collapsed()) logsPanel.toggle();
-  chat?.viewLog(hit.logId, query);
+  getChat()?.viewLog(hit.logId, query);
   closeSearch();
   // Reveal and focus the sidebar row as before (the read-only observe pane
   // has no action of its own): closing search re-mounts the lists, and the
@@ -411,7 +411,7 @@ const settingsRootRef = domRef<HTMLElement>((el) => {
 function openSettings(): void {
   const next = openSettingsPanel(settingsAtom());
   settingsAtom(next);
-  chat?.requestConfigSnapshot(next.reqId);
+  getChat()?.requestConfigSnapshot(next.reqId);
   queueMicrotask(() => settingsRootEl?.focus());
 }
 
@@ -428,7 +428,7 @@ function closeSettings(): void {
 function refreshSettings(): void {
   const next = refreshSettingsPanel(settingsAtom());
   settingsAtom(next);
-  chat?.requestConfigSnapshot(next.reqId);
+  getChat()?.requestConfigSnapshot(next.reqId);
 }
 
 function onConfigSnapshot(requestId: number | undefined, snapshot: ConfigSnapshotResultWire): void {
@@ -541,7 +541,7 @@ function saveSettingsEditRow(keyPath: string, raw: string, edit: ConfigKeyEditWi
   // container's bytes (pendingDisplay is "" there).
   const r = requestSettingsSave(settingsAtom(), keyPath, parsed.payload, pendingDisplay(edit, parsed.payload));
   settingsAtom(r.state);
-  if (r.send) chat?.setConfigKey(r.send.reqId, keyPath, parsed.payload);
+  if (r.send) getChat()?.setConfigKey(r.send.reqId, keyPath, parsed.payload);
 }
 
 /** Write reply: stale ids drop in the pure state fn (the write sequence is
@@ -553,7 +553,7 @@ function onSetConfigKey(requestId: number | undefined, result: SetConfigKeyResul
   const settled = applySetConfigReply(settingsAtom(), requestId, result);
   const drained = flushSettingsSave(settled);
   settingsAtom(drained.state);
-  if (drained.send) chat?.setConfigKey(drained.send.reqId, drained.send.key, drained.send.payload);
+  if (drained.send) getChat()?.setConfigKey(drained.send.reqId, drained.send.key, drained.send.payload);
 }
 
 // ── List ops: array add / remove + provider cards (owner 2026-11-11) ────────
@@ -572,7 +572,7 @@ const PROVIDERS_KEY = "providers";
  *  silent. Each field rides the frame only when defined (chat.editConfigList). */
 function sendListOp(send: ListOpSend | null): void {
   if (!send) return;
-  chat?.editConfigList(send.reqId, send.keyPath, send.op, send.name, send.index, send.value);
+  getChat()?.editConfigList(send.reqId, send.keyPath, send.op, send.name, send.index, send.value);
 }
 
 /** Open a list block's inline add field. Providers keep their name-field
@@ -692,7 +692,7 @@ function onEditConfigList(requestId: number | undefined, result: EditConfigListR
     // Re-read: the file changed; bring the rows current (never patch locally).
     const next = refreshSettingsPanel(settingsAtom());
     settingsAtom(next);
-    chat?.requestConfigSnapshot(next.reqId);
+    getChat()?.requestConfigSnapshot(next.reqId);
   }
 }
 
@@ -727,7 +727,7 @@ function syncTaskTick(): void {
   // the union the sidebar renders: task feed plus the rows' subagents boards.
   const isLive = (t: { status: string }) => t.status === "running" || t.status === "queued";
   const hasActive =
-    (chat?.tasksAtom() ?? []).some(isLive)
+    (getChat()?.tasksAtom() ?? []).some(isLive)
     || sessionsAtom().some((s) => s.subagents?.some(isLive) === true)
     || logsAtom().some((l) => l.subagents?.some(isLive) === true);
   if (hasActive && taskTickTimer === null) {
@@ -744,17 +744,17 @@ function syncTaskTick(): void {
  *  is refused server-side); attachments, slash commands, fork/rename/pin and
  *  profile switches are refused too, so the chrome must not offer them. */
 function inSubagentView(): boolean {
-  return (chat?.sessionKindAtom() ?? null) === "subagent";
+  return (getChat()?.sessionKindAtom() ?? null) === "subagent";
 }
 
 /** The ticker row of the worker session on screen (the steer/Stop target
  *  and the header label). Evicted rows have nothing honest to steer -- the
  *  caller says so instead of dropping the text into silence. */
 function viewedWorkerTask(): TaskInfoWire | null {
-  const sid = chat?.sessionIdAtom() ?? null;
+  const sid = getChat()?.sessionIdAtom() ?? null;
   if (sid === null) return null;
   return (
-    chat?.tasksAtom().find((t) => t.durable !== true && t.agentSessionId === sid) ?? null
+    getChat()?.tasksAtom().find((t) => t.durable !== true && t.agentSessionId === sid) ?? null
   );
 }
 
@@ -765,7 +765,7 @@ function viewedWorkerTask(): TaskInfoWire | null {
  *  own posture is NOT read here: it comes from composerForView(view) alone
  *  (peek/observe lock it; a worker view steers the task). */
 function inBrowseView(): boolean {
-  const view = chat?.sessionViewAtom() ?? null;
+  const view = getChat()?.sessionViewAtom() ?? null;
   if (view === null) return false;
   return view.mode !== "attached" || view.workerView;
 }
@@ -796,22 +796,9 @@ function dismissCompletion(): void {
   if (completionAtom()) completionAtom(null);
 }
 
-let token: string | null = null;
-let chat: ChatController | null = null;
 let mounted: Mounted | null = null;
 let stopChatEffects: (() => void) | null = null;
 
-// Imperative handles into the tree (useRef-style). The runtime hands out
-// structural DomElement nodes; browser nodes are real element instances, so
-// domRef re-types each handle for DOM API use.
-function domRef<T>(set: (el: T | null) => void): Ref {
-  return (el) => set(el as unknown as T | null);
-}
-
-let chatInputEl: HTMLTextAreaElement | null = null;
-let messageListEl: HTMLElement | null = null;
-// Composer wrapper: the mount host for the imperative jump-to-bottom button.
-let inputAreaEl: HTMLElement | null = null;
 let contextMenuEl: HTMLDivElement | null = null;
 let fileInputEl: HTMLInputElement | null = null;
 // Upload picker for the file tree's "Upload File": one hidden input serves
@@ -907,7 +894,7 @@ function composerCaret(): DraftCaret | null {
 // Stable ref identities. Inline closures would be new every render, making
 // patch() detach (null) and re-attach every ref on every render.
 const chatInputRef = domRef<HTMLTextAreaElement>((el) => {
-  chatInputEl = el;
+  attachChatInput(el);
   if (el) {
     // Composer mount: bring back the previous visit's draft (never clobber
     // text already in the box) and hook the unload flush to the composer's
@@ -950,12 +937,6 @@ const chatInputRef = domRef<HTMLTextAreaElement>((el) => {
     window.removeEventListener("drop", swallowFileDrop);
   }
 });
-const messageListRef = domRef<HTMLElement>((el) => {
-  messageListEl = el;
-});
-const inputAreaRef = domRef<HTMLElement>((el) => {
-  inputAreaEl = el;
-});
 const contextMenuRef = domRef<HTMLDivElement>((el) => {
   contextMenuEl = el;
 });
@@ -988,18 +969,19 @@ function showLogin(): void {
 /** Token invalid/expired: clear storage, drop the chat, show login. */
 function handleAuthFailure(): void {
   clearStoredToken();
-  token = null;
-  if (chat) {
+  setToken(null);
+  const dropped = getChat();
+  if (dropped) {
     stopChatEffects?.();
     stopChatEffects = null;
     // The #message-list div outlives the chat (main-ui is only class-hidden),
     // so detach the manager's scroll listener before dropping it; otherwise
     // each login cycle stacks another listener on the same element.
-    chat.messageListAtom()?.destroy();
-    chat.clearTasks();
-    chat.disconnect();
-    chat = null;
+    dropped.messageListAtom()?.destroy();
+    dropped.clearTasks();
+    dropped.disconnect();
   }
+  setChat(null);
   if (taskTickTimer !== null) {
     clearInterval(taskTickTimer);
     taskTickTimer = null;
@@ -1042,7 +1024,7 @@ async function verifyToken(tokenToCheck: string): Promise<boolean> {
 // Token accepted (fresh login or stored-token auto-login): wire up the
 // chat and swap screens. LoginScreen owns persistence of the token.
 function activateToken(newToken: string): void {
-  token = newToken;
+  setToken(newToken);
   startChat();
   screenAtom("main");
 }
@@ -1054,9 +1036,9 @@ function clearLogView(): void {
   // The named view state follows the close optimistically (same as the old
   // activeLogId mirror): the click's target is the ATTACHED session, and
   // the re-attach re-attests everything.
-  chat?.clearView();
+  getChat()?.clearView();
   // Remove the active-log highlight.
-  chat?.listLogs(heldLogsCursor());
+  getChat()?.listLogs(heldLogsCursor());
 }
 
 function onCloseLogView(): void {
@@ -1065,9 +1047,9 @@ function onCloseLogView(): void {
   // is ALSO the peek-close action: the peek never moved the socket, so
   // sessionIdAtom() is the session to return to, and the re-attach flips
   // the view state back to attached.
-  const currentSessionId = chat?.sessionIdAtom();
-  if (currentSessionId && chat) {
-    chat.switchSession(currentSessionId);
+  const currentSessionId = getChat()?.sessionIdAtom();
+  if (currentSessionId && getChat()) {
+    getChat()!.switchSession(currentSessionId);
   }
 }
 
@@ -1076,7 +1058,7 @@ function onCloseLogView(): void {
  *  sidebar refresh), is guarded to peeking mode, and cannot double-fire
  *  while the attach is in flight. */
 function onTakeOverPeek(): void {
-  chat?.takeOver();
+  getChat()?.takeOver();
 }
 
 /** Leave the worker-session view: back to the delegating manager (the
@@ -1084,9 +1066,9 @@ function onTakeOverPeek(): void {
  *  have no manager session (null parent) -- the honest fallback re-switches
  *  in place: a refresh of a view with nowhere to go back to. */
 function onCloseSubagentView(): void {
-  const currentSessionId = chat?.sessionIdAtom();
+  const currentSessionId = getChat()?.sessionIdAtom();
   if (!currentSessionId) return;
-  chat?.switchSession(chat.sessionParentAtom() ?? currentSessionId);
+  getChat()?.switchSession(getChat()!.sessionParentAtom() ?? currentSessionId);
 }
 
 // ── Context menus ───────────────────────────────────────────────────────────
@@ -1236,7 +1218,7 @@ function togglePinned(id: string): void {
   if (pinned) next.add(id);
   else next.delete(id);
   pinnedIdsAtom(next);
-  chat?.setPinned(id, pinned);
+  getChat()?.setPinned(id, pinned);
 }
 
 // ── Row menu shared actions ─────────────────────────────────────────────────
@@ -1280,7 +1262,7 @@ function copyRowValue(text: string, label: string): void {
  */
 function exportSessionLog(id: string): void {
   const a = document.createElement("a");
-  a.href = `/export/${encodeURIComponent(id)}?token=${encodeURIComponent(token ?? "")}`;
+  a.href = `/export/${encodeURIComponent(id)}?token=${encodeURIComponent(getToken() ?? "")}`;
   a.download = `${id}.jsonl`;
   a.style.display = "none";
   document.body.appendChild(a);
@@ -1332,7 +1314,7 @@ function rowMenuTail(id: string, logPath: string | undefined): ContextMenuItem[]
 
 function onSessionMenu(e: MouseEvent | KeyboardEvent, s: SessionInfo, rowEl: HTMLElement): void {
   const displayName = s.title || s.profile || "default";
-  const isWorking = chat?.sessionWorkingMap.get(s.id) ?? false;
+  const isWorking = getChat()?.sessionWorkingMap.get(s.id) ?? false;
   const { x, y } = rowMenuPoint(e, rowEl);
   contextMenuAtom({
     x,
@@ -1364,7 +1346,7 @@ function onSessionMenu(e: MouseEvent | KeyboardEvent, s: SessionInfo, rowEl: HTM
                     `Dismiss session ${shortId(s.id)}? The live session closes; its log stays in Recent Logs.`,
                   )
                 ) {
-                  chat?.dismissSession(s.id);
+                  getChat()?.dismissSession(s.id);
                 }
                 dismissContextMenu();
               },
@@ -1376,7 +1358,7 @@ function onSessionMenu(e: MouseEvent | KeyboardEvent, s: SessionInfo, rowEl: HTM
         onSelect: () => {
           const newName = prompt("Rename session:", displayName);
           if (newName !== null && newName.trim() !== "") {
-            chat?.renameSession(s.id, newName.trim());
+            getChat()?.renameSession(s.id, newName.trim());
           }
           dismissContextMenu();
         },
@@ -1386,7 +1368,7 @@ function onSessionMenu(e: MouseEvent | KeyboardEvent, s: SessionInfo, rowEl: HTM
         danger: true,
         onSelect: () => {
           if (confirm(`Delete session ${shortId(s.id)}?`)) {
-            chat?.deleteSession(s.id);
+            getChat()?.deleteSession(s.id);
           }
           dismissContextMenu();
         },
@@ -1411,7 +1393,7 @@ function onLogMenu(e: MouseEvent | KeyboardEvent, logId: string, rowEl: HTMLElem
         // button carried: loads the log as a live session, keeps its id,
         // no confirm.
         onSelect: () => {
-          chat?.loadLog(logId);
+          getChat()?.loadLog(logId);
           dismissContextMenu();
         },
       },
@@ -1421,7 +1403,7 @@ function onLogMenu(e: MouseEvent | KeyboardEvent, logId: string, rowEl: HTMLElem
         danger: true,
         onSelect: () => {
           if (confirm(`Delete log ${shortId(logId)}?`)) {
-            chat?.deleteLog(logId);
+            getChat()?.deleteLog(logId);
           }
           dismissContextMenu();
         },
@@ -1444,7 +1426,7 @@ function openTaskRow(t: TaskInfoWire): void {
   if ("logId" in target) {
     // The app-side activeLogId rides onLogViewed, like any other
     // cold-row click.
-    chat?.viewLog(target.logId);
+    getChat()?.viewLog(target.logId);
     return;
   }
   // Browsing a cold log ends in the SAME click so the header never carries
@@ -1452,7 +1434,7 @@ function openTaskRow(t: TaskInfoWire): void {
   if (activeLogIdAtom() !== null) clearLogView();
   // The subagent hint: if this live-row attach fails, the pane owes the
   // honest fallback card, not a raw error bubble.
-  chat?.switchSession(target.sessionId, { subagent: true });
+  getChat()?.switchSession(target.sessionId, { subagent: true });
 }
 
 /**
@@ -1569,7 +1551,7 @@ function onSubagentMenu(
                     `Cancel subagent ${shortId(t.taskId)}? The task agent stops and the task is marked cancelled.`,
                   )
                 ) {
-                  chat?.interruptTask(t.taskId);
+                  getChat()?.interruptTask(t.taskId);
                 }
                 dismissContextMenu();
               },
@@ -1705,7 +1687,7 @@ function onLogsListScroll(): void {
   if (!logsOlderWindow.hasOlder || cursor === null) return;
   logsOlderReqSeq++;
   logsOlderInFlight = logsOlderReqSeq;
-  chat?.loadOlderLogs(logsOlderReqSeq, cursor);
+  getChat()?.loadOlderLogs(logsOlderReqSeq, cursor);
 }
 
 // ── Workbench pane (right dock) ─────────────────────────────────────────────
@@ -2027,7 +2009,7 @@ function onToggleWhitespace(): void {
 }
 
 function dispatchTreeFetches(fetches: TreeFetch[]): void {
-  for (const f of fetches) chat?.listDir(f.requestId, f.path);
+  for (const f of fetches) getChat()?.listDir(f.requestId, f.path);
 }
 
 /** Zero-tabs button and any future producer: dock the tree tab, (re)request
@@ -2068,7 +2050,7 @@ function onTreeRefresh(): void {
 function onTreeToggleDir(path: string): void {
   const { state, fetch } = toggleDir(fileTreeAtom(), path);
   fileTreeAtom(state);
-  if (fetch) chat?.listDir(fetch.requestId, fetch.path);
+  if (fetch) getChat()?.listDir(fetch.requestId, fetch.path);
 }
 
 function onListDirReply(requestId: number | undefined, result: ListDirResultWire): void {
@@ -2191,7 +2173,7 @@ function onOpenFilePath(path: string): void {
 }
 
 function dispatchFileFetch(fetch: FileFetch | null): void {
-  if (fetch) chat?.readFile(fetch.requestId, fetch.path, fetch.offset);
+  if (fetch) getChat()?.readFile(fetch.requestId, fetch.path, fetch.offset);
 }
 
 /** Inline image bytes for the viewer's <img>: the SAME /download route the
@@ -2201,7 +2183,7 @@ function dispatchFileFetch(fetch: FileFetch | null): void {
  *  the browser cache without churning the src -- and the fetch -- on every
  *  re-render. */
 function fileImageUrl(path: string, version: number): string {
-  return `/download/${encodeURIComponent(path)}?token=${encodeURIComponent(token ?? "")}&inline=1&v=${version}`;
+  return `/download/${encodeURIComponent(path)}?token=${encodeURIComponent(getToken() ?? "")}&inline=1&v=${version}`;
 }
 
 /** <img> load failure (401, 404, undecodable bytes): honest one-liner
@@ -2302,7 +2284,7 @@ function maintainEditor(path: string, entry: FileViewEntry | undefined): void {
   if (entry.truncated) {
     const { state, fetch } = moreFileView(fileViewsAtom(), path);
     fileViewsAtom(state);
-    if (fetch) chat?.readFile(fetch.requestId, fetch.path, fetch.offset, EDIT_PAGE_LINES);
+    if (fetch) getChat()?.readFile(fetch.requestId, fetch.path, fetch.offset, EDIT_PAGE_LINES);
     return;
   }
   if (editorSessionsAtom()[path]) return;
@@ -2368,7 +2350,7 @@ function requestSave(path: string): void {
   const content = contentOf(s.buffer);
   const base = s.baseMtimeMs;
   const requestId = ++fileOpSeq;
-  sendPathOp(requestId, (id) => chat?.saveFile(id, path, content, base), { kind: "save", path });
+  sendPathOp(requestId, (id) => getChat()?.saveFile(id, path, content, base), { kind: "save", path });
   setSession(path, { ...s, saving: true });
 }
 
@@ -2478,7 +2460,7 @@ function refreshTreeSubtree(path: string, expand: boolean): void {
     ? expandListedDir(fileTreeAtom(), path)
     : refreshTreeDir(fileTreeAtom(), path);
   fileTreeAtom(state);
-  chat?.listDir(fetch.requestId, fetch.path);
+  getChat()?.listDir(fetch.requestId, fetch.path);
 }
 
 function runFileTreeMenuAction(
@@ -2498,7 +2480,7 @@ function runFileTreeMenuAction(
       // workspace byte). a.download names the save; the server's sanitized
       // Content-Disposition rides the same basename.
       const a = document.createElement("a");
-      a.href = `/download/${encodeURIComponent(path)}?token=${encodeURIComponent(token ?? "")}`;
+      a.href = `/download/${encodeURIComponent(path)}?token=${encodeURIComponent(getToken() ?? "")}`;
       a.download = baseName(path);
       a.style.display = "none";
       document.body.appendChild(a);
@@ -2514,7 +2496,7 @@ function runFileTreeMenuAction(
       if (name === null) return;
       const target = childOf(path, name);
       const requestId = ++fileOpSeq;
-      sendPathOp(requestId, (id) => (isFile ? chat?.createFile(id, target) : chat?.createDir(id, target)), {
+      sendPathOp(requestId, (id) => (isFile ? getChat()?.createFile(id, target) : getChat()?.createDir(id, target)), {
         kind: isFile ? "createFile" : "createDir",
         path: target,
         parent: path,
@@ -2535,7 +2517,7 @@ function runFileTreeMenuAction(
       const target = childOf(parentOf(path), name);
       if (target === path) return; // same spelling: no op, no noise
       const requestId = ++fileOpSeq;
-      sendPathOp(requestId, (id) => chat?.renamePath(id, path, target), {
+      sendPathOp(requestId, (id) => getChat()?.renamePath(id, path, target), {
         kind: "rename",
         from: path,
         to: target,
@@ -2566,7 +2548,7 @@ function runFileTreeMenuAction(
         return;
       }
       const requestId = ++fileOpSeq;
-      sendPathOp(requestId, (id) => chat?.deletePath(id, path), {
+      sendPathOp(requestId, (id) => getChat()?.deletePath(id, path), {
         kind: "delete",
         path,
         parent: parentOf(path),
@@ -2593,7 +2575,7 @@ async function onTreeUploadPicked(e: Event): Promise<void> {
   try {
     const res = await fetch(`/upload/${encodeURIComponent(target)}`, {
       method: "POST",
-      headers: { "x-hotdog-token": token ?? "" },
+      headers: { "x-hotdog-token": getToken() ?? "" },
       body: picked,
     });
     if (!res.ok) {
@@ -2730,7 +2712,7 @@ function onFileOpReply(requestId: number | undefined, result: FileOpResultWire):
       let state = forgetTreePath(fileTreeAtom(), record.path);
       const r = refreshTreeDir(state, record.parent);
       fileTreeAtom(r.state);
-      chat?.listDir(r.fetch.requestId, r.fetch.path);
+      getChat()?.listDir(r.fetch.requestId, r.fetch.path);
       // Tabs the delete killed: the file itself, or everything under the
       // deleted dir. The dirty tabs were confirmed BEFORE the op shipped
       // (you cannot un-delete), so the close here is unconditional -- and
@@ -2777,8 +2759,8 @@ function onFilePathMenu(
 // ── Chat wiring ─────────────────────────────────────────────────────────────
 
 function startChat(): void {
-  chat = createChat({
-    token,
+  setChat(createChat({
+    token: getToken(),
     host: window.location.host,
     getMessageListContainer: () => messageListEl,
     getJumpHost: () => inputAreaEl,
@@ -2788,14 +2770,14 @@ function startChat(): void {
       // (the worker-session view -- the only surface that steers).
       if (r.ok) return;
       const word = r.action === "interrupt" ? "Stop" : "Steering";
-      chat?.messageListAtom()?.addSystemMessage(`${word} refused: ${r.error ?? "no reason given"}`);
+      getChat()?.messageListAtom()?.addSystemMessage(`${word} refused: ${r.error ?? "no reason given"}`);
     },
     onSessionCreated: ({ sessionId, replayDelta }) => {
       // A delta attach replays only the tail past the cursor, so the existing
       // transcript (its prefix) must survive the switch.
-      chat!.setSession(sessionId, replayDelta === true);
-      chat!.listSessions();
-      chat!.listProfiles();
+      getChat()!.setSession(sessionId, replayDelta === true);
+      getChat()!.listSessions();
+      getChat()!.listProfiles();
       clearLogView();
       // Restored "file" tabs (init's sessionStorage seed, or a login landing
       // after boot) read their first page the moment the wire is alive:
@@ -2923,9 +2905,9 @@ function startChat(): void {
     onLogViewed: (logId, entries) => {
       activeLogIdAtom(logId);
       // Re-render both lists so the active log is highlighted.
-      chat?.listLogs(heldLogsCursor());
-      chat?.listSessions();
-      const messageList = chat?.messageListAtom();
+      getChat()?.listLogs(heldLogsCursor());
+      getChat()?.listSessions();
+      const messageList = getChat()?.messageListAtom();
       if (messageList) {
         messageList.clear();
         messageList.renderLogEntries(entries);
@@ -2933,7 +2915,7 @@ function startChat(): void {
       // A PEEK just landed: hand focus to the Take over claim, the one
       // decision the pane offers (it rides the atom flipped BEFORE this
       // callback; the search-hit path gave the chip the interim focus).
-      if ((chat?.sessionViewAtom() ?? ATTACHED_VIEW).mode === "peeking") {
+      if ((getChat()?.sessionViewAtom() ?? ATTACHED_VIEW).mode === "peeking") {
         queueMicrotask(() => document.getElementById("peek-takeover-btn")?.focus());
       }
     },
@@ -2949,7 +2931,7 @@ function startChat(): void {
         // un-suppress beneath them.
         onCloseLogView();
       } else {
-        chat?.listLogs(heldLogsCursor());
+        getChat()?.listLogs(heldLogsCursor());
       }
     },
     onSessionDeleted: (sessionId) => {
@@ -2965,15 +2947,15 @@ function startChat(): void {
     onAuthFailure: handleAuthFailure,
     onWorkingMapChange: () => {
       // Re-poll so the sidebar's per-session working indicators refresh.
-      chat?.listSessions();
+      getChat()?.listSessions();
     },
     onRunError: () => {
       // Arm the failure terminal only while a run is actually in flight: an
       // idle command error has no off-edge to consume the marker, and a stale
       // one would mislabel the next real completion.
-      if (chat?.workingAtom()) liveFailed = true;
+      if (getChat()?.workingAtom()) liveFailed = true;
     },
-  });
+  }));
 
   // Re-render on any chat atom change; also refresh the sidebar when the
   // model changes, and pull profiles once connected. Streaming output must
@@ -2983,28 +2965,28 @@ function startChat(): void {
   // deltas per second repaints nothing here -- the
   // sidebar rows refresh on tasksAtom (per taskUpdate) and the 1 s tick.
   stopChatEffects = effect(render, [
-    chat.connectedAtom,
-    chat.workingAtom,
-    chat.sessionIdAtom,
-    chat.modelsAtom,
-    chat.currentModelAtom,
-    chat.profilesAtom,
-    chat.currentProfileAtom,
-    chat.tasksAtom,
-    chat.sessionKindAtom,
-    chat.sttEnabledAtom,
-    chat.toolExecAtom,
-    chat.hideThinkingAtom,
+    getChat()!.connectedAtom,
+    getChat()!.workingAtom,
+    getChat()!.sessionIdAtom,
+    getChat()!.modelsAtom,
+    getChat()!.currentModelAtom,
+    getChat()!.profilesAtom,
+    getChat()!.currentProfileAtom,
+    getChat()!.tasksAtom,
+    getChat()!.sessionKindAtom,
+    getChat()!.sttEnabledAtom,
+    getChat()!.toolExecAtom,
+    getChat()!.hideThinkingAtom,
     sttPhaseAtom,
   ]);
-  const stopModelRefresh = chat.currentModelAtom.effect(() => {
-    chat?.listSessions();
+  const stopModelRefresh = getChat()!.currentModelAtom.effect(() => {
+    getChat()?.listSessions();
   });
-  const stopProfilesRefresh = chat.connectedAtom.effect(() => {
-    if (chat?.connectedAtom()) chat.listProfiles();
+  const stopProfilesRefresh = getChat()!.connectedAtom.effect(() => {
+    if (getChat()?.connectedAtom()) getChat()!.listProfiles();
   });
   // Elapsed-time tick only while a task is live (idle sessions burn nothing).
-  const stopTaskTick = chat.tasksAtom.effect(syncTaskTick);
+  const stopTaskTick = getChat()!.tasksAtom.effect(syncTaskTick);
   // The nested boards ride the SESSIONS/log payloads, not the task feed:
   // row arrival/settle must re-evaluate the arming.
   const stopTaskTickRows = sessionsAtom.effect(syncTaskTick);
@@ -3015,8 +2997,8 @@ function startChat(): void {
   // run IS a boundary. The off-edge reads its terminal marker first (local
   // Stop, server error), then the socket truth (connectedAtom); only a turn
   // that ended by finishing while connected claims "Reply complete".
-  const stopLiveAnnounce = chat.workingAtom.effect(() => {
-    const w = chat?.workingAtom() ?? false;
+  const stopLiveAnnounce = getChat()!.workingAtom.effect(() => {
+    const w = getChat()?.workingAtom() ?? false;
     if (w) {
       liveAnnounceAtom("Working");
       return;
@@ -3030,7 +3012,7 @@ function startChat(): void {
         ? "Work stopped"
         : failed
           ? "Run failed"
-          : (chat?.connectedAtom() ?? false)
+          : (getChat()?.connectedAtom() ?? false)
             ? "Reply complete"
             : "Connection lost",
     );
@@ -3060,7 +3042,7 @@ function onChatSubmit(e: Event): void {
   if (!el) return;
   // The capability is the gate, not the disabled attribute: a read-only
   // view (peek/observe) never writes, whatever path reached the submit.
-  if (!composerForView(chat?.sessionViewAtom() ?? ATTACHED_VIEW).enabled) return;
+  if (!composerForView(getChat()?.sessionViewAtom() ?? ATTACHED_VIEW).enabled) return;
   const text = el.value.trim();
   const attachments = attachmentsAtom();
   if (!text && attachments.length === 0) return;
@@ -3087,7 +3069,7 @@ function onChatSubmit(e: Event): void {
       showCopyToast("No live task on this manager's feed for this worker session -- nothing to steer");
       return;
     }
-    chat?.taskFollowup(steerTask.taskId, text);
+    getChat()?.taskFollowup(steerTask.taskId, text);
     return;
   }
 
@@ -3110,12 +3092,12 @@ function onChatSubmit(e: Event): void {
   }
 
   if (text.startsWith("/") && !files) {
-    chat?.sendSlashCommand(text);
+    getChat()?.sendSlashCommand(text);
   } else {
     // Steering-on is the webui default: every send steers. The wire shape is
     // unchanged -- chat.ts sendMessage still adds `steering: true`
     // conditionally and its parameter default stays false for other callers.
-    chat?.sendMessage(text, files, true);
+    getChat()?.sendMessage(text, files, true);
   }
 }
 
@@ -3290,7 +3272,7 @@ let micStopArmed = false;
 function sttFail(message: string): void {
   console.warn("[stt]", message);
   sttPhaseAtom("idle");
-  chat?.messageListAtom()?.handleSystemMessage({ content: message });
+  getChat()?.messageListAtom()?.handleSystemMessage({ content: message });
 }
 
 function insertAtCaret(text: string): void {
@@ -3306,7 +3288,7 @@ function insertAtCaret(text: string): void {
 }
 
 async function micStart(): Promise<void> {
-  if (!chat || sttPhaseAtom() !== "idle") return;
+  if (!getChat() || sttPhaseAtom() !== "idle") return;
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
     sttFail("Microphone capture needs a secure context (https or localhost).");
     return;
@@ -3345,7 +3327,7 @@ async function micStart(): Promise<void> {
     // backend's own error, which is more truthful than a silent drop).
     const toSend = await audioBlobToWav(blob).catch(() => blob);
     readFileAsBase64(toSend)
-      .then((data) => chat!.transcribe(toSend.type, data))
+      .then((data) => getChat()!.transcribe(toSend.type, data))
       .then((text) => {
         insertAtCaret(text);
         sttPhaseAtom("idle");
@@ -3376,7 +3358,7 @@ function onMicMousedown(e: MouseEvent): void {
 function requestCompletions(el: HTMLTextAreaElement): void {
   const cursor = el.selectionStart ?? el.value.length;
   const token = ++completionToken;
-  chat?.requestCompletions(el.value, cursor, (options, prefix) => {
+  getChat()?.requestCompletions(el.value, cursor, (options, prefix) => {
     // Results are for the line as it was at request time; any edit, escape,
     // or blur since then bumped the token, so a late reply is dropped.
     if (token !== completionToken) return;
@@ -3455,14 +3437,14 @@ function onChatKeydown(e: KeyboardEvent): void {
 // change events drove (a same-value pick never reaches them -- the combobox
 // keeps the native change-event contract).
 function onProfileChange(profileName: string): void {
-  if (!chat) return;
+  if (!getChat()) return;
   // Switching preserves the conversation (see SessionRegistry.switchProfile).
-  chat.switchProfile(profileName);
+  getChat()!.switchProfile(profileName);
 }
 
 function onModelChange(modelName: string): void {
   if (!modelName) return;
-  chat?.sendSlashCommand(`/model ${modelName}`);
+  getChat()?.sendSlashCommand(`/model ${modelName}`);
 }
 
 function onCancelSession(sessionId: string): void {
@@ -3470,11 +3452,11 @@ function onCancelSession(sessionId: string): void {
   // terminal marker before the optimistic flip below (and chat.cancel's own
   // flip) so the aria-live off-edge says "Work stopped". Scope: attached +
   // working only, so a stray flag can never mislabel a later completion.
-  if (chat && sessionId === chat.sessionIdAtom() && chat.workingAtom()) liveStopped = true;
-  chat?.send({ type: "cancel", sessionId });
-  chat?.sessionWorkingMap.set(sessionId, false);
-  if (chat?.sessionIdAtom() === sessionId) {
-    chat?.workingAtom(false);
+  if (getChat() && sessionId === getChat()!.sessionIdAtom() && getChat()!.workingAtom()) liveStopped = true;
+  getChat()?.send({ type: "cancel", sessionId });
+  getChat()?.sessionWorkingMap.set(sessionId, false);
+  if (getChat()?.sessionIdAtom() === sessionId) {
+    getChat()?.workingAtom(false);
   }
 }
 
@@ -3488,11 +3470,11 @@ function onCancelSession(sessionId: string): void {
  */
 function onFenceToggle(): void {
   if (inBrowseView()) return; // browse view: no live session to act on
-  const sid = chat?.sessionIdAtom() ?? null;
-  const posture = chat?.toolExecAtom() ?? "";
+  const sid = getChat()?.sessionIdAtom() ?? null;
+  const posture = getChat()?.toolExecAtom() ?? "";
   if (!sid || !posture.includes("fence:")) return;
   if (posture.includes("fence: off)")) {
-    chat?.setExecFencePolicy("probe");
+    getChat()?.setExecFencePolicy("probe");
     return;
   }
   if (
@@ -3500,7 +3482,7 @@ function onFenceToggle(): void {
   ) {
     return;
   }
-  chat?.setExecFencePolicy("off");
+  getChat()?.setExecFencePolicy("off");
 }
 
 /* Fence chip posture classification (icon-only: the full posture truth the
@@ -3516,71 +3498,6 @@ function onFenceToggle(): void {
  * An unrecognized token NEVER gets a shield-check: if nothing can be said
  * about what confines the tools, the shield carries no checkmark.
  */
-type FenceState = "on" | "off" | "probe-failed" | "degraded" | "neutral";
-
-function classifyFence(toolExec: string): FenceState {
-  if (toolExec.includes("degraded")) return "degraded";
-  if (toolExec.includes("fence: off")) return "off";
-  if (toolExec.includes("none -- probe failed")) return "probe-failed";
-  if (toolExec.includes("fence: bwrap") || toolExec.includes("fence: seatbelt")) return "on";
-  return "neutral";
-}
-
-/* Hover wording: "Sandbox Mode: enabled (worker, bwrap)" /
- * "Sandbox Mode: off (inline)" / "Sandbox Mode: partial (worker, fence off)".
- * The rest of the vocabulary reads in the same grammar: seatbelt names the
- * backend, a failed probe reads "Sandbox Mode: partial (worker, fence
- * failed)" (nothing confined, but an accident rather than a choice),
- * degraded adds the respawn-cap truth on top of whatever jail sentence
- * applies, and an unrecognized posture claims nothing ("unknown").
- * The RAW server posture text stays in the aria-label; the title is the
- * human sentence. A live control rides the toggle hint; a log view names the
- * scope limit instead.
- */
-function fenceTitle(state: FenceState, toolExec: string, clickable: boolean, browseView: boolean): string {
-  const jail = toolExec.includes("fence: off")
-    ? "partial (worker, fence off)"
-    : `enabled (worker, ${toolExec.includes("fence: seatbelt") ? "seatbelt" : "bwrap"})`;
-  let base: string;
-  switch (state) {
-    case "on":
-      base = `Sandbox Mode: ${jail}`;
-      break;
-    case "off":
-      base = "Sandbox Mode: partial (worker, fence off)";
-      break;
-    case "probe-failed":
-      base = "Sandbox Mode: partial (worker, fence failed)";
-      break;
-    case "degraded":
-      base = `Sandbox Mode: ${jail} -- degraded: broker respawn cap`;
-      break;
-    case "neutral":
-      base = toolExec.includes("inline") ? "Sandbox Mode: off (inline)" : "Sandbox Mode: unknown posture";
-      break;
-  }
-  if (clickable) return `${base} -- click to toggle this session's fence`;
-  if (browseView) return `${base} -- the fence toggle acts on live sessions only, not on a viewed log or subagent transcript`;
-  return base;
-}
-
-/** The chip's icon for one posture; the fence-* class is the CSS tint hook
- *  (error / warning) and the identity the tests pin. */
-function fenceGlyph(state: FenceState): JsxChild {
-  switch (state) {
-    case "on":
-      return <IconShieldCheck className="fence-on" />;
-    case "off":
-      return <IconBan className="fence-off" />;
-    case "probe-failed":
-      return <IconBan className="fence-probe-failed" />;
-    case "degraded":
-      return <IconShield className="fence-degraded" />;
-    case "neutral":
-      return <IconShield className="fence-neutral" />;
-  }
-}
-
 // Header fingerprint badge: copy the FULL session id (the message-footer
 // .footer-copy idiom, message-list.ts makeCopyButton -- copyText's seam and
 // a transient confirmed flash on the same 1.2s budget; the check rides a
@@ -3734,39 +3651,39 @@ function onConfirmThemeDelete(id: string): void {
 
 function App() {
   const screen = screenAtom();
-  const connected = chat?.connectedAtom() ?? false;
+  const connected = getChat()?.connectedAtom() ?? false;
   const activeLogId = activeLogIdAtom();
   // Worker-session view (the attach's kind; the header label, the chrome
   // hide-outs and the composer's steering posture all read it) and the
   // ticker row that names it (the steer/Stop target; evicted rows label
   // from the bare session id).
-  const subagentView = (chat?.sessionKindAtom() ?? null) === "subagent";
+  const subagentView = (getChat()?.sessionKindAtom() ?? null) === "subagent";
   // The combobox controls' current values (server truth: sessionCreated /
   // profileSwitched / sessionState frames write these atoms, and the trigger
   // display follows every patch -- the native selects' imperative value pin
   // (syncSelects) was exactly this job and is gone).
-  const currentProfile = chat?.currentProfileAtom() ?? "";
-  const currentModel = chat?.currentModelAtom() ?? "";
+  const currentProfile = getChat()?.currentProfileAtom() ?? "";
+  const currentModel = getChat()?.currentModelAtom() ?? "";
   // The composer's working posture is the ATTACHED session's (literally
   // true since the pane IS the session): the
   // worker-row attach answers `working` with the task's inRun (the live
   // check), so the button starts honest and can never claim a turn the
   // server never attested (deliberately not optimistic: taskInterrupt can be
   // refused, and a refused Stop must not leave a lying button).
-  const working = chat?.workingAtom() ?? false;
+  const working = getChat()?.workingAtom() ?? false;
   // THE named session-view state (chat.ts): attached (live session, the
   // default), peeking (read-only look at another live session's history),
   // observing (durable-log read). Every read-only decision -- composer,
   // banner, fence strip, file drops -- derives from this ONE state via the
   // pure composerForView; no parallel ad-hoc disables exist any more.
-  const view = chat?.sessionViewAtom() ?? ATTACHED_VIEW;
+  const view = getChat()?.sessionViewAtom() ?? ATTACHED_VIEW;
   const composer = composerForView(view);
   // A cold log / a peek is a read-only record; a worker-session view is a
   // LIVE view: the composer stays operable and STEERS the task. The fence strip and file drops stay inert in every
   // non-writing view: they act on the ATTACHED session, which is not what
   // the pane is showing (and are refused for a worker row outright).
   const browseView = view.mode !== "attached" || view.workerView;
-  const sessionId = chat?.sessionIdAtom() ?? null;
+  const sessionId = getChat()?.sessionIdAtom() ?? null;
   // The header identity is the ATTACHED session's id (the pane's subject is
   // the session -- a worker view names the worker's OWN session id,
   // which is what viewLog/search key on; the copy button always copies the
@@ -3774,9 +3691,9 @@ function App() {
   const badgeId = sessionId;
   // Tool-exec plane posture: "worker (fence: bwrap | seatbelt | off | none -- probe failed)" / "inline (unfenced)",
   // plus anything carrying [degraded: ...].
-  const toolExec = chat?.toolExecAtom() ?? "";
+  const toolExec = getChat()?.toolExecAtom() ?? "";
   // Reasoning visibility (localStorage; survives reload, applies to live transcripts and browsed cold logs alike).
-  const hideThinking = chat?.hideThinkingAtom() ?? false;
+  const hideThinking = getChat()?.hideThinkingAtom() ?? false;
   // Active color theme (localStorage view setting, see theme-pref.ts); the
   // title names the palette on screen, the click opens the theme editor.
   const themeId = themeIdAtom();
@@ -3795,7 +3712,7 @@ function App() {
   const menu = contextMenuAtom();
   const completionMenu = completionAtom();
   const attachments = attachmentsAtom();
-  const allTasks = chat ? chat.tasksAtom() : [];
+  const allTasks = getChat() ? getChat()!.tasksAtom() : [];
   const sttPhase = sttPhaseAtom();
   const settings = settingsAtom();
   // Workbench file-tab bodies read their state here (atoms flip on WS
@@ -3846,7 +3763,7 @@ function App() {
             authOk version). Visible warning, honest sentence,
             dismissible for this page-load; re-attested on every handshake.
             Never renders when the two agree. */}
-        {chat?.versionSkewAtom() && !versionSkewDismissedAtom() ? (
+        {getChat()?.versionSkewAtom() && !versionSkewDismissedAtom() ? (
           <div id="version-skew-banner" className="version-skew-banner" role="alert">
             <span>
               Web client was updated but the daemon is running an older build - restart the daemon.
@@ -3956,19 +3873,19 @@ function App() {
         <Sidebar
           sessions={sessionsAtom()}
           activeSessionId={sessionId}
-          workingMap={chat?.sessionWorkingMap ?? new Map()}
+          workingMap={getChat()?.sessionWorkingMap ?? new Map()}
           logs={logsAtom()}
           activeLogId={activeLogId}
           pinnedIds={pinnedIdsAtom()}
-          onCreate={() => chat?.createSession({})}
+          onCreate={() => getChat()?.createSession({})}
           onSwitch={(id) => {
             // Clicking the active session only matters in a browse mode
             // (log view or a subagent transcript): it switches back.
             if (id === sessionId && !browseView) return;
-            chat?.switchSession(id);
+            getChat()?.switchSession(id);
           }}
           onCancel={onCancelSession}
-          onViewLog={(id) => chat?.viewLog(id)}
+          onViewLog={(id) => getChat()?.viewLog(id)}
           onOpenTask={(_id, task) => openTaskRow(task)}
           onTaskMenu={onSubagentMenu}
           onToggleSubagents={onToggleSubagents}
@@ -4193,7 +4110,7 @@ function App() {
                 title={
                   `Reasoning ${hideThinking ? "hidden" : "shown"} in this browser -- show or hide it here (view setting only: it does not change the CLI's /thinking session state, and it applies to the log being browsed too)`
                 }
-                onClick={() => chat?.toggleHideThinking()}
+                onClick={() => getChat()?.toggleHideThinking()}
               >
                 <IconThinking off={hideThinking} />
               </button>
@@ -4348,7 +4265,7 @@ function App() {
                     </svg>
                   </button>
                 ) : null}
-                {chat?.sttEnabledAtom() ? (
+                {getChat()?.sttEnabledAtom() ? (
                   <button
                     type="button"
                     id="mic-btn"
@@ -4392,7 +4309,7 @@ function App() {
                       id="profile-select"
                       label="Profile"
                       value={currentProfile}
-                      options={chat ? Object.keys(chat.profilesAtom()) : []}
+                      options={getChat() ? Object.keys(getChat()!.profilesAtom()) : []}
                       onSelect={onProfileChange}
                     />
                   </label>
@@ -4404,7 +4321,7 @@ function App() {
                       id="model-select"
                       label="Model"
                       value={currentModel}
-                      options={chat?.modelsAtom() ?? []}
+                      options={getChat()?.modelsAtom() ?? []}
                       onSelect={onModelChange}
                     />
                   </label>
@@ -4456,15 +4373,15 @@ function App() {
                         // arms the manager's aria-live off-edge, which this
                         // click never moves.
                         const stopTask = viewedWorkerTask();
-                        if (stopTask !== null) chat?.interruptTask(stopTask.taskId);
-                        else chat?.cancel();
+                        if (stopTask !== null) getChat()?.interruptTask(stopTask.taskId);
+                        else getChat()?.cancel();
                         return;
                       }
                       // Same user-initiated-end marker as the row/menu Stop
                       // (onCancelSession): chat.cancel flips working itself,
                       // so arm before handing it the click.
-                      if (chat?.workingAtom()) liveStopped = true;
-                      chat?.cancel();
+                      if (getChat()?.workingAtom()) liveStopped = true;
+                      getChat()?.cancel();
                     }}
                   >
                     <span className="spinner"></span>

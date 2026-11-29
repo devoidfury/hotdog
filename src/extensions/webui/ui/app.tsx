@@ -18,9 +18,9 @@ import {
 } from "./icons.tsx";
 import { reactiveState, effect, shortId, copyText, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH, LOGS_DEFAULT_HEIGHT, LOGS_MIN_HEIGHT, LOGS_MAX_HEIGHT, LOGS_VIEWPORT_RESERVE, WORKBENCH_MIN_WIDTH, WORKBENCH_MAX_WIDTH, WORKBENCH_DEFAULT_WIDTH, WORKBENCH_TREE_PIN_MIN_WIDTH, WORKBENCH_VIEWER_MIN_WIDTH, CHAT_DOCK_MIN_WIDTH, EDITOR_DOCK_DEFAULT_WIDTH, EDITOR_DOCK_MIN_WIDTH, EDITOR_DOCK_MAX_WIDTH, TREE_COL_MIN_WIDTH, TREE_COL_MAX_WIDTH, TREE_COL_DEFAULT_WIDTH } from "./utils.ts";
 import { createPanelResize, decodeCollapsed, encodeCollapsed } from "./panel-resize.ts";
-import { createChat, type ChatController } from "./chat.ts";
-import { composerForView, ATTACHED_VIEW } from "./chat-view-state.ts";
-import { normalizeLogListCursor, type CompletionItem, type LogsListWindowMeta } from "./chat-messages.ts";
+import { createChat, type ChatController } from "./chat/chat.ts";
+import { composerForView, ATTACHED_VIEW } from "./chat/chat-view-state.ts";
+import { normalizeLogListCursor, type CompletionItem, type LogsListWindowMeta } from "./chat/chat-messages.ts";
 import {
   LoginScreen,
   focusLoginInput,
@@ -29,7 +29,7 @@ import {
   consumeHandoffToken,
   loginAtoms,
 } from "./login.tsx";
-import { loadDraft, loadDraftCaret, clearDraft, scheduleDraftSave, flushDraftSave, cancelDraftSave, type DraftCaret } from "./draft.ts";
+import { loadDraft, loadDraftCaret, clearDraft, scheduleDraftSave, flushDraftSave, cancelDraftSave, type DraftCaret } from "./composer/draft.ts";
 import {
   THEME_REGISTRY,
   applyStoredTheme,
@@ -41,7 +41,7 @@ import {
   saveThemeId,
   writeInlineTheme,
   type WebUITheme,
-} from "./theme-pref.ts";
+} from "./settings/theme-pref.ts";
 import {
   ThemeEditor,
   adoptThemeDraft,
@@ -56,9 +56,9 @@ import {
   setThemeName,
   themeDraftDirty,
   type ThemeEditorState,
-} from "./theme-view.tsx";
-import { loadAttachments, saveAttachments, type PendingAttachment } from "./attachment-store.ts";
-import { Sidebar, ContextMenu, clampMenuAnchor, scrollHitIntoView, logsListNearBottom, type ContextMenuItem, type ContextMenuState, type SessionInfo, type LogInfo, type SearchState } from "./sessions.tsx";
+} from "./settings/theme-view.tsx";
+import { loadAttachments, saveAttachments, type PendingAttachment } from "./composer/attachment-store.ts";
+import { Sidebar, ContextMenu, clampMenuAnchor, scrollHitIntoView, logsListNearBottom, type ContextMenuItem, type ContextMenuState, type SessionInfo, type LogInfo, type SearchState } from "./sidebar/sessions.tsx";
 import { Combobox, ComboboxPopup, comboboxAtom } from "./combobox.tsx";
 import {
   compareLogRowsDesc,
@@ -75,13 +75,13 @@ import {
   type TaskInfoWire,
   type TaskControlWire,
 } from "@extensions/websocket/protocol.ts";
-import { chipLabel, openTargetFor } from "./subagents.tsx";
+import { chipLabel, openTargetFor } from "./sidebar/subagents.tsx";
 import {
   persistWorkbenchTabs,
   seedWorkbenchStoreFromStorage,
   WorkbenchPanel,
   workbenchStore,
-} from "./workbench.tsx";
+} from "./files/workbench.tsx";
 import {
   emptyFileTree,
   openFileTree,
@@ -99,7 +99,7 @@ import {
   type FileTreeRowKind,
   type FileTreeState,
   type TreeFetch,
-} from "./file-tree.tsx";
+} from "./files/tree.tsx";
 import {
   emptyFileViews,
   openFileView,
@@ -117,8 +117,8 @@ import {
   type FileViewsState,
   type FileFetch,
   type ImageFootInfo,
-} from "./file-view.tsx";
-import { FileEditor, loadShowWs, saveShowWs } from "./editor.tsx";
+} from "./files/view.tsx";
+import { FileEditor, loadShowWs, saveShowWs } from "./files/editor/editor.tsx";
 import {
   applySaveResult,
   bufferFromContent,
@@ -129,8 +129,8 @@ import {
   EDIT_CHAR_CAP,
   EDIT_PAGE_LINES,
   type EditorSession,
-} from "./editor-buffer.ts";
-import { createEditorStash, STASH_DEBOUNCE_MS } from "./editor-stash.ts";
+} from "./files/editor/editor-buffer.ts";
+import { createEditorStash, STASH_DEBOUNCE_MS } from "./files/editor/editor-stash.ts";
 import {
   SettingsViewer,
   initialSettingsPanelState,
@@ -160,8 +160,8 @@ import {
   clearProviderFocus,
   type SettingsPanelState,
   type ListOpSend,
-} from "./settings-view.tsx";
-import { audioBlobToWav } from "./wav.ts";
+} from "./settings/panel.tsx";
+import { audioBlobToWav } from "./composer/wav.ts";
 
 type Screen = "login" | "main";
 
@@ -257,7 +257,7 @@ let liveFailed = false;
 const searchAtom = reactiveState<SearchState>({ open: false, query: "", pending: false, results: null });
 
 // Settings viewer (settings button in the chat header): the panel state + request-id
-// doctrine live in settings-view.tsx (pure functions); every open/refresh
+// doctrine live in settings/panel.tsx (pure functions); every open/refresh
 // re-fetches with a fresh requestId and stale replies drop by id.
 const settingsAtom = reactiveState<SettingsPanelState>(initialSettingsPanelState);
 
@@ -456,7 +456,7 @@ function onConfigSnapshot(requestId: number | undefined, snapshot: ConfigSnapsho
   }
 }
 
-// ── Settings editor (rows the server stamped `edit`; see settings-view.tsx) ─
+// ── Settings editor (rows the server stamped `edit`; see settings/panel.tsx) ─
 
 /** Find a panel container by a data-key attribute value (GENERAL, WEBUI,
  *  providers[0], a row keyPath...). ATTRIBUTE ITERATION, never a built
@@ -1930,8 +1930,8 @@ function syncWorkbenchWidth(): void {
 
 // ── Workbench file tabs (tree + read-only viewer) ───────────────────────────
 
-// Both producers keep their state in atoms (pure ops in file-tree.tsx /
-// file-view.tsx); this layer's job is (1) run the op, (2) dispatch the fetch
+// Both producers keep their state in atoms (pure ops in files/tree.tsx /
+// files/view.tsx); this layer's job is (1) run the op, (2) dispatch the fetch
 // it mints, (3) feed replies back through the apply op, which drops stale
 // request ids. Re-request on every tree open/refresh; file tabs fetch once
 // per unseen path (reopen reuses the tab and its state; Reload re-reads).

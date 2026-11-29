@@ -23,8 +23,8 @@
 
 import { describe, it, expect, beforeAll, afterAll, afterEach } from "bun:test";
 import { FakeWebSocket, SVG_NS, TEXTAREA_LINE_PX } from "./index.ts";
-import { DRAFT_STORAGE_KEY, DRAFT_CARET_STORAGE_KEY } from "@extensions/webui/ui/draft.ts";
-import { ATTACHMENTS_STORAGE_KEY } from "@extensions/webui/ui/attachment-store.ts";
+import { DRAFT_STORAGE_KEY, DRAFT_CARET_STORAGE_KEY } from "@extensions/webui/ui/composer/draft.ts";
+import { ATTACHMENTS_STORAGE_KEY } from "@extensions/webui/ui/composer/attachment-store.ts";
 import { HIDE_THINKING_STORAGE_KEY } from "@extensions/webui/ui/thinking-pref.ts";
 import {
   applyStoredTheme,
@@ -32,13 +32,13 @@ import {
   THEME_CUSTOM_STORAGE_KEY,
   THEME_REGISTRY,
   THEME_STORAGE_KEY,
-} from "@extensions/webui/ui/theme-pref.ts";
+} from "@extensions/webui/ui/settings/theme-pref.ts";
 import {
   seedWorkbenchStoreFromStorage,
   WORKBENCH_TABS_KEY,
   workbenchStore,
-} from "@extensions/webui/ui/workbench.tsx";
-import { STASH_KEY_PREFIX, STASH_TAB_ID_KEY } from "@extensions/webui/ui/editor-stash.ts";
+} from "@extensions/webui/ui/files/workbench.tsx";
+import { STASH_KEY_PREFIX, STASH_TAB_ID_KEY } from "@extensions/webui/ui/files/editor/editor-stash.ts";
 
 const SID = "s-ui-0001";
 const L1 = "l-ui-0001";
@@ -8549,7 +8549,7 @@ describe("workbench editor (real app wiring)", () => {
     const viewport = el(".editor-viewport");
     const rows = els(".editor-line");
     const code0 = rows[0]!.querySelector(".editor-code")!;
-    const { charWidth } = await import("@extensions/webui/ui/editor.tsx");
+    const { charWidth } = await import("@extensions/webui/ui/files/editor/editor.tsx");
     const cw = charWidth();
     const rect = (left: number, top: number, width: number, height: number) =>
       ({ left, top, right: left + width, bottom: top + height, width, height });
@@ -8599,7 +8599,7 @@ describe("workbench editor (real app wiring)", () => {
     await openFile(EDIT_PATH);
     await loadComplete(EDIT_PATH, "alpha\nbeta gamma\ndelta");
     const viewport = el(".editor-viewport");
-    const { charWidth } = await import("@extensions/webui/ui/editor.tsx");
+    const { charWidth } = await import("@extensions/webui/ui/files/editor/editor.tsx");
     const cw = charWidth();
     const rect = (left: number, top: number, width: number, height: number) =>
       ({ left, top, right: left + width, bottom: top + height, width, height });
@@ -8649,7 +8649,7 @@ describe("workbench editor (real app wiring)", () => {
     await loadComplete(EDIT_PATH, "alpha\nbeta gamma");
     const viewport = el(".editor-viewport");
     const rows = els(".editor-line");
-    const { charWidth } = await import("@extensions/webui/ui/editor.tsx");
+    const { charWidth } = await import("@extensions/webui/ui/files/editor/editor.tsx");
     const cw = charWidth();
     const rect = (left: number, top: number, width: number, height: number) =>
       ({ left, top, right: left + width, bottom: top + height, width, height });
@@ -8705,7 +8705,7 @@ describe("workbench editor (real app wiring)", () => {
     const viewport = el(".editor-viewport");
     const rows = els(".editor-line");
     const code0 = rows[0]!.querySelector(".editor-code")!;
-    const { charWidth } = await import("@extensions/webui/ui/editor.tsx");
+    const { charWidth } = await import("@extensions/webui/ui/files/editor/editor.tsx");
     const cw = charWidth();
     const rect = (left: number, top: number, width: number, height: number) =>
       ({ left, top, right: left + width, bottom: top + height, width, height });
@@ -8829,7 +8829,7 @@ describe("workbench editor (real app wiring)", () => {
   });
 
   it("the webfont settling re-measures the shared cell width and repaints the caret", async () => {
-    const ed = await import("@extensions/webui/ui/editor.tsx");
+    const ed = await import("@extensions/webui/ui/files/editor/editor.tsx");
     await openFile(EDIT_PATH);
     await loadComplete(EDIT_PATH, "0123456789");
     key("End"); // caret at column 10
@@ -8889,7 +8889,7 @@ describe("workbench editor (real app wiring)", () => {
   it("the caret readout shows row:col, follows a click, and advances as you type", async () => {
     await openFile(GOTO_PATH);
     await loadComplete(GOTO_PATH, "hello world\nsecond line here");
-    const { charWidth } = await import("@extensions/webui/ui/editor.tsx");
+    const { charWidth } = await import("@extensions/webui/ui/files/editor/editor.tsx");
     const cw = charWidth();
     expect(el(".editor-goto-btn").textContent).toBe("1:1");
     // A click places the caret (row mousedown; the zero-rect fallback keeps
@@ -8938,7 +8938,7 @@ describe("workbench editor (real app wiring)", () => {
     await gotoType("10:5");
     expect(document.querySelector(".editor-goto-input")).toBeNull();
     expect(el(".editor-goto-btn").textContent).toBe("10:5");
-    const { charWidth } = await import("@extensions/webui/ui/editor.tsx");
+    const { charWidth } = await import("@extensions/webui/ui/files/editor/editor.tsx");
     const caret = el(".editor-caret");
     expect(caret.parentElement!.parentElement!.getAttribute("data-line")).toBe("10");
     expect(caret.getAttribute("style")).toContain(`left:${4 * charWidth()}px`);
@@ -8957,7 +8957,7 @@ describe("workbench editor (real app wiring)", () => {
     const content = ["x".repeat(60), "pad", "pad", "pad", "pad", "pad", "xyz", "pad", "pad"].join("\n") + "\n";
     await openFile(GOTO4_PATH);
     await loadComplete(GOTO4_PATH, content);
-    const { charWidth } = await import("@extensions/webui/ui/editor.tsx");
+    const { charWidth } = await import("@extensions/webui/ui/files/editor/editor.tsx");
     const cw = charWidth();
     // Park the caret at column 39 (readout 1:40) on the long line.
     const row0 = els(".editor-line")[0]!;

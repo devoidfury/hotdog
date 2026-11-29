@@ -8,7 +8,7 @@
 // boundary, so a blocked or throwing localStorage (private-mode Safari) can
 // never break chat -- the default (reasoning shown) is all that is lost.
 
-import type { DraftStorage } from "./draft.ts";
+import type { DraftStorage } from "./composer/draft.ts";
 
 /** "1" hides reasoning; anything else (missing, garbage, "0") shows it. */
 const HIDE_THINKING_STORAGE_KEY = "hotdog-webui-hide-thinking";

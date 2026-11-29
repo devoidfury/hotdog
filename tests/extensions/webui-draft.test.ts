@@ -11,7 +11,7 @@ import {
   scheduleDraftSave,
   flushDraftSave,
   cancelDraftSave,
-} from "@extensions/webui/ui/draft.ts";
+} from "@extensions/webui/ui/composer/draft.ts";
 
 class FakeStorage implements DraftStorage {
   readonly map = new Map<string, string>();

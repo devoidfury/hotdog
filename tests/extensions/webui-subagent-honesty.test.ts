@@ -11,7 +11,7 @@
 // real message-list render path.
 
 import { describe, it, expect, afterEach } from "bun:test";
-import { createChat, type ChatController } from "@extensions/webui/ui/chat.ts";
+import { createChat, type ChatController } from "@extensions/webui/ui/chat/chat.ts";
 import { CLIENT_VERSION, versionSkews } from "@extensions/webui/ui/build-info.ts";
 
 class FakeWebSocket {

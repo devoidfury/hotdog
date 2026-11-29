@@ -9,7 +9,7 @@
 // this file only pins that the cache layer cannot desync from them.
 
 import { describe, it, expect, afterEach } from "bun:test";
-import { FileEditor } from "@extensions/webui/ui/editor.tsx";
+import { FileEditor } from "@extensions/webui/ui/files/editor/editor.tsx";
 import {
   bufferFromContent,
   insertText,
@@ -18,7 +18,7 @@ import {
   typeChar,
   type EditorSession,
   type TextBuffer,
-} from "@extensions/webui/ui/editor-buffer.ts";
+} from "@extensions/webui/ui/files/editor/editor-buffer.ts";
 import { mount, type DomNode, type Mounted } from "@utils/jsx";
 
 const noop = (): void => {};

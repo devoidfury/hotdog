@@ -1,8 +1,8 @@
-// Tests for webui/ui/wav.ts -- the pure PCM16 wav container writer plus
+// Tests for webui/ui/composer/wav.ts -- the pure PCM16 wav container writer plus
 // audioBlobToWav (polyfilled AudioContext for Bun).
 
 import { describe, it, expect } from "bun:test";
-import { encodeWavPcm16, audioBlobToWav } from "@extensions/webui/ui/wav.ts";
+import { encodeWavPcm16, audioBlobToWav } from "@extensions/webui/ui/composer/wav.ts";
 
 // Bun has no browser AudioContext. Provide a minimal polyfill so
 // audioBlobToWav can be exercised in the test harness.

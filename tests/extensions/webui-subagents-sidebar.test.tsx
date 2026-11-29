@@ -1,5 +1,5 @@
 // Subagent sidebar row helpers + status glyph (src/extensions/webui/ui/
-// subagents.tsx): the elapsed clock semantics and the glyph map are the
+// sidebar/subagents.tsx): the elapsed clock semantics and the glyph map are the
 // migrated pins from the retired strip suite (formatElapsed / parked /
 // SubagentStatusGlyph), restated for the sidebar rows. The section DOM
 // itself (rows, disclosure, routing) is pinned in tests/dom-helper/
@@ -11,7 +11,7 @@ import {
   chipLabel,
   openTargetFor,
   runDiscriminators,
-} from "@extensions/webui/ui/subagents.tsx";
+} from "@extensions/webui/ui/sidebar/subagents.tsx";
 import { SubagentStatusGlyph } from "@extensions/webui/ui/icons.tsx";
 import { renderToString } from "@utils/jsx";
 import type { TaskInfoWire } from "@extensions/websocket/protocol.ts";

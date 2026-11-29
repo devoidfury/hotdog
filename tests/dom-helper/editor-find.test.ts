@@ -12,7 +12,7 @@ import {
   replaceMatch,
   selectOccurrences,
   type FindOptions,
-} from "@extensions/webui/ui/editor-find.ts";
+} from "@extensions/webui/ui/files/editor/editor-find.ts";
 import {
   bufferFromContent,
   contentOf,
@@ -20,7 +20,7 @@ import {
   setCaret,
   undo,
   type TextBuffer,
-} from "@extensions/webui/ui/editor-buffer.ts";
+} from "@extensions/webui/ui/files/editor/editor-buffer.ts";
 
 const opts = (o: Partial<FindOptions> = {}): FindOptions => ({
   caseSensitive: false,

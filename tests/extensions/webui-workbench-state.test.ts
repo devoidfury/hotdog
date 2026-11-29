@@ -13,7 +13,7 @@ import {
   setTabDirty,
   type WorkbenchTab,
   type WorkbenchTabState,
-} from "@extensions/webui/ui/workbench-state.ts";
+} from "@extensions/webui/ui/files/workbench-state.ts";
 
 const tab = (id: string, over: Partial<WorkbenchTab> = {}): WorkbenchTab => ({
   id,

@@ -10,8 +10,8 @@
 // drag), so every event past the box edge died with it.
 
 import { describe, it, expect, afterEach } from "bun:test";
-import { FileEditor } from "@extensions/webui/ui/editor.tsx";
-import { bufferFromContent, type EditorSession, type TextBuffer, type Pos } from "@extensions/webui/ui/editor-buffer.ts";
+import { FileEditor } from "@extensions/webui/ui/files/editor/editor.tsx";
+import { bufferFromContent, type EditorSession, type TextBuffer, type Pos } from "@extensions/webui/ui/files/editor/editor-buffer.ts";
 import { mount, type DomNode, type Mounted } from "@utils/jsx";
 
 const noop = (): void => {};

@@ -1,10 +1,10 @@
 /// <reference lib="dom.iterable" />
-// Tests for webui/ui/message-list.ts against the minimal DOM from
+// Tests for webui/ui/chat/message-list.ts against the minimal DOM from
 // tests/dom-helper (installed as a preload via bunfig.toml).
 // Spreading querySelectorAll()/children results needs dom.iterable.
 
 import { describe, it, expect, beforeEach, spyOn } from "bun:test";
-import { createMessageList, type MessageListManager } from "@extensions/webui/ui/message-list.ts";
+import { createMessageList, type MessageListManager } from "@extensions/webui/ui/chat/message-list.ts";
 
 let container: HTMLElement;
 let ml: MessageListManager;

@@ -1,7 +1,7 @@
 // Token-class CSS pin (run 20261114): every token type the shared @utils/syntax
 // registry can emit must have a CSS rule for BOTH sinks -- the tool block's
 // `tok-<type>` spans (tool-block.tsx's codeRuns) and the file view's
-// `tk tk-<type>` spans (file-view.tsx's LineRow). The file browser's "invisible
+// `tk tk-<type>` spans (files/view.tsx's LineRow). The file browser's "invisible
 // highlighting" complaint was exactly this: the registry grew to 35 languages
 // while the viewer's tk- block still styled only the shell pair, so every other
 // class rendered in default ink. Doctrine: one reading, one hue, both sinks --

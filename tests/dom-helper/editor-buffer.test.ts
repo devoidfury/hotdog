@@ -47,7 +47,7 @@ import {
   xForCol,
   type EditorSession,
   type TextBuffer,
-} from "@extensions/webui/ui/editor-buffer.ts";
+} from "@extensions/webui/ui/files/editor/editor-buffer.ts";
 import { MAX_FILE_READ_CHARS, MAX_FILE_WRITE_BYTES, MAX_READ_LINES } from "@extensions/websocket/protocol.ts";
 
 const t = (n: number) => ({ kind: "typing" as const, time: n });

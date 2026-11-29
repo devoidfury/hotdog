@@ -1,4 +1,4 @@
-// Tests for webui/ui/attachment-store.ts. Storage is injected, so these run
+// Tests for webui/ui/composer/attachment-store.ts. Storage is injected, so these run
 // anywhere; the app-level lifecycle (hydrate on composer mount, persist on
 // mutation) lives in tests/dom-helper/app.test.tsx.
 
@@ -8,7 +8,7 @@ import {
   loadAttachments,
   saveAttachments,
   type PendingAttachment,
-} from "@extensions/webui/ui/attachment-store.ts";
+} from "@extensions/webui/ui/composer/attachment-store.ts";
 
 function fakeStore(initial: Record<string, string> = {}) {
   const map = new Map(Object.entries(initial));

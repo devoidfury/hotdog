@@ -617,7 +617,7 @@ export function createWsServer(
       // flag is SERVER-wide (unlike the toolExec posture, which is per session
       // because `/fence` is per session), so every live session's sockets get
       // the frame. Same sessionState channel and frame shape as the fence
-      // push; the client echo lives in webui/ui/chat.ts.
+      // push; the client echo lives in webui/ui/chat/chat.ts.
       for (const row of registry.list()) {
         registry.broadcastScoped(row.id, {
           type: S2C.SESSION_STATE,

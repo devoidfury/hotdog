@@ -107,7 +107,7 @@ export async function routeMessage(
   // gate hold even for UIs that skip token checks on the HTTP upgrade.
   if (authMiddleware && !ws.authToken && msg.type !== C2S.AUTH) {
     // code:"auth_required" is machine-readable: clients must not treat a
-    // pre-auth gate hit as a token failure (see webui/ui/chat.ts authError).
+    // pre-auth gate hit as a token failure (see webui/ui/chat/chat.ts authError).
     ws.send(JSON.stringify({ type: S2C.AUTH_ERROR, code: "auth_required", message: "Authentication required" }));
     return;
   }

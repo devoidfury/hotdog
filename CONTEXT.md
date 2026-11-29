@@ -67,7 +67,7 @@ Status markers: entries tagged **(planned)** are design intent -- nothing in the
 - **Sink**: UI implementation of OutputSink. `CliOutputSink` extends `OutputSink` with formatting and color support. One sink per agent. Task agents get a silent sink that emits nothing to the UI (only the task-complete callback matters).
 - **OutputEvent**: Domain concept: events representing changes in the agent's state. Emitted to the sink for display. See `core/context/output.ts` for types.
 - **TruncatedOutput**: Tool output head-truncated at a max-lines cap with a tail note (`truncateOutput()` in tool-utils); context manipulation, not UI formatting.
-- **Pane View Posture** (`webui/ui/chat-view-state.ts`): The one named state for "what is on screen vs what would I be writing to": `attached` (the socket's live session), `peeking` (read-only view of ANOTHER live session's history; the socket never moved), `observing` (durable-log read -- cold row, settled subagent, cold search hit). The composer capability is a PURE function of it, the only source the chrome may read to decide enabled/placeholder/actions.
+- **Pane View Posture** (`webui/ui/chat/chat-view-state.ts`): The one named state for "what is on screen vs what would I be writing to": `attached` (the socket's live session), `peeking` (read-only view of ANOTHER live session's history; the socket never moved), `observing` (durable-log read -- cold row, settled subagent, cold search hit). The composer capability is a PURE function of it, the only source the chrome may read to decide enabled/placeholder/actions.
 
 ## Persistence
 

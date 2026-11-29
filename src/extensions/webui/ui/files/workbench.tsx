@@ -51,9 +51,9 @@ import {
   type FileTreePin,
   type FileTreeProps,
   type FileTreeState,
-} from "./file-tree.tsx";
-import { FileView, type FileViewEntry } from "./file-view.tsx";
-import { IconTreeRoot } from "./icons.tsx";
+} from "./tree.tsx";
+import { FileView, type FileViewEntry } from "./view.tsx";
+import { IconTreeRoot } from "../icons.tsx";
 
 /** Body wiring for the two real tab kinds; app.tsx owns the state and the
  *  socket, the bodies are dumb projections. Optional: without wiring the
@@ -63,7 +63,7 @@ export interface WorkbenchFileTreeWire {
   onToggleDir: (path: string) => void;
   onOpenFile: (path: string) => void;
   onRefresh: () => void;
-  /** Row-kind aware (see file-tree.tsx FileTreeRowKind): the app builds the
+  /** Row-kind aware (see files/tree.tsx FileTreeRowKind): the app builds the
    *  menu grammar from the kind the row hands over. */
   onContextMenu: FileTreeProps["onContextMenu"];
 }
@@ -72,7 +72,7 @@ export interface WorkbenchFileViewsWire {
   views: Record<string, FileViewEntry>;
   onReload: (path: string) => void;
   onMore: (path: string) => void;
-  /** Foot-bar syntax override (see file-view.tsx FileViewEntry.lang).
+  /** Foot-bar syntax override (see files/view.tsx FileViewEntry.lang).
    *  Optional like the rest of the wire: no chooser without wiring. */
   onLang?: (path: string, lang: string | null) => void;
   /** The app's file-body projection (editor-core): when wired, the panel
@@ -209,14 +209,14 @@ interface WorkbenchPanelProps {
   onResizeEnd: (e: PointerEvent) => void;
   onResizeKey: (e: KeyboardEvent) => void;
   onResizeReset: (e: MouseEvent) => void;
-  /** Kind "files": the workspace tree body (see file-tree.tsx). */
+  /** Kind "files": the workspace tree body (see files/tree.tsx). */
   fileTree?: WorkbenchFileTreeWire;
   /** Kind "file": the read-only viewer bodies, keyed by path (= tab id). */
   fileViews?: WorkbenchFileViewsWire;
   /** Zero-tabs affordance: dock the "files" tab (the app opens it and
    *  re-requests the roots). Absent = no button (shell-only tests). */
   onOpenFiles?: () => void;
-  /** Tree dock pin wiring (see the header and file-tree.tsx FileTreePin).
+  /** Tree dock pin wiring (see the header and files/tree.tsx FileTreePin).
    *  Only meaningful with the fileTree wire: a pin with no tree to dock
    *  docks nothing, so the panel ignores it. */
   treePin?: FileTreePin;

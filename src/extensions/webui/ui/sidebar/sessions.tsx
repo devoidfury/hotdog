@@ -18,8 +18,8 @@
 // The raw session id is not displayed at all: it stays the selection key,
 // pin/export identifier and handler argument -- never card text.
 
-import { formatTokenCount, SIDEBAR_MIN_WIDTH, shortId } from "./utils.ts";
-import { IconChevron, IconKebab, IconPlug, IconSearch, RowStatusGlyph } from "./icons.tsx";
+import { formatTokenCount, SIDEBAR_MIN_WIDTH, shortId } from "../utils.ts";
+import { IconChevron, IconKebab, IconPlug, IconSearch, RowStatusGlyph } from "../icons.tsx";
 import { SubagentsSection } from "./subagents.tsx";
 import type { JsxChild, Ref } from "@utils/jsx";
 import type { SearchHitWire, TaskInfoWire } from "@extensions/websocket/protocol.ts";

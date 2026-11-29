@@ -1,5 +1,5 @@
 /// <reference lib="dom" />
-// DOM tests for the settings EDITOR layer of settings-view.tsx on the
+// DOM tests for the settings EDITOR layer of settings/panel.tsx on the
 // dom-helper (redesign C6: IMMEDIATE-SAVE controls, no Edit click). One
 // control test per stamp kind asserting the right widget AND the payload
 // shape it asks the app to send: boolean -> toggle switch (role=switch,
@@ -37,7 +37,7 @@ import {
   applySnapshotReply,
   type SettingsPanelState,
   type SettingsQueuedSave,
-} from "@extensions/webui/ui/settings-view.tsx";
+} from "@extensions/webui/ui/settings/panel.tsx";
 import type { ConfigKeyEditWire, ConfigSnapshotResultWire } from "@extensions/websocket/protocol.ts";
 import { mount, type DomNode, type Mounted } from "@utils/jsx";
 

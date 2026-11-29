@@ -1,10 +1,10 @@
-// Tests for webui/ui/chat.ts message routing and connection lifecycle, run
+// Tests for webui/ui/chat/chat.ts message routing and connection lifecycle, run
 // against the dom-helper preload's document + a per-test FakeWebSocket global.
 // The chat opens a socket at construction; tests grab it from
 // FakeWebSocket.instances (reset before each test by useFakeWebSocket()).
 
 import { describe, it, expect, afterEach } from "bun:test";
-import { createChat, type ChatController } from "@extensions/webui/ui/chat.ts";
+import { createChat, type ChatController } from "@extensions/webui/ui/chat/chat.ts";
 import { HIDE_THINKING_STORAGE_KEY } from "@extensions/webui/ui/thinking-pref.ts";
 import { FakeWebSocket, useFakeWebSocket } from "../dom-helper/index.ts";
 

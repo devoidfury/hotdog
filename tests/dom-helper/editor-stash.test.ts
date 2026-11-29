@@ -13,7 +13,7 @@ import {
   STASH_TAB_ID_KEY,
   type EditorStash,
   type StashStorage,
-} from "@extensions/webui/ui/editor-stash.ts";
+} from "@extensions/webui/ui/files/editor/editor-stash.ts";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 

@@ -13,7 +13,7 @@
 // the session view's own imperative DOM path.
 
 import type { TaskInfoWire } from "@extensions/websocket/protocol.ts";
-import { IconChevron, IconKebab, SubagentStatusGlyph } from "./icons.tsx";
+import { IconChevron, IconKebab, SubagentStatusGlyph } from "../icons.tsx";
 
 /**
  * Milliseconds the row's clock shows. Only the task's own agent-turn time

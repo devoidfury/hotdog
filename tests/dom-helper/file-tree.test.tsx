@@ -1,5 +1,5 @@
 /// <reference lib="dom" />
-// DOM tests for the workspace file tree (file-tree.tsx) on the dom-helper:
+// DOM tests for the workspace file tree (files/tree.tsx) on the dom-helper:
 // the pure op doctrine (lazy expand fetches once then serves the cache,
 // open/refresh re-requests, stale requestIds drop as the SAME state object),
 // verbatim rendering of the server's honest error text, symlink rows, and
@@ -27,9 +27,9 @@ import {
   FILE_TREE_EXPANDED_STORAGE_KEY,
   type FileTreeState,
   type TreeFetch,
-} from "@extensions/webui/ui/file-tree.tsx";
-import { WorkbenchPanel } from "@extensions/webui/ui/workbench.tsx";
-import { createWorkbenchStore } from "@extensions/webui/ui/workbench-state.ts";
+} from "@extensions/webui/ui/files/tree.tsx";
+import { WorkbenchPanel } from "@extensions/webui/ui/files/workbench.tsx";
+import { createWorkbenchStore } from "@extensions/webui/ui/files/workbench-state.ts";
 import type { DirEntryWire, ListDirResultWire } from "@extensions/websocket/protocol.ts";
 import { mount, type DomNode, type Mounted } from "@utils/jsx";
 

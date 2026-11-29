@@ -20,7 +20,7 @@
 // A stored id nothing resolves to is garbage and falls back to the default,
 // so a deleted custom theme degrades instead of stranding the tab.
 
-import type { DraftStorage } from "./draft.ts";
+import type { DraftStorage } from "../composer/draft.ts";
 
 /** One of the per-theme color slots the editor exposes. `name` is the CSS
  *  custom property; `hint` is the muted aside under the label saying what

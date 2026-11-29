@@ -18,7 +18,7 @@ import { describe, it, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 // The tab-stop pin binds the CSS number to the EXPORTED model constant.
-import { TAB_STOP } from "../../src/extensions/webui/ui/editor-buffer";
+import { TAB_STOP } from "../../src/extensions/webui/ui/files/editor/editor-buffer";
 
 const CSS = readFileSync(
   join(import.meta.dir, "../../src/extensions/webui/ui/styles.css"),

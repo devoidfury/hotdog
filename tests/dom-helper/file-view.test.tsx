@@ -1,5 +1,5 @@
 /// <reference lib="dom" />
-// DOM tests for the read-only file viewer (file-view.tsx) on the dom-helper:
+// DOM tests for the read-only file viewer (files/view.tsx) on the dom-helper:
 // line-addressed rows (data-line grammar -- the Phase 7 reveal seam), the
 // tokenizer contract (unknown lang = plain text), the pager on truncated
 // reads, stale requestIds dropped as the same state object, the server's
@@ -25,12 +25,12 @@ import {
   tokenizeFileLines,
   revealLine,
   type FileViewsState,
-} from "@extensions/webui/ui/file-view.tsx";
-import { formatDateTime } from "@extensions/webui/ui/sessions.tsx";
+} from "@extensions/webui/ui/files/view.tsx";
+import { formatDateTime } from "@extensions/webui/ui/sidebar/sessions.tsx";
 import { imageInlineMime } from "@extensions/websocket/protocol.ts";
-import { FileEditor } from "@extensions/webui/ui/editor.tsx";
+import { FileEditor } from "@extensions/webui/ui/files/editor/editor.tsx";
 import { getTokenizer, registerTokenizer } from "@utils/syntax/index.ts";
-import { bufferFromContent, type EditorSession } from "@extensions/webui/ui/editor-buffer.ts";
+import { bufferFromContent, type EditorSession } from "@extensions/webui/ui/files/editor/editor-buffer.ts";
 import { mount, type DomNode, type Mounted } from "@utils/jsx";
 
 const noop = (): void => {};

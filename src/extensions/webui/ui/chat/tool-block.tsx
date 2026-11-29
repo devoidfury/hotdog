@@ -21,8 +21,8 @@ import {
   MAX_DIFF_LINES,
   type DiffLine,
 } from "@utils/diff.ts";
-import { IconChevron, TOOL_ICONS } from "./icons.tsx";
-import { copyText } from "./utils.ts";
+import { IconChevron, TOOL_ICONS } from "../icons.tsx";
+import { copyText } from "../utils.ts";
 import type { ToolDisplayWire } from "@extensions/websocket/protocol.ts";
 
 // One declared display part per spec (kind/source/arg keys): the single

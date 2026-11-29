@@ -72,10 +72,10 @@
 
 import type { JsxChild } from "@utils/jsx";
 import type { SyntaxRun } from "@utils/syntax/index.ts";
-import { IconReload, IconWhitespace } from "./icons.tsx";
-import { fileViewLangChoices, langLabel, tokenizeFileLines } from "./file-view.tsx";
+import { IconReload, IconWhitespace } from "../../icons.tsx";
+import { fileViewLangChoices, langLabel, tokenizeFileLines } from "../view.tsx";
 import { codeSpans } from "./ws-render.tsx";
-import { copyText } from "./utils.ts";
+import { copyText } from "../../utils.ts";
 import {
   addCaretVertical,
   allSelText,

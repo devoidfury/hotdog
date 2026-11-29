@@ -3,7 +3,7 @@
 // Doctrine comments ride the fields: what the server attests and how the
 // client must read it (gen watermark, epoch posture, requestId correlation).
 import type { UiImage } from "./message-list.ts";
-import type { LogInfo } from "./sessions.tsx";
+import type { LogInfo } from "../sidebar/sessions.tsx";
 import type { CtxUsage } from "@utils/session-turns.ts";
 import type {
   ToolDisplayWire,

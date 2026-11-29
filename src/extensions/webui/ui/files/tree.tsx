@@ -5,7 +5,7 @@
 // answers with honest one-line strings for every rejection class; this file
 // renders them VERBATIM, never re-derived).
 //
-// State doctrine (settings-view.tsx precedent, all of it PURE so the DOM is
+// State doctrine (settings/panel.tsx precedent, all of it PURE so the DOM is
 // a dumb projection):
 // - One monotonic sequence; every open/refresh issues fresh request ids and
 //   REPLACES the pending map, so a late reply for a superseded id finds no
@@ -26,7 +26,7 @@
 //   every expand/collapse.
 
 import type { DirEntryWire, FileRootWire, ListDirResultWire } from "@extensions/websocket/protocol.ts";
-import { IconReload, IconTreeDock } from "./icons.tsx";
+import { IconReload, IconTreeDock } from "../icons.tsx";
 import type { WorkbenchTab } from "./workbench-state.ts";
 
 /** The tree tab's stable id (openTab reuses it; the tab keys the root list). */

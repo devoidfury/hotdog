@@ -29,7 +29,7 @@ import {
   backspaceSmart,
   undo,
   type TextBuffer,
-} from "@extensions/webui/ui/editor-buffer.ts";
+} from "@extensions/webui/ui/files/editor/editor-buffer.ts";
 
 const t = (n: number) => ({ kind: "typing" as const, time: n });
 const at = (b: TextBuffer, line: number, col: number) => setCaret(b, { line, col });

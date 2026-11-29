@@ -73,7 +73,7 @@
 //   does NOT close: config values are selection targets.
 
 import type { Ref } from "@utils/jsx";
-import { IconReload } from "./icons.tsx";
+import { IconReload } from "../icons.tsx";
 import type {
   ConfigEditPayload,
   ConfigSnapshotResultWire,

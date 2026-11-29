@@ -1,5 +1,5 @@
 /// <reference lib="dom" />
-// DOM tests for the settings viewer panel (settings-view.tsx) on the
+// DOM tests for the settings viewer panel (settings/panel.tsx) on the
 // dom-helper: the Zed-style two-pane body (rail: search + categories with
 // counts; pane: grouped rows), the CLIENT-SIDE CATEGORY SWEEP (every row of
 // the fixture lands in exactly one category; unknown file-only keys land in
@@ -31,9 +31,9 @@ import {
   setSettingsCategory,
   GENERAL_CATEGORY,
   OTHER_CATEGORY,
-} from "@extensions/webui/ui/settings-view.tsx";
+} from "@extensions/webui/ui/settings/panel.tsx";
 import type { ConfigKeyEditWire, ConfigKeyEntryWire, ConfigSnapshotResultWire } from "@extensions/websocket/protocol.ts";
-import type { SettingsQueuedSave } from "@extensions/webui/ui/settings-view.tsx";
+import type { SettingsQueuedSave } from "@extensions/webui/ui/settings/panel.tsx";
 import { mount, type DomNode, type Mounted } from "@utils/jsx";
 
 const noop = (): void => {};

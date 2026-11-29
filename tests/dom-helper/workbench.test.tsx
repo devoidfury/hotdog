@@ -15,9 +15,9 @@ import {
   seedWorkbenchStoreFromStorage,
   WORKBENCH_TABS_KEY,
   WorkbenchPanel,
-} from "@extensions/webui/ui/workbench.tsx";
-import { createWorkbenchStore, emptyWorkbenchState, openTab as openTabState, retargetTab, type WorkbenchStore } from "@extensions/webui/ui/workbench-state.ts";
-import { emptyFileTree } from "@extensions/webui/ui/file-tree.tsx";
+} from "@extensions/webui/ui/files/workbench.tsx";
+import { createWorkbenchStore, emptyWorkbenchState, openTab as openTabState, retargetTab, type WorkbenchStore } from "@extensions/webui/ui/files/workbench-state.ts";
+import { emptyFileTree } from "@extensions/webui/ui/files/tree.tsx";
 import { WORKBENCH_MAX_WIDTH } from "@extensions/webui/ui/utils.ts";
 import { createPanelResize, type PanelEnv, type PanelResize } from "@extensions/webui/ui/panel-resize.ts";
 import { mount, type DomNode, type Mounted } from "@utils/jsx";

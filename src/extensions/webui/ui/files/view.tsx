@@ -7,7 +7,7 @@
 // they mint ready with no wire traffic and paint an <img> on the webui
 // download route's inline mode.
 //
-// State doctrine mirrors file-tree.tsx: pure (state, args) -> { state,
+// State doctrine mirrors files/tree.tsx: pure (state, args) -> { state,
 // fetch }; the app dispatches fetches and feeds replies back through
 // applyReadFile, which drops unknown/superseded request ids.
 //
@@ -32,9 +32,9 @@ import { getTokenizer, guessLangForBase, listRenderableLangs, type SyntaxRun, ty
 import type { JsxChild } from "@utils/jsx";
 import { hasFrontmatter, tokenizeMarkdownDoc } from "@utils/syntax/markdown.ts";
 import { imageInlineMime, type ReadFileResultWire } from "@extensions/websocket/protocol.ts";
-import { IconReload, IconWhitespace } from "./icons.tsx";
-import { formatDateTime } from "./sessions.tsx";
-import { codeSpans } from "./ws-render.tsx";
+import { IconReload, IconWhitespace } from "../icons.tsx";
+import { formatDateTime } from "../sidebar/sessions.tsx";
+import { codeSpans } from "./editor/ws-render.tsx";
 
 // ── Language guessing (display only) ────────────────────────────────────────
 // The registry owns the name metadata: every SyntaxDef names its own

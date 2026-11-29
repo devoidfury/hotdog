@@ -32,8 +32,8 @@ import {
   type ThemeColors,
   type ThemeRoot,
   type WebUITheme,
-} from "@extensions/webui/ui/theme-pref.ts";
-import type { DraftStorage } from "@extensions/webui/ui/draft.ts";
+} from "@extensions/webui/ui/settings/theme-pref.ts";
+import type { DraftStorage } from "@extensions/webui/ui/composer/draft.ts";
 
 class FakeStorage implements DraftStorage {
   readonly map = new Map<string, string>();

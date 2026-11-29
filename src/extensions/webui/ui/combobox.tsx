@@ -16,7 +16,7 @@
 // props being duplicated anywhere.
 
 import { reactiveState } from "./utils.ts";
-import { clampMenuAnchor } from "./sessions.tsx";
+import { clampMenuAnchor } from "./sidebar/sessions.tsx";
 import type { DomElement, JsxChild, Ref } from "@utils/jsx";
 
 export interface ComboboxProps {

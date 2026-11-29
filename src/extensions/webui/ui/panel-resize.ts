@@ -11,7 +11,7 @@
 // (private-mode Safari) costs the reload, never the interaction -- dragging,
 // collapsing and the keyboard all keep working for the session.
 
-import type { DraftStorage } from "./draft.ts";
+import type { DraftStorage } from "./composer/draft.ts";
 
 export type PanelAxis = "x" | "y";
 

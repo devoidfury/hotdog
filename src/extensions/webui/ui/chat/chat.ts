@@ -4,12 +4,12 @@
 // chat-messages.ts; the pane view posture and composer rule in
 // chat-view-state.ts.
 
-import { reactiveState, Atom } from "./utils.ts";
+import { reactiveState, Atom } from "../utils.ts";
 import { createMessageList, MessageListManager } from "./message-list.ts";
-import { versionSkews } from "./build-info.ts";
-import { loadHideThinking, saveHideThinking } from "./thinking-pref.ts";
+import { versionSkews } from "../build-info.ts";
+import { loadHideThinking, saveHideThinking } from "../thinking-pref.ts";
 import type { UiImage } from "./message-list.ts";
-import type { LogInfo, SessionInfo } from "./sessions.tsx";
+import type { LogInfo, SessionInfo } from "../sidebar/sessions.tsx";
 import {
   normalizeLogListCursor,
   type CompletionItem,

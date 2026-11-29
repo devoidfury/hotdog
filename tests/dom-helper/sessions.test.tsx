@@ -33,7 +33,7 @@ import {
   type SessionInfo,
   type LogInfo,
   type SearchState,
-} from "@extensions/webui/ui/sessions.tsx";
+} from "@extensions/webui/ui/sidebar/sessions.tsx";
 import type { SearchHitWire, TaskInfoWire } from "@extensions/websocket/protocol.ts";
 import { mount, type DomNode, type Mounted } from "@utils/jsx";
 

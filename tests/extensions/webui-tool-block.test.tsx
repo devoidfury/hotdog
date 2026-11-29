@@ -24,7 +24,7 @@ import {
   FILE_RENDER_CAP_CHARS,
   FOLD_PREVIEW_CHARS,
   type ToolDisplayWire,
-} from "@extensions/webui/ui/tool-block.tsx";
+} from "@extensions/webui/ui/chat/tool-block.tsx";
 import { renderToString, type DomNode } from "@utils/jsx";
 
 describe("argsSummary", () => {
@@ -818,7 +818,7 @@ describe("file part (DOM)", () => {
 
 describe("path header + copy (DOM)", () => {
   const spec: ToolDisplayWire = { kind: "file", pathArg: "path" };
-  const deep = "src/extensions/webui/ui/tool-block.tsx";
+  const deep = "src/extensions/webui/ui/chat/tool-block.tsx";
 
   /** Swap the clipboard out for a recorder (the message-footer copy idiom). */
   function stubClipboard(write: (t: string) => void): () => void {
@@ -864,7 +864,7 @@ describe("path header + copy (DOM)", () => {
     const path = block.querySelector(".part-path")!;
     // The full string is there, byte for byte, and the split keeps it whole.
     expect(path.textContent).toBe(deep);
-    expect(path.querySelector(".part-path-dir")!.textContent).toBe("src/extensions/webui/ui/");
+    expect(path.querySelector(".part-path-dir")!.textContent).toBe("src/extensions/webui/ui/chat/");
     expect(path.querySelector(".part-path-base")!.textContent).toBe("tool-block.tsx");
   });
 

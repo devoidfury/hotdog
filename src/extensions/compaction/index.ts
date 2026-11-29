@@ -4,22 +4,30 @@ import { DropStrategy } from "./strategies/drop.ts";
 import { TokenAwareStrategy } from "./strategies/token-aware.ts";
 import { TrimStrategy } from "./strategies/trim.ts";
 import { PassTheBatonStrategy, hasBatonNotice, isBatonNoticeMessage, recentWindow, mergeStashWindows } from "./strategies/pass-the-baton.ts";
-import { shouldCompact, estimateContextTokens, estimateMessageTokens, estimatorFor, downgradeOlderImages, type WireRenderContext } from "./utils.ts";
+import {
+  shouldCompact,
+  estimateContextTokens,
+  estimatorFor,
+  downgradeOlderImages,
+  ensureUserTurnGuard,
+  createSummaryChat,
+  type CompactionSettings,
+  type WireRenderContext,
+} from "./utils.ts";
+import { WatermarkTracker } from "./watermark.ts";
+import { BatonStore, formatBatonPlanMessage } from "./baton.ts";
+import { registerCompactCommand } from "./command.ts";
 import { BATON_NOTICE_PROMPT } from "./prompts.ts";
 import { HOOKS } from "@core/hooks.ts";
-import { ACTIONS } from "@core/commands.ts";
 import { OUTPUT_EVENT } from "@core/context/output.ts";
 import { isContextOverflowError } from "@core/llm-client/retry.ts";
 import { logger } from "@utils/logger.ts";
 import { LlmError, formatError } from "@core/error.ts";
 import { Message } from "@core/context/message.ts";
-import { sessionsDir, isSafeSessionId } from "@core/session/session-log.ts";
 import type { Agent } from "@core/agent.ts";
 import { CoreContext, ExtensionInstance, CommandsRegisterPayload, getExtensionConfig } from "@core/extensions/types.ts";
 import { resolveModelConfig, type ModelConfig } from "@core/config/providers.ts";
 import { matcher, completion } from "./completions.ts";
-import { mkdir, writeFile, unlink } from "node:fs/promises";
-import { join } from "node:path";
 
 /**
  * Images kept (payload intact) by the overflow-rescue downgrade: the newest
@@ -70,20 +78,6 @@ function isContextClassRejection(e: unknown): boolean {
   if (!(e instanceof LlmError) || e.type !== "api") return false;
   if (e.status !== undefined && e.status >= 400 && e.status < 500) return true;
   return /context_length_exceeded/i.test(e.message);
-}
-
-interface CompactionSettings {
-  enabled: boolean;
-  reserveTokens: number;
-  keepRecentMessages: number;
-  strategy: string;
-  userTurnGuardPrompt: string;
-  /** System-notice text appended by pass-the-baton to order a handoff. */
-  batonNoticePrompt: string;
-  /** Context window size in tokens; resolved per run (see runSettings). */
-  contextLimit?: number;
-  /** Runtime pop directive (overflow rescue / manual /compact); never a config key. */
-  batonPopNow?: boolean;
 }
 
 /**
@@ -153,17 +147,7 @@ export function create(core: CoreContext): ExtensionInstance | null {
   strategyRegistry.register(new TrimStrategy());
   strategyRegistry.register(new PassTheBatonStrategy());
 
-  /**
-   * Live baton state per session: the recent-window stash pass-the-baton
-   * hands the continuation (a popped tail, or the notice-append snapshot),
-   * plus the flag set once the handoff has happened (via the handoff tool
-   * or a narrated final message) and the fresh context awaits the replay.
-   * Keyed by REAL sessionId only (M-26): this instance is shared across
-   * every session, so a fallback key ("default") would let one agent
-   * without a sessionId replay another's popped tail. Agents with no
-   * sessionId are declined the tail-pop entirely (see _performCompaction).
-   */
-  const batonStash = new Map<string, { popped: Message[]; replayPending: boolean }>();
+  const batons = new BatonStore();
 
   /**
    * Overflow-episode state per agent (re-aim ladder + monotonicity law,
@@ -190,142 +174,12 @@ export function create(core: CoreContext): ExtensionInstance | null {
   }
   const rescueEpisodes = new WeakMap<object, RescueEpisode>();
 
-  /**
-   * Context watermark: the provider's billed prompt size (promptTokens +
-   * cachedTokens) of an ACCEPTED request is ground truth for what the local
-   * chars/4 lens cannot see (system prompt, tool schemas, tokenizer density,
-   * provider-side image billing). Anchored on every accepted response
-   * (provider:response), it lives while the anchored context is still a
-   * byte-prefix of the live one, and
-   *
-   *   watermark = billedTotal + image-aware local estimate of appends
-   *
-   * is the honest floor for what the NEXT request costs (a 400 carries no
-   * bill, so an anchor always predates the bloat). Invalidity is VERIFIED
-   * lazily on every read (no hooks to forget): length, object-identity
-   * probes, and exact per-message anchored weights kill shrink/replace/
-   * non-prefix mutations; fork/restart is clean via the WeakMap. Ceiling:
-   * a weight-identical rewrite at an unprobed index survives -- the anchor
-   * vouches for SIZE, which such a rewrite preserves. Dead anchors fall
-   * back to the pure local estimate until the next accepted response
-   * re-anchors.
-   */
-  interface WatermarkAnchor {
-    /** The accepted response's billed prompt: net promptTokens + cachedTokens. */
-    billedTotal: number;
-    /** context.getMessages().length at the moment that request was sent. */
-    count: number;
-    /** Local image-aware weight of every anchored message, index-aligned. */
-    prefixWeights: number[];
-    /** Object-identity samples spread across the anchored prefix. */
-    probes: Array<{ index: number; ref: Message }>;
-  }
-  const watermarkAnchors = new WeakMap<object, WatermarkAnchor>();
+  const watermarks = new WatermarkTracker();
 
-  /** Probe sampling density: ~every 1/N-th anchored message + the last. */
-  const WATERMARK_PROBE_STEP = 8;
-
-  /**
-   * Re-anchor on an accepted provider response. billedTotal is read from
-   * THIS response's usage, not from getTokenUsage: the provider:response
-   * seam runs before core records the usage, so the tracker still holds the
-   * PREVIOUS call. The raw `prompt_tokens` already contains the cached
-   * portion (TokenTracker stores net = raw - cached and consumers add
-   * cachedTokens back), so raw prompt_tokens IS promptTokens + cachedTokens.
-   * A response with no usage (some streaming backends) leaves any previous
-   * anchor untouched: it still vouches for its prefix, and the tracker
-   * learned nothing new either.
-   */
-  function setWatermarkAnchor(
-    agent: Agent,
-    response: { usage?: { prompt_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } } | null } | null | undefined,
-  ): void {
-    const billedTotal = response?.usage?.prompt_tokens ?? 0;
-    if (!(billedTotal > 0)) return;
-    const context = agent.context.getMessages();
-    const probes: Array<{ index: number; ref: Message }> = [];
-    const step = Math.max(1, Math.floor(context.length / WATERMARK_PROBE_STEP));
-    for (let index = 0; index < context.length; index += step) {
-      probes.push({ index, ref: context[index]! });
-    }
-    if (context.length > 0 && (context.length - 1) % step !== 0) {
-      // The LAST anchored message: any deletion inside the anchored range
-      // shifts it, and a shift is exactly the non-prefix mutation the
-      // watermark must not ride.
-      probes.push({ index: context.length - 1, ref: context[context.length - 1]! });
-    }
-    watermarkAnchors.set(agent, {
-      billedTotal,
-      count: context.length,
-      prefixWeights: context.map((m) => estimateMessageTokens(m)),
-      probes,
-    });
-  }
-
-  /**
-   * Live watermark for this agent, or null when no anchor is alive (read
-   * AFTER the check: invalid anchors are deleted, so a failed verification
-   * costs the probe pass once, never again). Every context-size number the
-   * trigger and the rescue loop keep is max(localEstimate, this).
-   */
-  function watermarkTokens(agent: Agent): number | null {
-    const anchor = watermarkAnchors.get(agent);
-    if (!anchor) return null;
-    const current = agent.context.getMessages();
-    // Shrink (compaction, trim, drop, rewind, baton pop): a shorter context
-    // cannot carry the billed number.
-    if (current.length < anchor.count) {
-      watermarkAnchors.delete(agent);
-      return null;
-    }
-    for (const probe of anchor.probes) {
-      if (current[probe.index] !== probe.ref) {
-        watermarkAnchors.delete(agent);
-        return null;
-      }
-    }
-    let appendedWeight = 0;
-    for (let i = 0; i < current.length; i++) {
-      const weight = estimateMessageTokens(current[i]!);
-      if (i < anchor.count) {
-        // Replace (image downgrade, any byte rewrite): the anchored message
-        // no longer weighs what the provider billed it for.
-        if (weight !== anchor.prefixWeights[i]) {
-          watermarkAnchors.delete(agent);
-          return null;
-        }
-      } else {
-        appendedWeight += weight;
-      }
-    }
-    return anchor.billedTotal + appendedWeight;
-  }
-
-  // Helpers are nested in create() so they close over core and the registry;
-  // every config value is read per run through getExtensionConfig (runSettings).
-
-  /**
-   * Ensure the conversation ends with a user turn.
-   * Some strict chat templates (e.g. in LM Studio/llama.cpp) fail if the
-   * message history ends with an assistant or tool message.
-   */
-  function ensureUserTurnGuard(messages: Message[], userTurnGuardPrompt: string): Message[] {
-    if (messages.length === 0) return messages;
-    const lastMsg = messages[messages.length - 1];
-    // "harness" acts as a user turn on the wire in system-first format.
-    if (!lastMsg || lastMsg.role === "user" || lastMsg.role === "harness") return messages;
-
-    return [
-      ...messages,
-      // Code-generated guard: harness-provenance so it is never marker-mangled.
-      // The prompt is config text (trusted layer), so no inner escaping.
-      new Message({
-        role: "harness",
-        content: userTurnGuardPrompt,
-        source: "harness",
-      }),
-    ];
-  }
+  // The helpers below nest in create() to close over core and the registry;
+  // every config value is read per run through getExtensionConfig
+  // (runSettings). The pure machinery lives in sibling modules:
+  // watermark.ts, baton.ts, command.ts.
 
   /**
    * The session's wire-render context for compaction: the same mangler and
@@ -374,73 +228,7 @@ export function create(core: CoreContext): ExtensionInstance | null {
     // (genuine wrappers via the resolved WireFormat, payloads pre-mangled).
     const wire = wireFor(agent, modelConfig);
 
-    const llmChat = async (chatMessages: Array<{ role: string; content: string }>, _chatModel: string): Promise<string> => {
-      const abortController = new AbortController();
-
-      // Wire to task-agent abort signal if present. The listener is removed
-      // in finally (not left on the agent's long-lived signal), mirroring
-      // Agent#performLlmCall so listeners don't accumulate across compactions.
-      const signal = agent.abortSignal;
-      let removeAbortForwarder: (() => void) | null = null;
-      if (signal?.aborted) {
-        abortController.abort();
-      } else if (signal) {
-        const onAbort = () => abortController.abort();
-        signal.addEventListener("abort", onAbort, { once: true });
-        removeAbortForwarder = () => signal.removeEventListener("abort", onAbort);
-      }
-
-      // Summarization call: the system prompt is trusted. The conversation
-      // dump arrives PRE-RENDERED by serializeConversation with the session's
-      // wire context: tool/user/model payloads are already mangled and the
-      // wrapper framing is genuine harness markup, so the message rides as
-      // harness content -- re-mangling it as untrusted would alias the genuine
-      // wrappers right back out of the dump.
-      const wrapped = chatMessages.map(
-        (m) =>
-          new Message({
-            role: m.role,
-            content: m.content,
-            source: m.role === "system" ? "system" : "harness",
-          }),
-      );
-      const stream = agent.llmClient.chatStreamCancellable(
-        wrapped,
-        modelConfig,
-        [],
-        abortController.signal,
-        agent.sessionId,
-      );
-
-      let fullText = "";
-      try {
-        for await (const event of stream) {
-          // Check main-agent cancellation flag each iteration (Ctrl+C, etc.)
-          if (agent.cancelled) {
-            abortController.abort();
-            throw LlmError.Cancelled("Compaction cancelled");
-          }
-          if (event.type === "reset") {
-            // A mid-stream failure is being retried: the request is
-            // re-issued from scratch, so the failed attempt's partial
-            // output must not leak into the assembled summary.
-            fullText = "";
-            continue;
-          }
-          if (event.type === "content") {
-            fullText += event.content;
-          }
-        }
-      } finally {
-        removeAbortForwarder?.();
-      }
-      // Stream events carry raw wire content: unescape the ASSEMBLED summary
-      // once. The summary is stored in context, so an alias straddling a
-      // delta boundary must be recovered (per-chunk unescaping would
-      // fossilize it into the summary).
-      const mangler = agent.llmClient.markerMangler;
-      return mangler ? (mangler.unescape(fullText) ?? fullText) : fullText;
-    };
+    const llmChat = createSummaryChat(agent, modelConfig);
 
     try {
       const result = await strategy.execute(messages, s, llmChat, model, wire);
@@ -492,7 +280,7 @@ export function create(core: CoreContext): ExtensionInstance | null {
       }
       if (tailCut) {
         const fresh = result.batonStash ?? messages.slice(messages.length - compactedCount);
-        const prior = agent.sessionId ? batonStash.get(agent.sessionId) : undefined;
+        const prior = batons.get(agent.sessionId);
         const source =
           compactedCount > 0 && prior && !prior.replayPending
             ? mergeStashWindows(prior.popped, fresh)
@@ -503,8 +291,7 @@ export function create(core: CoreContext): ExtensionInstance | null {
             ? recentWindow(source, estimatorFor(wire), maxKeep, result.appendNotice ?? "")
             : source;
         if (stashed.length > 0 && agent.sessionId) {
-          await stashBatonMessages(agent.sessionId, stashed);
-          batonStash.set(agent.sessionId, { popped: stashed, replayPending: false });
+          await batons.stash(agent.sessionId, stashed);
         }
       }
 
@@ -577,192 +364,6 @@ export function create(core: CoreContext): ExtensionInstance | null {
     }
   }
 
-  /**
-   * `--compact-debug` / `compactDebug` config: dump settings and message
-   * counts to compaction.out.json. Lives in the sessions dir so
-   * HOTDOG_SESSIONS_DIR keeps test writes out of the user cache. Returns
-   * false when the write failed -- the reply must not claim a file exists.
-   */
-  async function writeCompactionDump(data: Record<string, unknown>): Promise<boolean> {
-    const dir = sessionsDir();
-    try {
-      await mkdir(dir, { recursive: true });
-      await writeFile(join(dir, "compaction.out.json"), JSON.stringify(data, null, 2) + "\n");
-      return true;
-    } catch (err) {
-      logger.warn(`[compaction] debug dump failed: ${formatError(err)}`);
-      return false;
-    }
-  }
-
-  /**
-   * Persist the tail popped by pass-the-baton. After the handoff, a fresh
-   * session can re-append these messages so the recent turns survive the
-   * pop; overwritten on each baton pass. The reader side (handoff into a
-   * new session) is intentionally not wired here.
-   *
-   * One file per session (`<session-id>.baton.json`) so concurrent
-   * sessions popping at once cannot clobber each other's stash; the same
-   * guard makes write and remove always target the same file. Missing or
-   * unsafe ids skip the mirror (see batonStashPath) but keep working
-   * through the live map.
-   */
-  async function stashBatonMessages(
-    sessionId: string | null | undefined,
-    popped: Message[],
-  ): Promise<void> {
-    const path = batonStashPath(sessionId);
-    if (!path) {
-      logger.warn(
-        `[compaction] baton stash skipped: unsafe session id ${JSON.stringify(String(sessionId).slice(0, 80))}`,
-      );
-      return;
-    }
-    try {
-      await mkdir(sessionsDir(), { recursive: true });
-      await writeFile(
-        path,
-        JSON.stringify(
-          {
-            ts: new Date().toISOString(),
-            session_id: sessionId ?? null,
-            messages: popped.map((m) => m.toJSON()),
-          },
-          null,
-          2,
-        ) + "\n",
-      );
-    } catch (err) {
-      logger.warn(`[compaction] baton stash failed: ${formatError(err)}`);
-    }
-  }
-
-  /**
-   * Path of the per-session stash file, or null when the id is missing or
-   * not a safe file name. Applies the same id guard sessionLog uses for the
-   * .jsonl logs: a crafted session id must not escape the sessions dir
-   * through join(). Missing ids get no path: there is no shared "default"
-   * file any more (M-26).
-   */
-  function batonStashPath(sessionId: string | null | undefined): string | null {
-    if (!sessionId || !isSafeSessionId(sessionId)) return null;
-    return join(sessionsDir(), `${sessionId}.baton.json`);
-  }
-
-  /** Best-effort removal of the stash file once its tail is replayed or dropped. */
-  async function removeBatonStashFile(sessionId: string | null | undefined): Promise<void> {
-    const path = batonStashPath(sessionId);
-    if (!path) return;
-    try {
-      await unlink(path);
-    } catch {
-      // Missing or already gone: nothing to clean.
-    }
-  }
-
-  /**
-   * Drop the baton for good: forget the live entry and unlink its mirror
-   * so an abandoned tail cannot outlive the session that popped it.
-   */
-  async function dropBaton(agent: { sessionId?: string | null }): Promise<void> {
-    if (agent.sessionId) batonStash.delete(agent.sessionId);
-    await removeBatonStashFile(agent.sessionId);
-  }
-
-  /**
-   * Formats the narrated summary as the plan message of the fresh session,
-   * mirroring the handoff tool's contract (title + plan + continuation
-   * note) without depending on that extension.
-   */
-  function formatBatonPlanMessage(summary: string): string {
-    return [
-      "# Baton handoff",
-      "",
-      "## Status",
-      summary,
-      "",
-      "_The previous session hit its context limit and handed off mid-session. Its most recent turns are appended below verbatim. Continue the work directly; do not restart it from scratch._",
-    ].join("\n");
-  }
-
-  async function _handleCompactCommand(agent: Agent, opts: { keep: number | null; debug: boolean }): Promise<Record<string, unknown>> {
-    const s = runSettings(); // one live read for this command run
-    const nonSystemMessages = agent.context.getNonSystem();
-    const debug = opts.debug || core.resolved?.compactDebug === true;
-
-    if (nonSystemMessages.length <= 2) {
-      return { action: ACTIONS.DISPLAY, content: "Not enough messages to compact." };
-    }
-
-    if (opts.keep !== null) {
-      const systemMessages = agent.context.getSystem();
-      // keep=0 keeps everything, as the old slice(-0) did (pinned behavior).
-      const requested = opts.keep === 0 ? nonSystemMessages.length : opts.keep;
-      // Back the boundary up over tool results so the kept window never
-      // starts on a tool message whose parent assistant tool_calls was
-      // dropped -- strict OpenAI-compatible backends reject that. Same rule
-      // findFirstKeptIndex enforces for the strategies.
-      let start = Math.max(0, nonSystemMessages.length - requested);
-      while (start > 0 && nonSystemMessages[start]!.role === "tool") start--;
-      const keptMessages = nonSystemMessages.slice(start);
-      agent.replaceContext(ensureUserTurnGuard([...systemMessages, ...keptMessages], s.userTurnGuardPrompt));
-      const keepContent = `Context compacted to ${keptMessages.length} messages.`;
-      if (debug) {
-        const written = await writeCompactionDump({
-          ts: new Date().toISOString(),
-          session_id: agent.sessionId ?? null,
-          mode: "keep",
-          keep_requested: opts.keep,
-          strategy: null,
-          settings: { ...s },
-          messages: { before: nonSystemMessages.length, after: keptMessages.length },
-        });
-        if (written) {
-          return { action: ACTIONS.DISPLAY, content: keepContent + "\n(Debug mode: debug file written.)" };
-        }
-      }
-      return { action: ACTIONS.DISPLAY, content: keepContent };
-    }
-
-    const strategy = strategyRegistry.get(s.strategy) || strategyRegistry.getDefault();
-    if (!strategy) {
-      return { action: ACTIONS.ERROR, error: "No compaction strategy available." };
-    }
-
-    // A manual /compact orders compaction NOW -- it is not the
-    // notice-first auto-trigger, so the baton pops (same directive the
-    // overflow rescue uses). The window is the effective model config
-    // when it resolves; duck-typed agents fall back to the core knob.
-    const run = { ...runSettings(tryModelConfig(agent)), batonPopNow: true };
-
-    if (!strategy.canCompact(nonSystemMessages, run)) {
-      return { action: ACTIONS.DISPLAY, content: "Compaction not applicable with current settings." };
-    }
-
-    await _performCompaction(agent, strategy, run);
-
-    const resultContent = `Context compacted using '${s.strategy}' strategy.`;
-    if (debug) {
-      const written = await writeCompactionDump({
-        ts: new Date().toISOString(),
-        session_id: agent.sessionId ?? null,
-        mode: "strategy",
-        keep_requested: null,
-        strategy: s.strategy,
-        settings: { ...run },
-        messages: {
-          before: nonSystemMessages.length,
-          after: agent.context.getNonSystem().length,
-        },
-      });
-      if (written) {
-        return { action: ACTIONS.DISPLAY, content: resultContent + "\n(Debug mode: debug file written.)" };
-      }
-      return { action: ACTIONS.DISPLAY, content: resultContent + "\n(Debug dump failed; see logs.)" };
-    }
-    return { action: ACTIONS.DISPLAY, content: resultContent };
-  }
-
   const instance: ExtensionInstance & {
     registry: CompactionStrategyRegistry;
     settings: CompactionSettings;
@@ -784,9 +385,9 @@ export function create(core: CoreContext): ExtensionInstance | null {
         // before this hook fires, so the order is always plan-then-tail).
         // The stash-side boundary rule guarantees the window never starts
         // with a tool result orphaned from its parent assistant turn.
-        const st = agent?.sessionId ? batonStash.get(agent.sessionId) : undefined;
+        const st = batons.get(agent?.sessionId);
         if (st?.replayPending) {
-          await dropBaton(agent);
+          await batons.drop(agent);
           const current = agent.context.getMessages();
           agent.replaceContext([...current, ...st.popped]);
           return { messages: agent.buildMessages() };
@@ -828,7 +429,7 @@ export function create(core: CoreContext): ExtensionInstance | null {
         // as the floor when no anchor is alive (fresh session, post-shrink).
         const usage = agent.context.getTokenUsage?.();
         const actualPromptTokens = usage ? (usage.promptTokens ?? 0) + (usage.cachedTokens ?? 0) : 0;
-        const anchorFloor = watermarkTokens(agent) ?? 0;
+        const anchorFloor = watermarks.tokens(agent) ?? 0;
         if (
           !shouldCompact(
             messages,
@@ -886,11 +487,11 @@ export function create(core: CoreContext): ExtensionInstance | null {
        */
       [HOOKS.TURN_END]: async ({ reason, cancelled, agent, toolResults, claimTurn, message }) => {
         if (!agent) return;
-        const st = agent.sessionId ? batonStash.get(agent.sessionId) : undefined;
+        const st = batons.get(agent.sessionId);
         if (!st) return;
 
         if (cancelled || reason === "error" || reason === "max_iterations" || reason === "empty_response") {
-          await dropBaton(agent);
+          await batons.drop(agent);
           return;
         }
 
@@ -922,7 +523,7 @@ export function create(core: CoreContext): ExtensionInstance | null {
         // gone the context was rewritten out from under us; drop the baton
         // rather than hijack the session.)
         if (!hasBatonNotice(agent.context.getMessages(), notice)) {
-          await dropBaton(agent);
+          await batons.drop(agent);
           return;
         }
 
@@ -932,7 +533,7 @@ export function create(core: CoreContext): ExtensionInstance | null {
         // is a silent no-op). Clearing such an agent would destroy its work
         // with no plan to restart on — the baton is dropped, not taken.
         if (typeof (agent as { enqueueCallback?: unknown }).enqueueCallback !== "function") {
-          await dropBaton(agent);
+          await batons.drop(agent);
           return;
         }
 
@@ -970,7 +571,7 @@ export function create(core: CoreContext): ExtensionInstance | null {
               notice,
             );
             st.popped = fresh;
-            await stashBatonMessages(agent.sessionId, fresh);
+            await batons.mirror(agent.sessionId, fresh);
           } catch (e: unknown) {
             logger.warn(`[compaction] baton stash before handoff failed (keeping previous): ${formatError(e)}`);
           }
@@ -981,7 +582,7 @@ export function create(core: CoreContext): ExtensionInstance | null {
           agent.enqueue(formatBatonPlanMessage(summary), { source: "model" });
           st.replayPending = true;
         } catch (e: unknown) {
-          await dropBaton(agent);
+          await batons.drop(agent);
           logger.warn(`[compaction] baton handoff failed: ${formatError(e)}`);
         }
       },
@@ -1077,7 +678,7 @@ export function create(core: CoreContext): ExtensionInstance | null {
         // loses the system prompt, tool schemas, tokenizer density and
         // provider-side image billing, so a ladder run entirely in that
         // blind space can 400-loop while claiming "fits".
-        const measured = Math.max(estimated, watermarkTokens(agent) ?? 0);
+        const measured = Math.max(estimated, watermarks.tokens(agent) ?? 0);
         let budget: number | null = null;
         let resolvedLimit: number | null = null;
         try {
@@ -1247,7 +848,7 @@ export function create(core: CoreContext): ExtensionInstance | null {
         // degrades to pure local while `measured` still carries the billed
         // overhead). Both conditions read the max numbers; neither alone is
         // the law.
-        const measuredAfter = Math.max(weightAfter, watermarkTokens(agent) ?? 0);
+        const measuredAfter = Math.max(weightAfter, watermarks.tokens(agent) ?? 0);
         const reduced =
           (weightAfter < estimated ||
             (afterMessages.length < beforeMessages.length && weightAfter <= estimated)) &&
@@ -1264,7 +865,7 @@ export function create(core: CoreContext): ExtensionInstance | null {
             // "nothing eligible" notice stays truthful because nothing
             // eligible survives either.
             agent.replaceContext(beforeMessages);
-            await dropBaton(agent);
+            await batons.drop(agent);
             logger.warn(
               `[compaction] context overflow but the attempted reduction did not shrink the request for session ${agent.sessionId} (${weightAfter} >= ${estimated} with the context rewritten); left the context unchanged and surfaced the error`,
             );
@@ -1330,80 +931,16 @@ export function create(core: CoreContext): ExtensionInstance | null {
       [HOOKS.PROVIDER_RESPONSE]: ({ response, agent }) => {
         if (!agent) return;
         rescueEpisodes.delete(agent);
-        setWatermarkAnchor(agent, response);
+        watermarks.anchor(agent, response);
       },
 
       [HOOKS.COMMANDS_REGISTER]: async (payload: CommandsRegisterPayload) => {
-        const { registry } = payload;
-
-        const strategyNames = (): string =>
-          strategyRegistry.getAll().map((s) => s.name).join(", ");
-
-        const setStrategy = (name: string) => {
-          if (!strategyRegistry.get(name)) {
-            return {
-              action: ACTIONS.ERROR,
-              error: `Unknown compaction strategy: '${name}'. Available: ${strategyNames()}`,
-            };
-          }
-          // Command-side switch writes the CURRENT generation's block in place
-          // (same posture as before; the notify/transaction wiring is separate
-          // -- writing through the live read keeps the current bag honest
-          // instead of mutating a captured one).
-          getExtensionConfig<CompactionSettings>(core, "compaction").strategy = name;
-          return { action: ACTIONS.DISPLAY, content: `Compaction strategy set to: ${name}` };
-        };
-
-        registry.register("compact", {
-          description: "Compact context ([n] [--compact-debug]) or switch strategy (<strategy>, compact:<strategy>)",
-          mutatesSession: true,
-          matches: (cmd: string) =>
-            cmd === "compact" || cmd.startsWith("compact ") || cmd.startsWith("compact:"),
-          completion,
-          handler: async (agent, cmdValue) => {
-            const parts = (cmdValue || "").split(/\s+/).filter(Boolean);
-            const head = parts[0] || "compact";
-            const rest = parts.slice(1);
-            const debug = rest.includes("--compact-debug");
-            const args = rest.filter((p) => p !== "--compact-debug");
-
-            if (head.startsWith("compact:")) {
-              if (args.length > 0) {
-                return {
-                  action: ACTIONS.ERROR,
-                  error: `Unexpected arguments: ${args.join(" ")}\nUsage: /compact:<strategy> (available: ${strategyNames()})`,
-                };
-              }
-              return setStrategy(head.slice("compact:".length));
-            }
-
-            if (args.length === 0) {
-              return await _handleCompactCommand(agent, { keep: null, debug });
-            }
-
-            const first = args[0] ?? "";
-            if (strategyRegistry.get(first)) {
-              if (args.length > 1) {
-                return {
-                  action: ACTIONS.ERROR,
-                  error: `Unexpected arguments: ${args.slice(1).join(" ")}\nUsage: /compact <strategy> (available: ${strategyNames()})`,
-                };
-              }
-              return setStrategy(first);
-            }
-
-            if (args.length === 1 && /^\d+$/.test(first)) {
-              return await _handleCompactCommand(agent, {
-                keep: parseInt(first, 10),
-                debug,
-              });
-            }
-
-            return {
-              action: ACTIONS.ERROR,
-              error: `Unknown argument: '${first}'\nUsage: /compact [n] [--compact-debug] | /compact <strategy> | /compact:<strategy>\nAvailable strategies: ${strategyNames()}`,
-            };
-          },
+        registerCompactCommand(payload.registry, {
+          core,
+          registry: strategyRegistry,
+          runSettings,
+          tryModelConfig,
+          performCompaction: _performCompaction,
         });
       },
     },

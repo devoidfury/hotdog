@@ -10,7 +10,9 @@ import { contentToText, Message, type ImageAttachment } from "@core/context/mess
 import { isWrapperPart, renderWrapperForWire } from "@core/context/wrappers.ts";
 import type { WireFormat } from "@core/extensions/wire-format.ts";
 import type { MarkerMangler } from "@core/marker-mangler.ts";
-import { AgentError } from "@core/error.ts";
+import { AgentError, LlmError } from "@core/error.ts";
+import type { Agent } from "@core/agent.ts";
+import type { ModelConfig } from "@core/config/providers.ts";
 import { SUMMARIZATION_SYSTEM_PROMPT } from "./prompts.ts";
 
 export { estimateMessageTokens, estimateContextTokens };
@@ -21,6 +23,25 @@ const TOOL_RESULT_MAX_CHARS = 2000;
 interface MessageLike extends EstimatableMessageLike {
   toolCallId?: string | null;
   images?: unknown[] | null;
+}
+
+/**
+ * The live settings view for one compaction run: the extension's config
+ * block plus the EFFECTIVE context window resolved by the caller
+ * (create()'s runSettings).
+ */
+export interface CompactionSettings {
+  enabled: boolean;
+  reserveTokens: number;
+  keepRecentMessages: number;
+  strategy: string;
+  userTurnGuardPrompt: string;
+  /** System-notice text appended by pass-the-baton to order a handoff. */
+  batonNoticePrompt: string;
+  /** Context window size in tokens; resolved per run (see runSettings). */
+  contextLimit?: number;
+  /** Runtime pop directive (overflow rescue / manual /compact); never a config key. */
+  batonPopNow?: boolean;
 }
 
 // ── Compaction Decision ─────────────────────────────────────────────────────
@@ -304,4 +325,103 @@ export async function runSummarization(
   } catch (e: unknown) {
     throw AgentError.SummarizationFailed((e as Error).message);
   }
+}
+
+// ── Context shape helpers ────────────────────────────────────────────────────
+
+/**
+ * Ensure the conversation ends with a user turn.
+ * Some strict chat templates (e.g. in LM Studio/llama.cpp) fail if the
+ * message history ends with an assistant or tool message.
+ */
+export function ensureUserTurnGuard(messages: Message[], userTurnGuardPrompt: string): Message[] {
+  if (messages.length === 0) return messages;
+  const lastMsg = messages[messages.length - 1];
+  // "harness" acts as a user turn on the wire in system-first format.
+  if (!lastMsg || lastMsg.role === "user" || lastMsg.role === "harness") return messages;
+
+  return [
+    ...messages,
+    // Code-generated guard: harness-provenance so it is never marker-mangled.
+    // The prompt is config text (trusted layer), so no inner escaping.
+    new Message({
+      role: "harness",
+      content: userTurnGuardPrompt,
+      source: "harness",
+    }),
+  ];
+}
+
+// ── Summary LLM seam ─────────────────────────────────────────────────────────
+
+/**
+ * The summarization chat for one compaction run, shaped for the strategy
+ * contract: (chatMessages, model) -> summary text. Hides the plumbing an
+ * inline call would smear across _performCompaction: abort forwarding from
+ * the agent's long-lived signal (listener removed in finally, mirroring
+ * Agent#performLlmCall so listeners don't accumulate across compactions),
+ * the cancellation flag, the reset-on-retry rule (a mid-stream failure
+ * re-issues from scratch, so the failed attempt's partial output must not
+ * leak), the harness-source wrapping (the conversation dump arrives
+ * PRE-RENDERED with the session's wire context: payloads already mangled,
+ * wrapper framing genuine -- re-mangling it as untrusted would alias the
+ * genuine wrappers right back out of the dump), and the single unescape of
+ * the ASSEMBLED summary (stream events carry raw wire content; the summary
+ * is stored in context, so an alias straddling a delta boundary must be
+ * recovered -- per-chunk unescaping would fossilize it).
+ */
+export function createSummaryChat(
+  agent: Agent,
+  modelConfig: ModelConfig,
+): (chatMessages: Array<{ role: string; content: string }>, _model: string) => Promise<string> {
+  return async (chatMessages) => {
+    const abortController = new AbortController();
+
+    const signal = agent.abortSignal;
+    let removeAbortForwarder: (() => void) | null = null;
+    if (signal?.aborted) {
+      abortController.abort();
+    } else if (signal) {
+      const onAbort = () => abortController.abort();
+      signal.addEventListener("abort", onAbort, { once: true });
+      removeAbortForwarder = () => signal.removeEventListener("abort", onAbort);
+    }
+
+    const wrapped = chatMessages.map(
+      (m) =>
+        new Message({
+          role: m.role,
+          content: m.content,
+          source: m.role === "system" ? "system" : "harness",
+        }),
+    );
+    const stream = agent.llmClient.chatStreamCancellable(
+      wrapped,
+      modelConfig,
+      [],
+      abortController.signal,
+      agent.sessionId,
+    );
+
+    let fullText = "";
+    try {
+      for await (const event of stream) {
+        if (agent.cancelled) {
+          abortController.abort();
+          throw LlmError.Cancelled("Compaction cancelled");
+        }
+        if (event.type === "reset") {
+          fullText = "";
+          continue;
+        }
+        if (event.type === "content") {
+          fullText += event.content;
+        }
+      }
+    } finally {
+      removeAbortForwarder?.();
+    }
+    const mangler = agent.llmClient.markerMangler;
+    return mangler ? (mangler.unescape(fullText) ?? fullText) : fullText;
+  };
 }

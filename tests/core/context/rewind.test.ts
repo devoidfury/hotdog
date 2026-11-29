@@ -116,6 +116,7 @@ describe("trimTurns", () => {
 
 import { MessageLog } from "@core/context/message-log.ts";
 import { MessageCutError, resolveMessageCut } from "@core/context/rewind.ts";
+import { visibleIndexSequence } from "@core/context/message-index.ts";
 
 const call = (id: string) => ({ id, type: "function", function: { name: "t", arguments: "{}" } });
 
@@ -274,5 +275,49 @@ describe("resolveMessageCut: honest errors", () => {
     expect(() => resolveMessageCut(log.getAll(), { kind: "back", messages: 3 })).toThrow(
       /deepest message cut is -2/i,
     );
+  });
+});
+
+describe("resolveMessageCut: an edited prompt's cut-point", () => {
+  // The addressed prompt itself never survives: the resolver is handed the
+  // PREVIOUS visible message (or, for the first visible target, the whole
+  // visible count back). The edited text then reruns as the new tail.
+  const convo = [
+    msg("system", "sys prompt"),
+    msg("user", "u1"), // #1
+    msg("assistant", "a1"), // #2
+    msg("user", "u2"), // #3
+    msg("assistant", "a2"), // #4
+  ];
+
+  it("cutting #3 keeps through #2 (the prompt itself goes, its answer goes)", () => {
+    const { kept, after, droppedVisible } = resolveMessageCut(convo, { kind: "index", index: 2 });
+    expect(after).toBe(2);
+    expect(kept.map((m) => m.content)).toEqual(["sys prompt", "u1", "a1"]);
+    expect(droppedVisible).toBe(2);
+  });
+
+  it("cutting the FIRST visible prompt keeps only the pre-conversation prefix", () => {
+    const { kept, after, droppedVisible } = resolveMessageCut(convo, { kind: "back", messages: 4 });
+    expect(after).toBeNull();
+    expect(kept.map((m) => m.content)).toEqual(["sys prompt"]);
+    expect(droppedVisible).toBe(4);
+  });
+
+  it("the clientMessageId is the address: only the tagged Message resolves", () => {
+    const withIds = convo.map((m) =>
+      m.content === "u2"
+        ? new Message({ role: "user", content: "u2", clientMessageId: "cid-2" })
+        : m,
+    );
+    const seq = visibleIndexSequence(withIds);
+    const hit = seq.find((e) => e.message.role === "user" && e.message.clientMessageId === "cid-2");
+    expect(hit?.index).toBe(3);
+    const { kept } = resolveMessageCut(withIds, { kind: "index", index: 2 });
+    expect(kept[kept.length - 1]!.content).toBe("a1");
+    // An id the context does not hold resolves to nothing (never a neighbor).
+    expect(
+      seq.find((e) => e.message.role === "user" && e.message.clientMessageId === "absent"),
+    ).toBeUndefined();
   });
 });

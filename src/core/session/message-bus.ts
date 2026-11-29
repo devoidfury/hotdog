@@ -593,6 +593,7 @@ export class MessageBus {
         this.#sink.emit({
           type: OUTPUT_EVENT.COMMAND_RESULT,
           content: isExpectedError(e) ? (e as Error).message : formatError(e),
+          isRunError: true,
         });
       }
     } finally {

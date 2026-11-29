@@ -658,6 +658,9 @@ describe("MessageBus — processing behavior", () => {
     await bus._processMessage("test");
     const commandResults = sink._emitted.filter((e: any) => e.type === OUTPUT_EVENT.COMMAND_RESULT);
     expect(commandResults).not.toHaveLength(0);
+    // The failed-turn marker rides the event (the webui's retry affordance);
+    // command output never sets it.
+    expect((commandResults[0] as any).isRunError).toBe(true);
   });
 });
 

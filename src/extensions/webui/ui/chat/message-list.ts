@@ -129,7 +129,11 @@ interface ToolCallMessage { name: string; args: string; argsSummary?: string; di
 interface StreamingToolCallMessage { index: number; name: string; args?: string; delta?: string; }
 interface ToolResultMessage { name: string; output?: string; error?: string; images?: UiImage[]; toolCallId?: string; startLine?: number; meta?: Record<string, string>; }
 interface CompactingMessage { message: string; }
-interface CommandResultMessage { content: string; }
+interface CommandResultMessage {
+  content: string;
+  /** The failed-turn marker: retry-chip host. Absent = ordinary result. */
+  isRunError?: boolean;
+}
 
 // Log entry as returned by the server's logViewed message.
 // `content` may be raw content parts (harness messages); flatten via wrapperContentText().
@@ -245,6 +249,11 @@ interface MessageListOptions {
    *  without a socket, tests that never fetch): stubs render as static
    *  honest boxes. Forwarded to the older-page mirror by construction. */
   onFetchImage?: (entryIndex: number, imageIndex: number) => Promise<UiImage>;
+  /** Edit-and-resend / retry seam: fires with the row's own clientMessageId
+   *  and the text to run (a retry re-sends the prompt unchanged). Absent on
+   *  mirrors and cold-log renders: no affordances are built. The caller owns
+   *  every refusal and paints its own honest notice. */
+  onEditResend?: (clientMessageId: string, content: string) => void;
 }
 
 export interface MessageListManager {
@@ -286,6 +295,22 @@ export interface MessageListManager {
    * no submit path exists to reach the server's refusal.
    */
   setQuestionReadOnly: (readOnly: boolean) => void;
+  /**
+   * Edit/resend affordance posture: true only for the ATTACHED interactive
+   * session. Sweeps the rows on screen (pencils on user rows carrying a
+   * clientMessageId, retry on a failed-turn tail); false strips every
+   * affordance. Independent of `working`: a mid-run click answers honestly
+   * instead of hitting the wire.
+   */
+  setEditAffordances: (on: boolean) => void;
+  /**
+   * An accepted edit landed: every row AFTER the addressed user row is gone
+   * (the server cut dropped them), the row re-renders with the edited text
+   * and an "(edited)" marker, and `freshClientMessageId` is claimed so the
+   * incoming echo settles this row instead of painting a second one. Returns
+   * false when no row carries that id.
+   */
+  settleEdit: (clientMessageId: string, content: string, freshClientMessageId: string) => boolean;
   handleQuestionAnswered: (data: QuestionAnsweredMessage) => void;
   handleTaskProgress: (data: TaskProgressMessage) => void;
   handleTokenUsage: (data: TokenUsageMessage) => void;
@@ -348,7 +373,7 @@ export interface MessageListManager {
 
 export function createMessageList(
   container: HTMLElement,
-  { hideThinking = false, onQuestionAnswer, onNearTop, jumpHost, onFetchImage }: MessageListOptions = {},
+  { hideThinking = false, onQuestionAnswer, onNearTop, jumpHost, onFetchImage, onEditResend }: MessageListOptions = {},
 ): MessageListManager {
   let currentAssistantEl: HTMLDivElement | null = null;
   let currentThinkingEl: HTMLDivElement | null = null;
@@ -435,7 +460,7 @@ export function createMessageList(
     }
     thinkingRow.appendChild(label);
     thinkingRow.appendChild(dots);
-    container.appendChild(thinkingRow);
+    appendRow(thinkingRow);
     scrollBottom();
   }
 
@@ -617,6 +642,7 @@ export function createMessageList(
       workingSeen = true;
       workingValue = true;
       syncThinkingRow();
+      refreshRetryAffordance();
       return;
     }
     // The very first report (idle attach): this view observed no turn, so a
@@ -648,6 +674,8 @@ export function createMessageList(
     workingValue = false;
     clearInflightToolCalls();
     syncThinkingRow();
+    // The error row can land mid-run; its retry becomes available on this idle edge.
+    refreshRetryAffordance();
   }
 
   /**
@@ -716,7 +744,7 @@ export function createMessageList(
       preview.className = "tool-call-stream-preview";
       host.appendChild(header);
       host.appendChild(preview);
-      container.appendChild(host);
+      appendRow(host);
       inflightToolHosts.set(index, host);
       inflightSlots.push({ index, name });
     } else {
@@ -744,7 +772,7 @@ export function createMessageList(
       bubble.appendChild(contentEl);
       currentAssistantEl.appendChild(bubble);
 
-      container.appendChild(currentAssistantEl);
+      appendRow(currentAssistantEl);
     }
     return currentAssistantEl;
   }
@@ -754,7 +782,7 @@ export function createMessageList(
       currentThinkingEl = document.createElement("div");
       currentThinkingEl.className = "thinking-block md-content";
       if (hideThinkingValue) currentThinkingEl.classList.add("hidden");
-      container.appendChild(currentThinkingEl);
+      appendRow(currentThinkingEl);
     }
     return currentThinkingEl;
   }
@@ -1097,7 +1125,7 @@ export function createMessageList(
     if (rawMarkdown.trim() !== "") {
       row.appendChild(makeCopyButton(rawMarkdown));
     }
-    container.appendChild(row);
+    appendRow(row);
     lastBar = row;
     lastBarWorked = meta.durationMs !== undefined && Number.isFinite(meta.durationMs) && meta.durationMs >= 0;
     scrollBottom();
@@ -1135,6 +1163,226 @@ export function createMessageList(
   /** Ids already painted: a settling duplicate echo (the admission ack after
    *  a racing reconnect) must not render the row twice. */
   const echoedIds = new Set<string>();
+
+  // ── Edit / resend affordances ────────────────────────────────────────────
+  // An affordance exists exactly on a row carrying its own clientMessageId
+  // (a CLI turn or a pre-feature log never gets one). The click reads the id
+  // off the row's dataset at click time, so a settled edit's re-stamp keeps
+  // the pencil aimed at the live message without rebuilding the row.
+  let editAffordances = false;
+
+  const ICON_PENCIL =
+    '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" tabindex="-1">' +
+    '<path d="M4 20h4L20 8l-4-4L4 16v4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
+
+  /** The prompt text of a user row (the editor prefills from it, the retry
+   *  resends it unchanged); "" when the row carries none. */
+  function rowPromptText(row: HTMLElement): string {
+    return row.querySelector(".content")?.textContent ?? "";
+  }
+
+  // The container can arrive as an opaque handle that only records children,
+  // so every affordance sweep reads `children` (never the sibling/cursor
+  // API); a handle without it reads as an empty transcript.
+  function rows(): HTMLElement[] {
+    const kids = (container as unknown as { children?: ArrayLike<HTMLElement> }).children;
+    return kids ? Array.from(kids) : [];
+  }
+
+  /** The ONE tail-append for transcript rows: the retry chip offers only
+   *  while its row is LAST, so every append rides here and none can strand
+   *  the chip mid-transcript. */
+  function appendRow(el: HTMLElement): void {
+    container.appendChild(el);
+    refreshRetryAffordance();
+  }
+
+  /** The nearest prompt row ABOVE `from` that carries an id (the text a failed
+   *  turn actually ran); null when nothing addressable is above it. */
+  function nearestPromptRow(all: HTMLElement[], from: HTMLElement): HTMLElement | null {
+    for (let i = all.indexOf(from) - 1; i >= 0; i--) {
+      const el = all[i]!;
+      if (el.classList.contains("user") && el.dataset.clientMessageId) return el;
+    }
+    return null;
+  }
+
+  /** The retry chip currently painted (one at a time, so retiring it is O(1)). */
+  let retryButton: HTMLButtonElement | null = null;
+
+  /** Re-derive the retry affordance from the tail: a failed-turn row offers
+   *  it only while it is the LAST row, the view is interactive, and the
+   *  session is idle (a retry is a new prompt and never queues). The tail
+   *  moves only through appendRow, noteWorking and the posture sweeps -- all
+   *  of which re-derive here. */
+  function refreshRetryAffordance(): void {
+    const all = rows();
+    const last = all[all.length - 1];
+    if (!last || !last.classList.contains("run-error") || !editAffordances || workingValue) {
+      retryButton?.remove();
+      retryButton = null;
+      return;
+    }
+    if (retryButton && last.contains(retryButton)) return;
+    retryButton?.remove();
+    retryButton = null;
+    const target = nearestPromptRow(all, last);
+    if (!target) return;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "retry-resend";
+    btn.setAttribute("title", "Resend the prompt this turn failed on");
+    btn.setAttribute("aria-label", "Resend this prompt");
+    btn.textContent = "Retry";
+    btn.addEventListener("click", () => {
+      const source = nearestPromptRow(rows(), last);
+      if (!source) return;
+      onEditResend?.(source.dataset.clientMessageId as string, rowPromptText(source));
+    });
+    last.appendChild(btn);
+    retryButton = btn;
+  }
+
+  /** Close any open inline editor without sending (Esc, a posture flip, a
+   *  settle, a clear): the row shows its text again, nothing was sent. */
+  function closeEditor(row: HTMLElement): void {
+    row.classList.remove("editing");
+    row.querySelector(".edit-form")?.remove();
+    row.querySelector(".content")?.removeAttribute("hidden");
+  }
+
+  /** Replace the row's text with the inline editor: textarea plus save and
+   *  cancel; Enter submits, Esc cancels. */
+  function openEditor(row: HTMLElement): void {
+    if (row.classList.contains("editing")) return;
+    const contentEl = row.querySelector(".content");
+    if (!contentEl) return;
+    const original = rowPromptText(row);
+    row.classList.add("editing");
+    contentEl.setAttribute("hidden", "");
+
+    const form = document.createElement("div");
+    form.className = "edit-form";
+    const area = document.createElement("textarea");
+    area.className = "edit-input";
+    area.value = original;
+    area.rows = Math.min(12, Math.max(2, original.split("\n").length + 1));
+    area.setAttribute("aria-label", "Edit and resend this prompt");
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "edit-save";
+    save.textContent = "Resend";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "edit-cancel";
+    cancel.textContent = "Cancel";
+    form.appendChild(area);
+    form.appendChild(save);
+    form.appendChild(cancel);
+    row.appendChild(form);
+
+    const submit = (): void => {
+      const text = area.value;
+      closeEditor(row);
+      if (text.trim() === "") return;
+      onEditResend?.(row.dataset.clientMessageId as string, text);
+    };
+    save.addEventListener("click", submit);
+    cancel.addEventListener("click", () => closeEditor(row));
+    area.addEventListener("keydown", (e: KeyboardEvent) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        submit();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        closeEditor(row);
+      }
+    });
+    area.focus();
+  }
+
+  /** Add or drop the pencil on one user row (id present, posture on). */
+  function syncPencil(row: HTMLElement): void {
+    const existing = row.querySelector(".edit-resend");
+    if (!editAffordances || !row.dataset.clientMessageId) {
+      existing?.remove();
+      return;
+    }
+    if (existing) return;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "edit-resend";
+    btn.setAttribute("title", "Edit and resend this prompt");
+    btn.setAttribute("aria-label", "Edit and resend this prompt");
+    btn.innerHTML = ICON_PENCIL;
+    btn.addEventListener("click", () => openEditor(row));
+    row.appendChild(btn);
+  }
+
+  function setEditAffordances(on: boolean): void {
+    editAffordances = on;
+    for (const row of rows()) if (row.classList.contains("user")) syncPencil(row);
+    if (!on) {
+      for (const row of rows()) if (row.classList.contains("editing")) closeEditor(row);
+    }
+    refreshRetryAffordance();
+  }
+
+  /** Destroy the tool blocks whose host sits in a dropped subtree, so a cut
+   *  tail never leaves a live controller paired to a removed element. */
+  function pruneToolBlocks(dropped: HTMLElement[]): void {
+    const isDropped = (el: HTMLElement | undefined): boolean =>
+      !!el && dropped.some((d) => d === el || d.contains(el));
+    for (const [id, block] of [...toolBlocksById]) {
+      if (isDropped(toolBlockHosts.get(block))) {
+        block.destroy();
+        toolBlocksById.delete(id);
+      }
+    }
+    for (const [name, queue] of [...pendingToolCallsByName]) {
+      const kept = queue.filter((b) => !isDropped(toolBlockHosts.get(b)));
+      for (const b of queue) if (!kept.includes(b)) b.destroy();
+      if (kept.length > 0) pendingToolCallsByName.set(name, kept);
+      else pendingToolCallsByName.delete(name);
+    }
+  }
+
+  function settleEdit(clientMessageId: string, content: string, freshClientMessageId: string): boolean {
+    const all = rows();
+    const row = all.find((r) => r.dataset.clientMessageId === clientMessageId);
+    if (!row) return false;
+    // Everything after the edited row is gone from the DOM too (the cut
+    // dropped it), in-flight lanes included -- their accumulators would
+    // otherwise resume into removed nodes.
+    const dropped = all.slice(all.indexOf(row) + 1);
+    pruneToolBlocks(dropped);
+    for (const el of dropped) el.remove();
+    handleStreamReset();
+    // The row now IS the resent prompt: the text it runs, the id its echo
+    // carries (claimed so the echo settles here, not as a second row).
+    const contentEl = row.querySelector(".content");
+    if (contentEl) {
+      contentEl.textContent = content;
+      contentEl.classList.toggle(
+        "prompt-folded",
+        content.split("\n").length > USER_PROMPT_FOLD_LINES,
+      );
+      contentEl.removeAttribute("hidden");
+    }
+    row.classList.remove("editing");
+    row.querySelector(".edit-form")?.remove();
+    if (!row.querySelector(".edited-marker")) {
+      const marker = document.createElement("span");
+      marker.className = "edited-marker";
+      marker.textContent = "(edited)";
+      row.querySelector(".bubble")?.appendChild(marker);
+    }
+    row.dataset.clientMessageId = freshClientMessageId;
+    echoedIds.add(freshClientMessageId);
+    refreshRetryAffordance();
+    scrollBottom();
+    return true;
+  }
 
   function handleUserMessage({ content, images, files, clientMessageId, queued, droppedAttachments }: UserMessage): void {
     // Ack for a queued row: settle it in place -- same bytes, no duplicate.
@@ -1194,7 +1442,12 @@ export function createMessageList(
     }
     el.appendChild(bubble);
 
-    container.appendChild(el);
+    // The row's identity: the ONLY thing an edit/resend addresses. Its
+    // absence (a CLI turn, a pre-feature log) is the honest "no affordance".
+    if (clientMessageId) el.dataset.clientMessageId = clientMessageId;
+
+    appendRow(el);
+    syncPencil(el);
     if (clientMessageId) {
       echoedIds.add(clientMessageId);
       if (echoedIds.size > 500) echoedIds.delete(echoedIds.values().next().value as string);
@@ -1239,7 +1492,7 @@ export function createMessageList(
     bubble.appendChild(contentEl);
     el.appendChild(bubble);
 
-    container.appendChild(el);
+    appendRow(el);
     // Replay frames carry the log's ts/duration/ctx and the per-call ms
     // (recorded first, else marked derived); frames without a trustworthy
     // ts (fork replay, legacy) get no footer.
@@ -1375,7 +1628,7 @@ export function createMessageList(
       host.className = "";
       host.innerHTML = "";
     }
-    container.appendChild(host);
+    appendRow(host);
     const block = new ToolBlockController(host as unknown as DomNode, { name, args, argsSummary, display });
     toolBlockHosts.set(block, host);
     if (toolCallId) toolBlocksById.set(toolCallId, block);
@@ -1448,11 +1701,11 @@ export function createMessageList(
     bubble.className = "bubble";
     bubble.textContent = `⚡ ${message}`;
     el.appendChild(bubble);
-    container.appendChild(el);
+    appendRow(el);
     scrollBottom();
   }
 
-  function handleCommandResult({ content }: CommandResultMessage): void {
+  function handleCommandResult({ content, isRunError }: CommandResultMessage): void {
     const el = document.createElement("div");
     el.className = "message command-result";
     const bubble = document.createElement("div");
@@ -1462,7 +1715,9 @@ export function createMessageList(
     contentEl.textContent = content;
     bubble.appendChild(contentEl);
     el.appendChild(bubble);
-    container.appendChild(el);
+    // Marked structurally from the wire so the retry chip has exactly one host.
+    if (isRunError === true) el.classList.add("run-error");
+    appendRow(el);
     scrollBottom();
   }
 
@@ -1503,7 +1758,7 @@ export function createMessageList(
       }
       bubble.appendChild(contentEl);
       el.appendChild(bubble);
-      container.appendChild(el);
+      appendRow(el);
       scrollBottom();
       return;
     }
@@ -1511,7 +1766,7 @@ export function createMessageList(
     buildQuestionCard(contentEl, normalized);
     bubble.appendChild(contentEl);
     el.appendChild(bubble);
-    container.appendChild(el);
+    appendRow(el);
     scrollBottom();
   }
 
@@ -1674,7 +1929,7 @@ export function createMessageList(
       bubble.className = "bubble";
       bubble.textContent = `⚡ ${status}${message ? ": " + message : ""}`;
       el.appendChild(bubble);
-      container.appendChild(el);
+      appendRow(el);
     } else {
       const bubble = el.querySelector<HTMLDivElement>(".bubble");
       if (bubble) {
@@ -1737,7 +1992,7 @@ export function createMessageList(
       ? `Compacted ${messagesCompacted} messages. Summary: ${summary}`
       : `Compacted ${messagesCompacted} messages.`;
     el.appendChild(bubble);
-    container.appendChild(el);
+    appendRow(el);
     scrollBottom();
   }
 
@@ -1767,7 +2022,7 @@ export function createMessageList(
     bubble.appendChild(contentEl);
     el.appendChild(bubble);
 
-    container.appendChild(el);
+    appendRow(el);
     scrollBottom();
   }
 
@@ -1806,7 +2061,7 @@ export function createMessageList(
     bubble.appendChild(actions);
     el.appendChild(bubble);
     attachFallbackEl = el;
-    container.appendChild(el);
+    appendRow(el);
     scrollBottom();
   }
 
@@ -1950,6 +2205,7 @@ export function createMessageList(
     container.innerHTML = "";
     queuedRows.clear();
     echoedIds.clear();
+    retryButton = null;
     // The card's DOM is gone with the pane; drop the handle so a stale
     // reference never blocks a later replacement.
     attachFallbackEl = null;
@@ -2177,7 +2433,7 @@ export function createMessageList(
       // host by construction, and this keeps it that way even if one did.
       if ((node as { classList?: { contains(name: string): boolean } }).classList?.contains("jump-to-bottom")) continue;
       if (first) container.insertBefore(node, first);
-      else container.appendChild(node);
+      else appendRow(node as HTMLElement);
     }
     const delta = container.scrollHeight - prevScrollHeight;
     if (delta > 0) {
@@ -2234,7 +2490,7 @@ export function createMessageList(
     const el = document.createElement("div");
     el.className = "message system-message";
     el.innerHTML = `<span class="message-role system-label">System</span><div class="message-content"><p>${sanitize(data.content ?? "")}</p></div>`;
-    container.appendChild(el);
+    appendRow(el);
     scrollBottom();
   }
 
@@ -2264,6 +2520,8 @@ export function createMessageList(
     handleToolResult,
     handleCompacting,
     handleCommandResult,
+    setEditAffordances,
+    settleEdit,
     handleQuestion,
     setQuestionReadOnly(readOnly: boolean): void {
       questionReadOnly = readOnly;

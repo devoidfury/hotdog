@@ -342,3 +342,27 @@ describe("s2cToolResult startLine", () => {
     expect("startLine" in s2cToolResult("s1", { name: "read", content: [editPart([])] })).toBe(false);
   });
 });
+
+describe("commandResult run-error marker (additive)", () => {
+  it("a plain command result ships the legacy bytes (no marker field)", () => {
+    const msg = toS2CMessage(
+      { type: OUTPUT_EVENT.COMMAND_RESULT, content: "usage text" } as never,
+      "s1",
+    );
+    expect(msg).toEqual({ type: S2C.COMMAND_RESULT, sessionId: "s1", content: "usage text" });
+    expect("isRunError" in (msg as Record<string, unknown>)).toBe(false);
+  });
+
+  it("a failed turn carries the marker, nothing else changes", () => {
+    const msg = toS2CMessage(
+      { type: OUTPUT_EVENT.COMMAND_RESULT, content: "provider exploded", isRunError: true } as never,
+      "s1",
+    );
+    expect(msg).toEqual({
+      type: S2C.COMMAND_RESULT,
+      sessionId: "s1",
+      content: "provider exploded",
+      isRunError: true,
+    });
+  });
+});

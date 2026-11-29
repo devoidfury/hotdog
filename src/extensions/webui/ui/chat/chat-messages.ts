@@ -344,6 +344,20 @@ interface CompactingMessage {
 interface CommandResultMessage {
   type: "commandResult";
   content: string;
+  /** Additive run-failure marker (absent for ordinary command output). */
+  isRunError?: boolean;
+}
+
+/** Correlated editResend reply: `ok` with the FRESH clientMessageId the
+ *  resend was enqueued under, or `errorText` verbatim (nothing was cut or
+ *  sent). A frame for an unknown requestId is a stale answer and drops. */
+interface EditResendResultMessage {
+  type: "editResendResult";
+  sessionId?: string;
+  requestId?: number | string | null;
+  ok?: boolean;
+  errorText?: string;
+  clientMessageId?: string;
 }
 
 interface QuestionMessage {
@@ -522,6 +536,7 @@ export type ServerMessage =
   | ToolResultMessage
   | CompactingMessage
   | CommandResultMessage
+  | EditResendResultMessage
   | QuestionMessage
   | QuestionAnsweredMessage
   | TaskListMessage

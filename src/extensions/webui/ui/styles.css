@@ -1935,6 +1935,106 @@ body.logs-resizing .sidebar-header-resize {
     margin-left: 0;
 }
 
+/* ── Edit / Resend (message-list) ───────────────────────────────────────────
+   The pencil on an id-carrying user row; quiet until touched, like the fold
+   toggle it shares the row with. */
+.edit-resend {
+    align-self: center;
+    border: none;
+    background: none;
+    color: var(--text-muted);
+    opacity: 0.55;
+    padding: 5px;
+    line-height: 0;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s, opacity 0.15s;
+}
+
+.edit-resend:hover,
+.edit-resend:focus-visible {
+    opacity: 1;
+    background: var(--accent-ink);
+    color: var(--accent);
+}
+
+/* The editor owns the row while it is open: the bubble (and the affordance
+   that opened it) stand down, so cancel is just the row coming back. */
+.message.user.editing {
+    display: block;
+}
+
+.message.user.editing .bubble,
+.message.user.editing .edit-resend {
+    display: none;
+}
+
+.edit-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    width: 100%;
+}
+
+.edit-input {
+    flex: 1 1 100%;
+    font: inherit;
+    line-height: 1.55;
+    color: var(--text-primary);
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 8px 10px;
+    resize: vertical;
+}
+
+.edit-input:focus {
+    outline: none;
+    border-color: var(--accent);
+}
+
+.edit-save,
+.edit-cancel,
+.retry-resend {
+    align-self: flex-start;
+    border: 1px solid var(--border);
+    background: var(--bg-surface-2);
+    color: var(--text-secondary);
+    border-radius: var(--radius-full);
+    padding: 4px 12px;
+    font-size: 0.875rem;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.edit-save {
+    color: var(--accent);
+    border-color: var(--accent);
+}
+
+.edit-save:hover,
+.edit-cancel:hover,
+.retry-resend:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+/* The accepted edit's provenance: the row now runs the edited text, and says
+   it came from an edit rather than pretending to be the original send. */
+.edited-marker {
+    display: inline-block;
+    padding: 0 12px 8px;
+    font-size: 0.8em;
+    opacity: 0.75;
+}
+
+/* A failed turn's result row: the error tint the error lane already uses, plus
+   the retry chip (only ever painted while the row is last and idle). */
+.message.command-result.run-error .bubble {
+    border-color: color-mix(in srgb, var(--error) 45%, var(--border));
+    color: var(--error);
+}
+
 /* ── Assistant Message Footer ───────────────────────────────────────────────
    Muted meta row after a completed assistant message (finish time, ctx
    gauge, duration, copy affordance) -- quiet; copy lifts on hover, green. */

@@ -545,7 +545,12 @@ export function toS2CMessage(
     case OUTPUT_EVENT.COMPACTING:
       return { type: S2C.COMPACTING, sessionId, message: event.message };
     case OUTPUT_EVENT.COMMAND_RESULT:
-      return s2cContent(S2C.COMMAND_RESULT, sessionId, event.content);
+      // The run-failure marker rides only when set: a normal command's
+      // frame stays byte-identical.
+      return {
+        ...s2cContent(S2C.COMMAND_RESULT, sessionId, event.content),
+        ...(event.isRunError === true ? { isRunError: true } : {}),
+      };
     case OUTPUT_EVENT.QUESTION:
       return { type: S2C.QUESTION, sessionId, questions: event.questions };
     case OUTPUT_EVENT.SYSTEM_MESSAGE:

@@ -112,6 +112,10 @@ export interface CompactingEvent {
 export interface CommandResultEvent {
   type: typeof OUTPUT_EVENT.COMMAND_RESULT;
   content: string;
+  /** Additive run-failure marker (the bus's turn-catch), not command output
+   *  that reads like an error: absent for ordinary results, so the wire
+   *  bytes of existing frames are unchanged. */
+  isRunError?: boolean;
 }
 
 export interface QuestionEvent {

@@ -140,6 +140,8 @@ const LOG_VIEW_SINK: MessageListManager = {
   handleCommandResult: () => {},
   handleQuestion: () => {},
   setQuestionReadOnly: () => {},
+  setEditAffordances: () => {},
+  settleEdit: () => false,
   handleQuestionAnswered: () => {},
   handleTaskProgress: () => {},
   handleTokenUsage: () => {},
@@ -238,6 +240,13 @@ export interface ChatController {
    *  persisted -- the composer must keep its text. */
   sendMessage: (content: string, files?: UploadFileWire[], steer?: boolean) => "sent" | "queued" | "refused";
   sendSlashCommand: (command: string) => boolean;
+  /**
+   * Edit-and-resend one of this browser's prompts (and the failed turn's
+   * retry, the same call with the prompt's original text): one editResend
+   * frame, correlated by requestId. Live-only -- a disconnected or mid-run
+   * click refuses visibly (an honest system row) and sends nothing.
+   */
+  editResend: (clientMessageId: string, content: string) => boolean;
   cancel: () => void;
   /** Flip the attached session's exec-fence policy (header strip toggle). */
   setExecFencePolicy: (policy: "off" | "probe") => void;
@@ -669,6 +678,19 @@ export function createChat({
     pendingImageFetches.clear();
   }
 
+  // ── Edit-and-resend (in-flight requests keyed by correlation id) ────────
+  let editReqSeq = 0;
+  const pendingEdits = new Map<number, { clientMessageId: string; content: string }>();
+
+  /** The pencil/retry posture (the composer's own rule): the attached
+   *  interactive session only -- a peek, a log read or a worker row never
+   *  gets one. Mid-run or disconnected rows KEEP their pencil: the click
+   *  answers honestly instead of vanishing. */
+  function refreshEditAffordances(): void {
+    const v = sessionViewAtom();
+    messageList?.setEditAffordances(v.mode === "attached" && !v.workerView);
+  }
+
   /** Trade a history stub's coordinate for its ONE image (C2S fetchImage).
    *  The promise settles from the fetchImageResult reply; a dead socket or a
    *  view with nothing on screen rejects honestly (the box paints the error,
@@ -748,6 +770,8 @@ export function createChat({
         // questions (the resumed hold included) answer from this pane.
         questionReadOnlyWanted = viewKind === "subagent" && data.adopted !== true;
         messageList?.setQuestionReadOnly(questionReadOnlyWanted);
+        // A worker row is steered, not edited.
+        refreshEditAffordances();
         // On page reload the server can send working state before
         // sessionCreated, so restore it from the map here. The chat-log tell
         // needs no restore of its own: the attach burst ends by re-posting
@@ -935,6 +959,7 @@ export function createChat({
           });
         }
         onLogViewed?.(data.logId, data.entries);
+        refreshEditAffordances();
         // Lazy history (after the app clear+render, which resets the
         // manager's trigger state): the window head and its epoch token are
         // the server's, not a client guess.
@@ -1153,6 +1178,46 @@ export function createChat({
         pendingTranscripts.delete(data.id);
         if (data.ok) pending.resolve(data.text ?? "");
         else pending.reject(new Error(data.error || "transcription failed"));
+        return;
+      }
+      case "editResendResult": {
+        // Correlated by requestId: a stale or unknown id drops, and a reply
+        // for a session the pane left drops too.
+        const requestId = typeof data.requestId === "number" ? data.requestId : NaN;
+        const pending = pendingEdits.get(requestId);
+        if (!pending) return;
+        pendingEdits.delete(requestId);
+        const replySid = (data as { sessionId?: string }).sessionId;
+        if (replySid && replySid !== sessionIdAtom()) {
+          // An ACCEPTED cut still landed on a transcript this controller
+          // spoke for: no held cursor is trustworthy, the reconnect replays.
+          if (data.ok) dirtySinceAttach = true;
+          return;
+        }
+        if (!data.ok) {
+          // Honest refusal row (the resolver's own words); the DOM stands.
+          messageList?.handleSystemMessage({
+            content: data.errorText ?? "The edit was refused; nothing was sent.",
+          });
+          return;
+        }
+        // The cut landed, so every cursor into this transcript is stale by
+        // construction: close the lazy-history seam and dirty the attach
+        // cursor, so the next reconnect replays instead of indexing a dead
+        // epoch.
+        historyWindow = null;
+        olderInFlight = null;
+        messageList?.setHasOlder(false);
+        dirtySinceAttach = true;
+        messageList?.settleEdit(
+          pending.clientMessageId,
+          pending.content,
+          data.clientMessageId ?? "",
+        );
+        // The resend is a fresh prompt: the same optimistic posture a send
+        // takes, until the wire's working edges re-attest it.
+        workingAtom(true);
+        messageList?.setRequestPending(true);
         return;
       }
     }
@@ -1399,6 +1464,17 @@ export function createChat({
       rejectPendingTranscripts("connection closed");
       // Same for waiting image boxes: honest failure, no dangling promise.
       rejectPendingImageFetches("connection closed");
+      // A reply that never lands is the one refusal the client cannot state
+      // as a no-op: the cut may have reached the server. Drop the ledger,
+      // dirty the transcript (the reconnect replays the truth), and say so.
+      if (pendingEdits.size > 0) {
+        pendingEdits.clear();
+        dirtySinceAttach = true;
+        messageList?.handleSystemMessage({
+          content:
+            "The answer to that edit never arrived: the wire dropped. The transcript re-attests on reconnect.",
+        });
+      }
       verifyTokenAndReconnect();
     };
 
@@ -1561,6 +1637,37 @@ export function createChat({
     return send({ type: "command", sessionId: sessionIdAtom(), command });
   }
 
+  /** Edit-and-resend (the failed turn's retry is the same frame with the
+   *  prompt's unchanged text). Live-only: a queued edit would rewind a
+   *  context that may have moved in the meantime, so every refusal answers
+   *  on the click instead of riding the outbox. */
+  function editResend(clientMessageId: string, content: string): boolean {
+    const sid = sessionIdAtom();
+    if (!sid || !clientMessageId) return false;
+    const refuse = (why: string): false => {
+      messageList?.handleSystemMessage({ content: why });
+      return false;
+    };
+    const view = sessionViewAtom();
+    if (view.mode !== "attached" || view.workerView) {
+      return refuse("Edits reach only the session you are attached to -- nothing was sent.");
+    }
+    if (!connectedAtom()) {
+      return refuse("Disconnected -- edits need the wire. Nothing was sent.");
+    }
+    // Mid-run: the server refuses the same way; nothing was cut or sent here.
+    if (workingAtom()) {
+      return refuse("A run is in flight: wait for it to finish or interrupt before editing -- nothing was sent.");
+    }
+    const requestId = ++editReqSeq;
+    pendingEdits.set(requestId, { clientMessageId, content });
+    if (!send({ type: "editResend", sessionId: sid, clientMessageId, content, requestId })) {
+      pendingEdits.delete(requestId);
+      return refuse("Disconnected -- edits need the wire. Nothing was sent.");
+    }
+    return true;
+  }
+
   function cancel(): void {
     if (!sessionIdAtom()) return;
     send({ type: "cancel", sessionId: sessionIdAtom() });
@@ -1694,10 +1801,14 @@ export function createChat({
       // Jump-to-bottom rides the composer seam (#input-area, via ref); the
       // manager hides it while the view follows the bottom. No host: no button.
       jumpHost: getJumpHost?.() ?? undefined,
+      onEditResend: (clientMessageId, content) => editResend(clientMessageId, content),
     });
     // The R3 read-only intent survives this construction (the worker attach
     // may have landed before the manager existed).
     messageList.setQuestionReadOnly(questionReadOnlyWanted);
+    // A manager built here (first attach, or a rebuild after logout) starts
+    // in the posture the named view says, not in "no affordances".
+    refreshEditAffordances();
     sessionIdAtom(sessionId);
     // A delta replay only sends the tail the transcript does not already
     // hold (it ends exactly at the attach cursor): clearing would lose the
@@ -1793,6 +1904,7 @@ export function createChat({
       workerView: v.workerView,
       note: null,
     });
+    refreshEditAffordances();
   }
 
   function viewLog(logId: string, seekText?: string): void {
@@ -2000,6 +2112,7 @@ export function createChat({
     disconnect,
     sendMessage,
     sendSlashCommand,
+    editResend,
     cancel,
     setExecFencePolicy,
     createSession,

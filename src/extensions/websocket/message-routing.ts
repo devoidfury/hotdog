@@ -24,6 +24,7 @@ import {
   handleSwitchSession,
 } from "./handlers-sessions.ts";
 import { handleSend, handleCancel } from "./handlers-send.ts";
+import { handleEditResend } from "./handlers-edit-resend.ts";
 import { handleExecFence } from "./handlers-exec-fence.ts";
 import {
   handleTaskInterrupt,
@@ -65,6 +66,7 @@ const MESSAGE_HANDLERS: Partial<Record<C2SType, MessageHandler>> = {
   [C2S.SWITCH_PROFILE]: handleSwitchProfile,
   [C2S.SWITCH_SESSION]: handleSwitchSession,
   [C2S.SEND]: handleSend,
+  [C2S.EDIT_RESEND]: handleEditResend,
   [C2S.CANCEL]: handleCancel,
   [C2S.EXEC_FENCE]: handleExecFence,
   [C2S.TASK_INTERRUPT]: handleTaskInterrupt,

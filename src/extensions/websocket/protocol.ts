@@ -35,6 +35,15 @@ export const C2S = {
   // entry and the userMessage frame; a seen-id retry answers with the echo,
   // not a second enqueue. Absent for every legacy producer.
   SEND: "send",
+  // Edit-and-resend: rewind the session to the cut-point of the addressed
+  // prompt and run the edited text. { type, sessionId, clientMessageId,
+  // content, requestId }. The id must match a user message the CURRENT
+  // context still holds (CLI rows and rows minted before this feature carry
+  // none: refused, never guessed at positionally). Only while the session is
+  // idle AND its queue is empty; one edit lands per session at a time. A
+  // refusal cuts nothing and sends nothing, carrying the resolver's honest
+  // text verbatim (correlated back with EDIT_RESEND_RESULT by requestId).
+  EDIT_RESEND: "editResend",
   CANCEL: "cancel",
   QUESTION_ANSWER: "questionAnswer",
   COMMAND: "command",
@@ -387,6 +396,13 @@ export const S2C = {
   // Subagent task control reply (sent to the requesting socket only; the
   // status change itself rides the broadcast taskUpdate observer feed)
   TASK_CONTROL: "taskControl",
+
+  // Edit-and-resend reply (requesting socket only; see C2S.EDIT_RESEND):
+  // { type, sessionId, requestId, ok, errorText?, clientMessageId? }. ok
+  // carries the FRESH id the resend was enqueued under (its userMessage echo
+  // rides the same id); a refusal carries the honest errorText and nothing
+  // moved on the server.
+  EDIT_RESEND_RESULT: "editResendResult",
 
   // Connection management
   ERROR: "error",

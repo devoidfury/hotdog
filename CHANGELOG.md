@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **webui - edit-and-resend, and a retry on the failed turn.** A prompt you sent from this browser answers to a pencil in the transcript: edit it inline and the session rewinds to that prompt and runs the edited text. A failed turn's row offers Retry while it is the last row and the session is idle, re-running its prompt unchanged. Every refusal (mid-run, a prompt still queued, a worker or read-only view, a prompt the session no longer holds) says why in the resolver's own words and cuts nothing.
+
 - **webui - Solarized built-in themes.** `solarized-dark` and `solarized-light` join the palette strip: base03/base3 canvases with derived surface ramps; blue accent on dark, orange on light (blue can't carry 4.5:1 ink on the light bases).
 
 - **webui - durable prompt admission.** A disconnected Enter no longer evaporates: every webui send persists to a per-session localStorage outbox BEFORE the socket is touched, renders as queued while offline, and flushes FIFO on reconnect; the server admits each `clientMessageId` once per session (bounded recently-seen window, reseeded from the durable log, every admission awaiting the seed), so a retry settles the row instead of duplicating it. Attachments ride memory only -- a restored row says they were dropped -- and absent ids (CLI, rpc, legacy) keep today's exact path.

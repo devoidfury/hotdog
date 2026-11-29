@@ -16,6 +16,16 @@ jobs:
   test:
     name: "bun test"
     runs-on: ubuntu-latest
+    # Same 20-minute ceiling as macOS: the suite is tens of seconds, so a
+    # run at 20 minutes isn't slow, it's wedged.
+    timeout-minutes: 20
+    # A newer push to the same ref supersedes the in-flight run, but only
+    # for PRs (their refs/pull/N/merge never collide with refs/heads/main).
+    # Groups carry the job name: jobs sharing a group serialize even within
+    # one workflow run, and linux+macOS must run side by side.
+    concurrency:
+      group: test-linux-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       # Bootstrap checkout, intentionally inline: the workspace starts empty
       # and `uses: .` resolves from the workspace, so a local action can never
@@ -64,6 +74,22 @@ jobs:
           }' coverage-report.txt | head -40
           exit 0
 
+      # No actions/upload-artifact, not even SHA-pinned: doctrine here runs
+      # zero third-party actions (runner code reaches the job's OIDC token;
+      # docs/supply-chain.md). The report goes to the step summary on
+      # failure, where red-run forensics are read; green runs keep it in logs.
+      - name: "Coverage report to step summary (on failure)"
+        if: failure()
+        shell: bash
+        run: |
+          [ -f coverage-report.txt ] || exit 0
+          {
+            echo "## coverage-report.txt"
+            echo '```'
+            cat coverage-report.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: "Run type check"
         run: bun i --no-save && bun run check
 
@@ -71,6 +97,11 @@ jobs:
     name: "bun test + seatbelt fence (macOS)"
     runs-on: macos-latest
     timeout-minutes: 20
+    # Same supersede-PRs-never-main rule as the linux job; distinct group
+    # so the two jobs never serialize against each other.
+    concurrency:
+      group: test-macos-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       # Same bootstrap checkout as the linux job (see note there).
       - name: "Checkout"

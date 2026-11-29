@@ -573,6 +573,7 @@ export {
   spawnEntry,
   relayRunnerLine,
   noteEntryGone,
+  endRunnerPipes,
 };
 
 if (import.meta.main) {

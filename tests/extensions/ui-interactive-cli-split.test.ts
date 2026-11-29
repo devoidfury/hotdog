@@ -3353,3 +3353,53 @@ describe("session frame: the chrome follows a session swap", () => {
     expect(status()).toEqual(["working · 00:00 · 45k/200k · 4.2s · $20.00"]);
   });
 });
+
+// ── /sessions through the REAL wiring ─────────────────────────────────────
+// The session-browser unit suite drives createSessionBrowser on fake deps;
+// these drive the picker through the split session's own wiring (the deps
+// closures built in runInteractiveSession): a key submit opens the picker
+// over the live row, Enter on the current row closes it with the honest
+// refusal. No fake deps here -- every row fact comes off the session rig.
+
+describe("editor /sessions: the wired session browser", () => {
+  it("opens the picker over the live row and Enter-on-current refuses politely", async () => {
+    const rig = makeSessionRig();
+    await rig.done;
+
+    rig.keys.push("/sessions\r");
+    // The open chain awaits joinedWorkers/taskDescriptions before painting,
+    // and the paint itself is a FakeClock scheduler task: under full-suite
+    // load neither a single tick nor clock-free polling suffices. Poll with
+    // the clock advanced each round.
+    const pickerRow = (): boolean =>
+      rig.screenRows().some((r) => r.includes("test-ses") && r.includes("test-model"));
+    const waitPainted = async (cond: () => boolean): Promise<void> => {
+      const deadline = Date.now() + 2000;
+      while (!cond()) {
+        if (Date.now() > deadline) throw new Error("picker paint not settled in time");
+        await tick();
+        rig.settle();
+      }
+    };
+    await waitPainted(() => rig.screenRows().some((r) => r.includes("type to filter")) && pickerRow());
+    // The picker row (rowHandle abbreviates the id): "test-ses · test-model
+    // · (current)" proves liveSessions, currentId, joinedWorkers,
+    // taskDescriptions, costOf, editor, paintRows and repaint all ran
+    // against the session's real seams.
+
+    // The one row IS the current session: selection closes the picker and
+    // says so instead of re-attaching.
+    rig.keys.push("\r");
+    await waitPainted(() =>
+      rig.bridge.transcriptLog.includes("Already on session test-session; nothing to switch."),
+    );
+    // The frame must actually lose the picker: close paints rows=null, and
+    // that repaint is its own scheduler task.
+    await waitPainted(() => !pickerRow());
+  });
+
+  it("EditorCliInput declares itself interactive (the question tool's seam)", () => {
+    const { bridge } = makeBridge();
+    expect(new EditorCliInput(bridge).isInteractive()).toBe(true);
+  });
+});

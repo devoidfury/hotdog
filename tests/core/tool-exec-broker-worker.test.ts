@@ -16,6 +16,7 @@ import {
   poolKey,
   relayRunnerLine,
   spawnEntry,
+  endRunnerPipes,
   type BrokerState,
   type PoolEntry,
 } from "@core/tool-exec-broker-main.ts";
@@ -77,6 +78,7 @@ function fakeEntry(opts: {
   writeErr?: Error;
 } = {}) {
   const written: any[] = [];
+  const ended = { count: 0 };
   const proc = new EventEmitter() as any;
   proc.pid = 4242;
   proc.kill = () => true;
@@ -88,6 +90,7 @@ function fakeEntry(opts: {
       return true;
     },
     end: () => {
+      ended.count++;
       if (opts.endThrows) throw new Error("already gone");
     },
   };
@@ -99,7 +102,7 @@ function fakeEntry(opts: {
     fenceId: opts.fenceId ?? "",
     killTimer: null,
   };
-  return { entry, written };
+  return { entry, written, ended };
 }
 
 function invokeFrame(overrides: Record<string, unknown> = {}): string {
@@ -132,6 +135,27 @@ describe("parseBrokerArgs", () => {
 describe("poolKey", () => {
   it("joins session and class with one space (the reap parser splits on the last one)", () => {
     expect(poolKey("sess 1", "rw")).toBe("sess 1 rw");
+  });
+});
+
+describe("endRunnerPipes", () => {
+  it("EOFs every pooled runner's stdin and swallows an already-gone pipe", () => {
+    const a = fakeEntry();
+    const b = fakeEntry({ endThrows: true });
+    const c = fakeEntry();
+    (c.entry.proc as { stdin?: unknown }).stdin = undefined;
+    const state = makeState({
+      pool: new Map<string, PoolEntry>([
+        ["unit rw", a.entry],
+        ["gone ro", b.entry],
+        ["no-stdin rw", c.entry],
+      ]),
+    });
+    // The supervisor-EOF path must reach EVERY entry even when one pipe
+    // already died mid-fan-out (the throw is the entry being gone, not a bug).
+    expect(() => endRunnerPipes(state)).not.toThrow();
+    expect(a.ended.count).toBe(1);
+    expect(b.ended.count).toBe(1);
   });
 });
 

@@ -2,8 +2,10 @@
 //
 // The nested dispatcher emits the EXISTING tool_call/tool_result output
 // events with an additive `parentToolCallId`. In split mode this view claims
-// those events: instead of top-level rows they become `  ↳ read ✓ 12ms`
-// rows under the open parent call -- open calls are live
+// those events: instead of top-level rows they become `  ↳ read src/app.ts ✓ 12ms`
+// rows under the open parent call -- name, the call's dimmed argument preview
+// (the shared summarizeToolArgs fold, capped; empty for arg-less calls, which
+// then render exactly as before), and the elapsed tail -- open calls are live
 // frame rows, and their elapsed tail needs no timer of its own: the frame
 // re-reads the tree on every paint and the bridge's live-elapsed tick
 // repaints once per second while a turn works, so the tail advances on the
@@ -23,6 +25,8 @@
 
 import type { CliOutputSink } from "@utils/cli/cli.ts";
 import type { ToolCallEvent, ToolResultEvent } from "@core/context/output.ts";
+import { summarizeToolArgs } from "@core/extensions/tool-utils.ts";
+import { applyColor } from "@utils/cli/colors.ts";
 import { toolContentSuccess } from "@utils/tool-content.ts";
 import { spoofSafe } from "@utils/spoof.ts";
 import { formatStatusCall, formatStatusElapsed } from "./split-bridge.ts";
@@ -36,6 +40,11 @@ const SEEN_RESULTS_MAX = 512;
 
 const INDENT = "  ↳ ";
 
+/** Rune cap on the inner row's argument preview: the row is a one-glance
+ *  status line, not the tool-call line (the committed block and the webui
+ *  carry the full summary). */
+export const NESTED_ARG_PREVIEW_RUNES = 48;
+
 /** The attribution field, defensively: only a non-empty string parents. */
 export function parentOf(event: unknown): string | null {
   const p = (event as { parentToolCallId?: unknown })?.parentToolCallId;
@@ -45,6 +54,9 @@ export function parentOf(event: unknown): string | null {
 interface InnerRow {
   id: string;
   name: string;
+  /** Pre-rendered argument preview segment (spoofed, capped, colored);
+   *  "" when the call had nothing to show. */
+  arg: string;
   done: boolean;
   ok: boolean;
   startMs: number;
@@ -70,6 +82,45 @@ function formatNestedDuration(ms: number): string {
 }
 
 /**
+ * The row-shape preview of one call's args, composed ONCE at call time: the
+ * shared summarizeToolArgs fold (same vocabulary as the top-level tool-call
+ * line and the webui argsSummary: a single-key arg bares its value, multi-key
+ * reads `k: v · k: v`, and the tool's declared argDisplay metadata drives
+ * first-line folding), flattened to one line and rune-capped. The segment is
+ * colored with the palette's receding `progress` hue -- secondary to the
+ * plain name and the elapsed tail, which is why it closes with its own RESET
+ * and never re-opens an enclosing line color: a committed row's mode wash can
+ * differ from a frame row's, and a tail painted in a color the row never
+ * claimed would be the worse lie. Spoof runs LAST over the capped text (the
+ * result-envelope posture), so a cap can never split a `[U+XXXX]` token, and
+ * the ANSI wrap rides after it (ESC is itself a neutralized code point).
+ * An empty summary (no args, `{}`, absent input) -> "", and the row renders
+ * exactly as it did before previews existed.
+ */
+function argPreviewSegment(
+  sink: CliOutputSink,
+  toolName: string,
+  input: string | Record<string, unknown> | null | undefined,
+): string {
+  if (input == null) return "";
+  const summarized = summarizeToolArgs(input, undefined, sink.argDisplay?.(toolName));
+  if (summarized === "") return "";
+  const runes = Array.from(summarized.replace(/\s+/g, " ").trim());
+  if (runes.length === 0) return "";
+  const cut =
+    runes.length > NESTED_ARG_PREVIEW_RUNES
+      ? `${runes.slice(0, NESTED_ARG_PREVIEW_RUNES).join("")}\u2026`
+      : runes.join("");
+  return applyColor(spoofSafe(cut), sink.palette.progress, sink.palette.use_colors);
+}
+
+/** `name arg` with the preview riding between; `name` alone when none. */
+function rowHead(name: string, arg: string): string {
+  const safe = spoofSafe(name);
+  return arg === "" ? safe : `${safe} ${arg}`;
+}
+
+/**
  * The live tree of inner calls, keyed by the parent call's toolCallId.
  * Rows finalize through onCall/onResult; the parent's tool_result (or the
  * turn ending) closes the tree.
@@ -81,12 +132,12 @@ export class NestedRowsView {
   constructor(private readonly host: NestedViewHost) {}
 
   #rowText(row: InnerRow): string {
-    const name = spoofSafe(row.name);
-    if (!row.done) return `${INDENT}${name} ${formatStatusElapsed(this.host.now() - row.startMs)}`;
+    const head = rowHead(row.name, row.arg);
+    if (!row.done) return `${INDENT}${head} ${formatStatusElapsed(this.host.now() - row.startMs)}`;
     const mark = row.ok ? "✓" : "✗";
     return row.ms === null
-      ? `${INDENT}${name} ${mark}`
-      : `${INDENT}${name} ${mark} ${formatNestedDuration(row.ms)}`;
+      ? `${INDENT}${head} ${mark}`
+      : `${INDENT}${head} ${mark} ${formatNestedDuration(row.ms)}`;
   }
 
   /** The whole tree in call order (finalized rows styled, live rows
@@ -102,7 +153,7 @@ export class NestedRowsView {
     return [...all.slice(0, NESTED_MAX_FRAME_ROWS), `${INDENT}… (+${hidden} more)`];
   }
 
-  onCall(parent: string, id: string, name: string): void {
+  onCall(parent: string, id: string, name: string, arg = ""): void {
     if (!id || this.#seenResults.has(id)) return;
     let run = this.#runs.get(parent);
     if (!run) {
@@ -110,11 +161,11 @@ export class NestedRowsView {
       this.#runs.set(parent, run);
     }
     if (run.some((r) => r.id === id)) return;
-    run.push({ id, name, done: false, ok: true, startMs: this.host.now(), ms: null });
+    run.push({ id, name, arg, done: false, ok: true, startMs: this.host.now(), ms: null });
     this.host.repaint();
   }
 
-  onResult(parent: string, id: string, name: string, ok: boolean): void {
+  onResult(parent: string, id: string, name: string, ok: boolean, arg = ""): void {
     if (!id) return;
     const run = this.#runs.get(parent);
     const row = run?.find((r) => r.id === id);
@@ -132,14 +183,15 @@ export class NestedRowsView {
     // tool_call (the unavailable-name path). Under a known run the row
     // joins the tree and commits with it at parent close; with no run at
     // all it is already history -- commit one orphan row now rather than
-    // strand a phantom tree until the next turn.
+    // strand a phantom tree until the next turn. Either way the preview
+    // comes from the RESULT's input: the call's copy was never seen.
     this.#seenResults.add(id);
     if (run) {
-      run.push({ id, name, done: true, ok, startMs: 0, ms: null });
+      run.push({ id, name, arg, done: true, ok, startMs: 0, ms: null });
       this.host.repaint();
     } else {
       const mark = ok ? "✓" : "✗";
-      this.host.commit([`${INDENT}${spoofSafe(name)} ${mark}`]);
+      this.host.commit([`${INDENT}${rowHead(name, arg)} ${mark}`]);
     }
   }
 
@@ -155,7 +207,7 @@ export class NestedRowsView {
     if (run.length > 0 && commitRows) {
       this.host.commit(
         run.map((row) =>
-          row.done ? this.#rowText(row) : `${INDENT}${spoofSafe(row.name)} ✗ (no result)`,
+          row.done ? this.#rowText(row) : `${INDENT}${rowHead(row.name, row.arg)} ✗ (no result)`,
         ),
       );
     }
@@ -184,7 +236,13 @@ export function attachNestedRows(sink: CliOutputSink, view: NestedRowsView): voi
     const parent = parentOf(event);
     if (parent === null) return baseCall(event);
     if (sink.hideTools) return;
-    view.onCall(parent, event.toolCallId ?? "", event.toolName ?? "(unknown)");
+    const name = event.toolName ?? "(unknown)";
+    view.onCall(
+      parent,
+      event.toolCallId ?? "",
+      name,
+      argPreviewSegment(sink, name, event.input),
+    );
   };
 
   sink.emitToolResult = (event: ToolResultEvent): void => {
@@ -197,6 +255,15 @@ export function attachNestedRows(sink: CliOutputSink, view: NestedRowsView): voi
     }
     if (sink.hideTools) return;
     const failed = event.error !== undefined || !toolContentSuccess(event.content);
-    view.onResult(parent, event.toolCallId ?? "", event.toolName ?? "(unknown)", !failed);
+    const name = event.toolName ?? "(unknown)";
+    // A row whose call was never observed takes its preview from the
+    // RESULT's input; an existing row keeps the one it got at call time.
+    view.onResult(
+      parent,
+      event.toolCallId ?? "",
+      name,
+      !failed,
+      argPreviewSegment(sink, name, event.input),
+    );
   };
 }

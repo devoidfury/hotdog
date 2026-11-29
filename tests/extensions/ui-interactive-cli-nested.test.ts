@@ -17,6 +17,7 @@ import {
   attachNestedRows,
   parentOf,
   NESTED_MAX_FRAME_ROWS,
+  NESTED_ARG_PREVIEW_RUNES,
 } from "@extensions/ui-interactive-cli/nested-rows.ts";
 
 class FakeSignalHost implements SignalHost {
@@ -41,13 +42,20 @@ interface Rig {
 }
 
 /** The split-session miniature: bridge + sink wired like runInteractiveSession
- *  does, the view attached, view + bridge sharing one scripted Clock. */
-function makeRig(): Rig {
+ *  does, the view attached, view + bridge sharing one scripted Clock.
+ *  `palette` defaults to colors-off (byte pins); pass a live palette to pin
+ *  the argument preview's color. */
+function makeRig(palette = new ColorPalette({ use_colors: false })): Rig {
   const term = new GridTerminal({ rows: 24, cols: 80 });
   const clock = new FakeClock();
   const bridge = new OutputBridge({ terminal: term, clock, signalHost: new FakeSignalHost() });
   bridge.mount();
-  const sink = new CliOutputSink({ palette: new ColorPalette({ use_colors: false }) });
+  const sink = new CliOutputSink({
+    palette,
+    // The hint seam the session wires from the tool registry: bash folds a
+    // multi-line command to its first-line preview.
+    argDisplay: (n) => (n === "bash" ? { command: { preview: "first-line" } } : undefined),
+  });
   sink.outStream = { write: (s: string) => (bridge.commitText(s), true) } as never;
   sink.altStream = { write: (s: string) => (bridge.arbiteText(s), true) } as never;
   sink.logRouter = (m: string) => bridge.commitText(m + "\n");
@@ -73,11 +81,16 @@ function makeRig(): Rig {
   };
 }
 
-const call = (toolName: string, toolCallId: string, parentToolCallId?: string): OutputEvent =>
+const call = (
+  toolName: string,
+  toolCallId: string,
+  parentToolCallId?: string,
+  input = "{}",
+): OutputEvent =>
   ({
     type: OUTPUT_EVENT.TOOL_CALL,
     toolName,
-    input: "{}",
+    input,
     toolCallId,
     ...(parentToolCallId ? { parentToolCallId } : {}),
   }) as OutputEvent;
@@ -87,11 +100,12 @@ const result = (
   toolCallId: string,
   ok: boolean,
   parentToolCallId?: string,
+  input = "{}",
 ): OutputEvent =>
   ({
     type: OUTPUT_EVENT.TOOL_RESULT,
     toolName,
-    input: "{}",
+    input,
     content: [formatToolResult(ok ? "done" : "denied by rule", toolName, ok)],
     toolCallId,
     ...(parentToolCallId ? { parentToolCallId } : {}),
@@ -312,6 +326,115 @@ describe("frame cap and turn teardown", () => {
     clock.runAll();
     expect(bridge.transcriptLog.filter((l) => l.startsWith("  ↳"))).toEqual([
       "  ↳ bash ✗ (no result)",
+    ]);
+  });
+});
+
+describe("argument preview between name and elapsed tail", () => {
+  it("inner rows carry the preview live, finalized and committed; arg-less rows are untouched", () => {
+    const { bridge, clock, sink, view } = makeRig();
+    sink.emit(call("codemode", "c1"));
+    sink.emit(call("bash", "c1/1", "c1", JSON.stringify({ command: "echo hi" })));
+    sink.emit(call("dispatch", "c1/2", "c1")); // arg-less: renders exactly as before
+    // The snapshot is the composed frame rows (polled at paint time).
+    expect(view.snapshot()).toEqual([
+      "  ↳ bash echo hi 00:00",
+      "  ↳ dispatch 00:00",
+    ]);
+
+    clock.advance(12);
+    sink.emit(result("bash", "c1/1", true, "c1"));
+    sink.emit(result("dispatch", "c1/2", true, "c1"));
+    expect(view.snapshot()).toEqual([
+      "  ↳ bash echo hi ✓ 12ms",
+      "  ↳ dispatch ✓ 12ms",
+    ]);
+
+    sink.emit(result("codemode", "c1", true));
+    bridge.flushPending();
+    clock.runAll();
+    expect(bridge.transcriptLog.filter((l) => l.startsWith("  ↳"))).toEqual([
+      "  ↳ bash echo hi ✓ 12ms",
+      "  ↳ dispatch ✓ 12ms",
+    ]);
+  });
+
+  it("no arg metadata needed: the shared fold covers any tool (labeled for multi-key)", () => {
+    const { sink, screenText, drain } = makeRig();
+    sink.emit(call("codemode", "c1"));
+    sink.emit(call("read", "c1/1", "c1", JSON.stringify({ path: "src/app.ts" })));
+    sink.emit(call("read", "c1/2", "c1", JSON.stringify({ path: "src/app.ts", offset: 10 })));
+    drain();
+    expect(screenText()).toContain("  ↳ read src/app.ts 00:00");
+    expect(screenText()).toContain("  ↳ read path: src/app.ts · offset: 10 00:00");
+  });
+
+  it("the tool's first-line hint folds a multi-line value; the cap bounds the row", () => {
+    const { sink, screenText, drain } = makeRig();
+    sink.emit(call("codemode", "c1"));
+    sink.emit(call("bash", "c1/1", "c1", JSON.stringify({ command: "git status\n--porcelain" })));
+    // Unparseable input flattens too: never a raw multi-line dump into a row.
+    sink.emit(call("mystery", "c1/2", "c1", "line one\nline two"));
+    drain();
+    expect(screenText()).toContain("  ↳ bash git status… (2 lines, 22 chars) 00:00");
+    expect(screenText()).toContain("  ↳ mystery line one line two 00:00");
+
+    // Rune cap with ellipsis: the row never grows with the command.
+    sink.emit(call("bash", "c1/3", "c1", JSON.stringify({ command: `echo ${"x".repeat(60)}` })));
+    drain();
+    const capped = `echo ${"x".repeat(NESTED_ARG_PREVIEW_RUNES - 5)}\u2026`;
+    expect(screenText()).toContain(`  ↳ bash ${capped} 00:00`);
+  });
+
+  it("argument text is UNTRUSTED: the preview is spoof-neutralized, control bytes never ride", () => {
+    const { sink, screenText, drain } = makeRig();
+    sink.emit(call("codemode", "c1"));
+    sink.emit(call("bash", "c1/1", "c1", JSON.stringify({ command: "ls \u202e tsop" })));
+    sink.emit(call("bash", "c1/2", "c1", JSON.stringify({ command: "a\u001b[2J" })));
+    drain();
+    const text = screenText();
+    expect(text).toContain("[U+202E]");
+    expect(text).toContain("[U+001B]");
+    // Colors off: the rows carry no escape byte at all, neutralized or not.
+    expect(text.includes("\x1b")).toBe(false);
+    expect(text.includes("\u202e")).toBe(false);
+  });
+
+  it("the preview rides the palette's receding color, name and tail stay outside it", () => {
+    const { sink, view, drain } = makeRig(new ColorPalette({ use_colors: true }));
+    sink.emit(call("codemode", "c1"));
+    sink.emit(call("bash", "c1/1", "c1", JSON.stringify({ command: "echo hi" })));
+    drain();
+    // The wrapped segment closes with its own RESET and never re-opens a
+    // line color: the tail lands outside it (bright_black = the progress hue).
+    expect(view.snapshot()).toEqual(["  ↳ bash \x1b[90mecho hi\x1b[0m 00:00"]);
+  });
+
+  it("preview-less calls compose byte-identical rows with colors ON", () => {
+    const { sink, view, drain } = makeRig(new ColorPalette({ use_colors: true }));
+    sink.emit(call("codemode", "c1"));
+    sink.emit(call("dispatch", "c1/1", "c1")); // input "{}"
+    drain();
+    expect(view.snapshot()).toEqual(["  ↳ dispatch 00:00"]);
+  });
+
+  it("orphan, skipped-call and (no result) rows carry the result-side preview too", () => {
+    const { bridge, clock, sink } = makeRig();
+    // Skipped call: the row joins the open tree with the RESULT's input;
+    // the open bash row closes as (no result) when the parent answers.
+    sink.emit(call("codemode", "c1"));
+    sink.emit(result("ghost", "c1/1", false, "c1", JSON.stringify({ path: "p" })));
+    sink.emit(call("bash", "c1/2", "c1", JSON.stringify({ command: "ls" })));
+    sink.emit(result("codemode", "c1", true));
+    sink.log("");
+    // Cold replay: a result with no call and no run commits at once.
+    sink.emit(result("read", "old/1", true, "p-old", JSON.stringify({ path: "src/x.ts" })));
+    sink.log("");
+    clock.runAll();
+    expect(bridge.transcriptLog.filter((l) => l.startsWith("  ↳"))).toEqual([
+      "  ↳ ghost p ✗",
+      "  ↳ bash ls ✗ (no result)",
+      "  ↳ read src/x.ts ✓",
     ]);
   });
 });

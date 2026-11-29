@@ -58,20 +58,9 @@ import {
   type ThemeEditorState,
 } from "./settings/theme-view.tsx";
 import { loadAttachments, saveAttachments, type PendingAttachment } from "./composer/attachment-store.ts";
-import { Sidebar, ContextMenu, type ContextMenuItem, type SessionInfo } from "./sidebar/sessions.tsx";
+import { Sidebar, ContextMenu, type SessionInfo } from "./sidebar/sessions.tsx";
 import { Combobox, ComboboxPopup, comboboxAtom } from "./combobox.tsx";
-import {
-  imageInlineMime,
-  type ConfigKeyEditWire,
-  type ConfigSnapshotResultWire,
-  type EditConfigListResultWire,
-  type FileOpResultWire,
-  type ListDirResultWire,
-  type ReadFileResultWire,
-  type SetConfigKeyResultWire,
-  type TaskInfoWire,
-  type TaskControlWire,
-} from "@extensions/websocket/protocol.ts";
+import { type TaskInfoWire, type TaskControlWire } from "@extensions/websocket/protocol.ts";
 import { chipLabel } from "./sidebar/subagents.tsx";
 import { applyPinnedFlags, dropPinnedId, pinnedIdsAtom, pinsAtoms } from "./sidebar/pins.ts";
 import {
@@ -103,17 +92,14 @@ import {
   searchInputRef,
 } from "./sidebar/search-panel.ts";
 import {
-  armContextMenu,
   contextMenuAtom,
   contextMenuRef,
-  copyRowValue,
   dismissContextMenu,
   onLogMenu,
   onSessionMenu,
   onSubagentMenu,
   openTaskRow,
   rowMenuAtoms,
-  rowMenuPoint,
   showCopyToast,
 } from "./sidebar/row-menus.ts";
 import {
@@ -122,85 +108,67 @@ import {
   WorkbenchPanel,
   workbenchStore,
 } from "./files/workbench.tsx";
+import { FileView, guessLang, type FileViewEntry } from "./files/view.tsx";
+import { FileEditor } from "./files/editor/editor.tsx";
+import { contentChars, EDIT_CHAR_CAP } from "./files/editor/editor-buffer.ts";
+import { SettingsViewer, closeSettingsPanel } from "./settings/panel.tsx";
 import {
-  emptyFileTree,
-  openFileTree,
-  attachOpensTree,
-  revealDir,
-  revealActiveFile,
-  toggleDir,
-  applyListDir,
-  refreshTreeDir,
-  expandListedDir,
-  forgetTreePath,
-  fileTreeMenuPlan,
-  filesTab,
-  type FileTreeMenuPlanItem,
-  type FileTreeRowKind,
-  type FileTreeState,
-  type TreeFetch,
-} from "./files/tree.tsx";
+  settingsAtom,
+  settingsAtoms,
+  settingsRootRef,
+  openSettings,
+  closeSettings,
+  refreshSettings,
+  onConfigSnapshot,
+  onSetConfigKey,
+  onEditConfigList,
+  setSettingsQueryRow,
+  setSettingsCategoryRow,
+  startSettingsEditRow,
+  cancelSettingsEditRow,
+  saveSettingsEditRow,
+  listAddStart,
+  listAddCommit,
+  listAddCancel,
+  listElementRemove,
+  providerRemoveArm,
+  providerRemoveConfirm,
+  providerRemoveCancel,
+} from "./settings/settings.ts";
 import {
-  emptyFileViews,
-  openFileView,
-  reloadFileView,
-  moreFileView,
-  applyReadFile,
-  setFileViewLang,
-  fileViewImageFailed,
-  fileViewImageInfo,
-  retargetFileView,
-  forgetFileViews,
-  guessLang,
-  FileView,
-  type FileViewEntry,
-  type FileViewsState,
-  type FileFetch,
-  type ImageFootInfo,
-} from "./files/view.tsx";
-import { FileEditor, loadShowWs, saveShowWs } from "./files/editor/editor.tsx";
-import {
-  applySaveResult,
-  bufferFromContent,
-  bufferFromStash,
-  confirmDiscard,
-  contentChars,
-  contentOf,
-  EDIT_CHAR_CAP,
-  EDIT_PAGE_LINES,
-  type EditorSession,
-} from "./files/editor/editor-buffer.ts";
-import { createEditorStash, STASH_DEBOUNCE_MS } from "./files/editor/editor-stash.ts";
-import {
-  SettingsViewer,
-  initialSettingsPanelState,
-  openSettingsPanel,
-  refreshSettingsPanel,
-  closeSettingsPanel,
-  applySnapshotReply,
-  startSettingsEdit,
-  cancelSettingsEdit,
-  parseEditValue,
-  rejectSettingsSave,
-  requestSettingsSave,
-  flushSettingsSave,
-  pendingDisplay,
-  applySetConfigReply,
-  setSettingsQuery,
-  setSettingsCategory,
-  startListAdd,
-  cancelListAdd,
-  armProviderRemove,
-  cancelProviderRemove,
-  requestListOp,
-  applyListOpReply,
-  flushListOp,
-  parseListAddValue,
-  rejectListAdd,
-  clearProviderFocus,
-  type SettingsPanelState,
-  type ListOpSend,
-} from "./settings/panel.tsx";
+  filesAtoms,
+  fileTreeAtom,
+  fileViewsAtom,
+  editorSessionsAtom,
+  whitespaceOnAtom,
+  stashQuotaAtom,
+  flushStashOnLeave,
+  hasUnsavedEditors,
+  onToggleWhitespace,
+  dispatchAttachTimeFetches,
+  openFilesTab,
+  revealTaskRunDir,
+  onTreeRefresh,
+  onTreeToggleDir,
+  onListDirReply,
+  onReadFileReply,
+  onFileOpReply,
+  syncTreeToActiveTab,
+  onActivateWorkbenchTab,
+  onCloseWorkbenchTab,
+  onOpenFilePath,
+  onFilePathMenu,
+  onTreeUploadPicked,
+  treeUploadRef,
+  fileImageUrl,
+  onFileImageError,
+  onFileImageLoaded,
+  onFileReload,
+  onFileMore,
+  onFileViewLang,
+  requestSave,
+  onEditorCommit,
+} from "./files/files.ts";
 import { audioBlobToWav } from "./composer/wav.ts";
 
 type Screen = "login" | "main";
@@ -236,312 +204,6 @@ const liveAnnounceAtom = reactiveState<string>("");
 let liveStopped = false;
 let liveFailed = false;
 
-
-// Settings viewer (settings button in the chat header): the panel state + request-id
-// doctrine live in settings/panel.tsx (pure functions); every open/refresh
-// re-fetches with a fresh requestId and stale replies drop by id.
-const settingsAtom = reactiveState<SettingsPanelState>(initialSettingsPanelState);
-
-// ── Settings viewer ─────────────────────────────────────────────────────────
-
-// Imperative handle on the dialog root (focus-in on open, like openSearch's
-// input focus). Stable ref identity so patch() never re-attaches it.
-let settingsRootEl: HTMLElement | null = null;
-const settingsRootRef = domRef<HTMLElement>((el) => {
-  settingsRootEl = el;
-});
-
-/** Settings button pressed: open the panel and ALWAYS re-fetch a fresh
- *  snapshot (live-at-open: every open issues one configSnapshot request with a
- *  fresh requestId, no cached snapshot is ever shown). Focus moves into the
- *  dialog so Escape is caught by its keydown. */
-function openSettings(): void {
-  const next = openSettingsPanel(settingsAtom());
-  settingsAtom(next);
-  getChat()?.requestConfigSnapshot(next.reqId);
-  queueMicrotask(() => settingsRootEl?.focus());
-}
-
-/** Escape/✕ leave the dialog the way they entered: focus back on the button
- *  (getElementById: it lives in the header tree, same contract as
- *  refocusSearchChip). The close also invalidates any in-flight reply. */
-function closeSettings(): void {
-  settingsAtom(closeSettingsPanel(settingsAtom()));
-  document.getElementById("settings-btn")?.focus();
-}
-
-/** Refresh button: re-issue with a fresh requestId; the stale in-flight
- *  reply (if any) drops by id in onConfigSnapshot. */
-function refreshSettings(): void {
-  const next = refreshSettingsPanel(settingsAtom());
-  settingsAtom(next);
-  getChat()?.requestConfigSnapshot(next.reqId);
-}
-
-function onConfigSnapshot(requestId: number | undefined, snapshot: ConfigSnapshotResultWire): void {
-  settingsAtom(applySnapshotReply(settingsAtom(), requestId, snapshot));
-  // A fresh append asked to bring the new card into view: once the refreshed
-  // snapshot is on screen, focus that card (data-name match) and consume the
-  // request. Only fires on the CURRENT snapshot id (a stale reply applied
-  // nothing, so focusProviderName was not freshly set by it either).
-  const st = settingsAtom();
-  if (st.focusProviderName !== null && requestId === st.reqId) {
-    queueMicrotask(() => {
-      // Iterate the data-name attribute instead of interpolating the name into
-      // a CSS selector (audit finding 6): provider names are user data, and an
-      // unescaped quote/bracket would throw HERE -- inside queueMicrotask, the
-      // focus marker would never clear and every later snapshot would re-throw.
-      const cards = (Array.from(settingsRootEl?.querySelectorAll(".settings-provider-card") ?? []) as unknown as (
-        | (HTMLElement & { focus?: () => void })
-        | null
-      )[]);
-      const card = cards.find((c) => c !== null && c.getAttribute("data-name") === st.focusProviderName);
-      card?.focus?.();
-      card?.scrollIntoView?.({ block: "nearest" });
-      settingsAtom(clearProviderFocus(settingsAtom()));
-    });
-  }
-}
-
-// ── Settings editor (rows the server stamped `edit`; see settings/panel.tsx) ─
-
-/** Find a panel container by a data-key attribute value (GENERAL, WEBUI,
- *  providers[0], a row keyPath...). ATTRIBUTE ITERATION, never a built
- *  selector: these keys are user data carrying dots/brackets/quotes, and an
- *  unescaped `[data-key="..."]` would throw inside queueMicrotask (audit
- *  finding 6 -- same idiom as the provider-card focus walk above). */
-function findSettingsNodeByDataKey(containerClass: string, dataKey: string): HTMLElement | null {
-  const nodes = Array.from(settingsRootEl?.querySelectorAll("." + containerClass) ?? []) as HTMLElement[];
-  return nodes.find((n) => n.getAttribute("data-key") === dataKey) ?? null;
-}
-
-/** Hand focus to an element the last render just revealed (unconditional:
- *  the interaction demands it -- openSettings/provider-add precedent). */
-function focusRevealed(el: HTMLElement | null): void {
-  if (!el) return;
-  el.focus();
-  el.scrollIntoView?.({ block: "nearest" });
-}
-
-/** Return focus to a control that replaced a just-destroyed one, but ONLY
- *  when focus is stranded (body, gone, or a node the re-render detached).
- *  A click-away that landed on a live control already moved focus there --
- *  this must not steal it back. */
-function refocusStranded(el: HTMLElement | null): void {
-  if (!el) return;
-  const active = document.activeElement as Node | null;
-  if (active && active !== document.body && settingsRootEl?.contains(active)) return;
-  el.focus();
-}
-
-/** Edit pressed: open the JSON container's textarea and move focus into THAT
- *  row's field (openSettings' queueMicrotask focus idiom, one level down).
- *  The reveal destroys the focused button (rows re-key on the shown value),
- *  so without this the browser drops focus to <body> and Tab restarts from
- *  the top of the document. The textarea is found INSIDE the named row --
- *  a document-wide .settings-edit-input query would hit the first editable
- *  control anywhere in the pane, which is not necessarily this row's.
- *  Scalar rows have no edit mode -- their controls save immediately. */
-function startSettingsEditRow(keyPath: string): void {
-  settingsAtom(startSettingsEdit(settingsAtom(), keyPath));
-  queueMicrotask(() => {
-    const area = findSettingsNodeByDataKey("settings-row", keyPath)?.querySelector(".settings-edit-json") ?? null;
-    focusRevealed(area as HTMLElement | null);
-  });
-}
-
-/** Collapse the JSON reveal (Cancel button, Escape inside the textarea, or
- *  the root ladder): hand focus back to the row's Edit JSON button so the
- *  user keeps their place instead of dropping to body (the dialog's
- *  focus-return doctrine, one row deep). */
-function cancelSettingsEditRow(): void {
-  const keyPath = settingsAtom().editing;
-  settingsAtom(cancelSettingsEdit(settingsAtom()));
-  if (keyPath === null) return;
-  queueMicrotask(() => {
-    const btn = findSettingsNodeByDataKey("settings-row", keyPath)?.querySelector(".settings-json-open") ?? null;
-    refocusStranded(btn as HTMLElement | null);
-  });
-}
-
-function setSettingsQueryRow(query: string): void {
-  settingsAtom(setSettingsQuery(settingsAtom(), query));
-}
-
-function setSettingsCategoryRow(category: string | null): void {
-  settingsAtom(setSettingsCategory(settingsAtom(), category));
-}
-
-/** A control save: parse against the server-stamped type (a parse miss never
- *  goes to the wire; the row keeps its hint), then SEND or QUEUE. Writes
- *  serialize through one in-flight slot: a further change on a path whose
- *  save is pending updates the queued value (last-write-wins) instead of
- *  firing a parallel second save. The server revalidates every value against
- *  the schema regardless -- this parse is courtesy, not gate. */
-function saveSettingsEditRow(keyPath: string, raw: string, edit: ConfigKeyEditWire): void {
-  const parsed = parseEditValue(edit, raw);
-  if (!parsed.ok) {
-    settingsAtom(rejectSettingsSave(settingsAtom(), keyPath, parsed.error));
-    return;
-  }
-  // The optimistic display NEVER carries a writeOnly replace or a json
-  // container's bytes (pendingDisplay is "" there).
-  const r = requestSettingsSave(settingsAtom(), keyPath, parsed.payload, pendingDisplay(edit, parsed.payload));
-  settingsAtom(r.state);
-  if (r.send) getChat()?.setConfigKey(r.send.reqId, keyPath, parsed.payload);
-}
-
-/** Write reply: stale ids drop in the pure state fn (the write sequence is
- *  the panel's own). ok: the row updates from the server's echo and the
- *  restart marker follows the reply's needsRestart FIELD; refusal: server
- *  text verbatim. Then the queue drains: the oldest waiting write goes out
- *  (fresh id, same sequence). */
-function onSetConfigKey(requestId: number | undefined, result: SetConfigKeyResultWire): void {
-  const settled = applySetConfigReply(settingsAtom(), requestId, result);
-  const drained = flushSettingsSave(settled);
-  settingsAtom(drained.state);
-  if (drained.send) getChat()?.setConfigKey(drained.send.reqId, drained.send.key, drained.send.payload);
-}
-
-// ── List ops: array add / remove + provider cards (owner 2026-11-11) ────────
-// The provider cards' Add / two-step Remove and every chrome'd list block's
-// + / one-click x drive the additive editConfigList pair. A list op obeys the
-// one-op-in-flight doctrine (requestListOp queues on a busy path). On success
-// the snapshot is RE-READ (the file is the truth -- rows are never patched
-// locally); on refusal the server text renders verbatim under the owning
-// block's affordance.
-
-const PROVIDERS_KEY = "providers";
-
-/** Send a requested list op (append/remove) if the pure state decided to fire
- *  it (nothing in flight). Empty/whitespace input never reaches here as a
- *  send -- the local refusals (provider name, typed add parse) keep the wire
- *  silent. Each field rides the frame only when defined (chat.editConfigList). */
-function sendListOp(send: ListOpSend | null): void {
-  if (!send) return;
-  getChat()?.editConfigList(send.reqId, send.keyPath, send.op, send.name, send.index, send.value);
-}
-
-/** Open a list block's inline add field. Providers keep their name-field
- *  idiom; every other list gets the typed field ON THE HEADER, focused via
- *  the attribute walk (a keyPath is user data full of dots/brackets -- no
- *  selector is ever built from it). */
-function listAddStart(keyPath: string): void {
-  settingsAtom(startListAdd(settingsAtom(), keyPath));
-  queueMicrotask(() => {
-    if (keyPath === PROVIDERS_KEY) {
-      (settingsRootEl?.querySelector(".settings-provider-add-input") as HTMLElement | null)?.focus();
-      return;
-    }
-    const field = findSettingsNodeByDataKey("settings-list-block", keyPath)?.querySelector(".settings-list-add-input");
-    focusRevealed((field as HTMLElement | null) ?? null);
-  });
-}
-
-/** Commit an open add field. Providers keep the NAME shape (their elements
- *  are objects); every other list ships the TYPED scalar parsed from the
- *  list's element stamp -- unparseable/off-kind/empty input is refused LOCALLY
- *  with honest text and zero wire traffic (the field stays open for a fix). */
-function listAddCommit(keyPath: string, raw: string, edit?: ConfigKeyEditWire): void {
-  if (keyPath === PROVIDERS_KEY) {
-    const r = requestListOp(settingsAtom(), "append", PROVIDERS_KEY, { name: raw });
-    settingsAtom(r.state);
-    sendListOp(r.send);
-    return;
-  }
-  const parsed = parseListAddValue(edit, raw);
-  if (!parsed.ok) {
-    settingsAtom(rejectListAdd(settingsAtom(), keyPath, parsed.error));
-    return;
-  }
-  const r = requestListOp(settingsAtom(), "append", keyPath, { value: parsed.value });
-  settingsAtom(r.state);
-  sendListOp(r.send);
-}
-
-/** Cancel / Escape on an open add field (provider or generic): pure client
- *  state, zero wire traffic. Cancel destroys the focused field (the
- *  affordance re-renders as the + button), so hand focus back to the + the
- *  re-render just created -- the cancelSettingsEditRow doctrine; without it
- *  the browser drops focus to body and Tab restarts from the top.
- *  refocusStranded (not focusRevealed): a click-away that landed on a live
- *  control already moved focus; this never steals it back. */
-function listAddCancel(): void {
-  const keyPath = settingsAtom().addingList;
-  settingsAtom(cancelListAdd(settingsAtom()));
-  if (keyPath === null) return;
-  queueMicrotask(() => {
-    const btn =
-      keyPath === PROVIDERS_KEY
-        ? (settingsRootEl?.querySelector(".settings-provider-add-btn") ?? null)
-        : (findSettingsNodeByDataKey("settings-list-block", keyPath)?.querySelector(".settings-list-add-btn") ?? null);
-    refocusStranded(btn as HTMLElement | null);
-  });
-}
-
-/** One-click x on a list ELEMENT row: the remove frame for THAT index rides
- *  immediately (the index lives IN the keyPath; duplicates address by
- *  occurrence). Whole-provider deletion is NOT this path -- the card keeps
- *  its two-step confirm below. */
-function listElementRemove(elementKey: string): void {
-  const r = requestListOp(settingsAtom(), "remove", elementKey);
-  settingsAtom(r.state);
-  sendListOp(r.send);
-}
-
-/** Arm the two-step Remove on a provider card (whole-block delete keeps its
- *  confirm -- single-click x is for list elements only). The arm REPLACES the
- *  focused Remove button with the confirm pair (positional diff, different
- *  tags), so focus would drop to body exactly like the JSON reveal did --
- *  hand it to the Confirm control the render just created. */
-function providerRemoveArm(cardKey: string, _index: number, _name: string): void {
-  settingsAtom(armProviderRemove(settingsAtom(), cardKey));
-  queueMicrotask(() => {
-    const yes = findSettingsNodeByDataKey("settings-provider-card", cardKey)?.querySelector(
-      ".settings-provider-remove-yes",
-    );
-    focusRevealed((yes as HTMLElement | null) ?? null);
-  });
-}
-
-function providerRemoveConfirm(index: number, _name: string): void {
-  const r = requestListOp(settingsAtom(), "remove", `providers[${index}]`, { index });
-  settingsAtom(r.state);
-  sendListOp(r.send);
-}
-
-/** Disarm (Cancel button / Escape / click-away): the confirm pair is
- *  replaced by the Remove button -- return focus to it (the armed flow
- *  started there; the stranded guard keeps a click-away that landed on a
- *  live control from being stolen back). Zero wire traffic either way. */
-function providerRemoveCancel(): void {
-  const cardKey = settingsAtom().confirmRemoveKey;
-  settingsAtom(cancelProviderRemove(settingsAtom()));
-  if (cardKey === null) return;
-  queueMicrotask(() => {
-    const btn = findSettingsNodeByDataKey("settings-provider-card", cardKey)?.querySelector(
-      ".settings-provider-remove",
-    );
-    refocusStranded((btn as HTMLElement | null) ?? null);
-  });
-}
-
-/** editConfigList reply: stale ids drop in the pure state fn. ok folds
- *  needsRestart + (for an append) marks the new provider for focus; refusal
- *  renders verbatim. Then any queued list op drains, and a SUCCESS re-reads the
- *  snapshot so the list blocks (and the card list) reflect the file. */
-function onEditConfigList(requestId: number | undefined, result: EditConfigListResultWire): void {
-  const settled = applyListOpReply(settingsAtom(), requestId, result);
-  const drained = flushListOp(settled);
-  settingsAtom(drained.state);
-  if (drained.send) sendListOp(drained.send);
-  if (result.ok) {
-    // Re-read: the file changed; bring the rows current (never patch locally).
-    const next = refreshSettingsPanel(settingsAtom());
-    settingsAtom(next);
-    getChat()?.requestConfigSnapshot(next.reqId);
-  }
-}
 
 // Subagent sidebar rows: nowAtom ticks once per second while a task is live
 // so the rows' elapsed clocks refresh (running rows advance, parked and
@@ -647,11 +309,6 @@ let mounted: Mounted | null = null;
 let stopChatEffects: (() => void) | null = null;
 
 let fileInputEl: HTMLInputElement | null = null;
-// Upload picker for the file tree's "Upload File": one hidden input serves
-// every row; treeUploadDir holds the clicked dir until the pick lands
-// (cancel = no change event, so a stale dir just waits for the next click).
-let treeUploadEl: HTMLInputElement | null = null;
-let treeUploadDir: string | null = null;
 
 
 // pagehide fires reliably everywhere modern; beforeunload only as the legacy
@@ -676,22 +333,15 @@ function flushDraftOnLeave(): void {
 // the shared-constant spelling would let tests exercise a branch production
 // never takes.
 function guardUnsavedEditorsOnLeave(e: Event): void {
-  if (!Object.values(editorSessionsAtom()).some((s) => s.buffer.dirty)) return;
+  if (!hasUnsavedEditors()) return;
   e.preventDefault();
   // beforeunload reads returnValue (a string) in addition to preventDefault.
   (e as unknown as { returnValue?: unknown }).returnValue = "";
 }
 window.addEventListener("beforeunload", guardUnsavedEditorsOnLeave);
 
-// HOT EXIT: this veto is a COURTESY now -- the sessionStorage stash
-// (editor-stash.ts) is the actual guarantee; the veto just guards the
-// pre-stash window (keystrokes younger than the debounce) and stays honest.
-// Flush the pending stash writes on the house leave event (a flush needs no
-// cancellation, so DRAFT_LEAVE_EVENT is the right seam here) so even that
-// window lands before the page dies.
-function flushStashOnLeave(): void {
-  editorStash.flush();
-}
+// The stash flush half of this leave pair: the doctrine (and why the event
+// needs no cancellation) lives with flushStashOnLeave in files/files.ts.
 window.addEventListener(DRAFT_LEAVE_EVENT, flushStashOnLeave);
 
 // Reload caret restore: a mid-typing refresh must not lose the caret, nor
@@ -778,9 +428,6 @@ const chatInputRef = domRef<HTMLTextAreaElement>((el) => {
 });
 const fileInputRef = domRef<HTMLInputElement>((el) => {
   fileInputEl = el;
-});
-const treeUploadRef = domRef<HTMLInputElement>((el) => {
-  treeUploadEl = el;
 });
 
 // Several atoms usually flip within one WS message (e.g. sessionInfo sets
@@ -1011,6 +658,15 @@ function onToggleWorkbench(): void {
   workbenchPanel.toggle(); // persists and bumps the atom; the render does the rest
 }
 
+/** Chat mode hides a collapsed dock pane: a tab opened while collapsed would
+ *  be invisible. EDITOR mode's tree rail never hides (the dock flag gates
+ *  the CHAT), so the un-collapse belongs to chat mode only. The files
+ *  handlers take it as a parameter at their wiring sites (files.ts stays
+ *  layout-blind until layout-chrome.ts gives these atoms a home). */
+function ensureWorkbenchVisible(): void {
+  if (!editorModeAtom() && workbenchCollapsedAtom()) onToggleWorkbench();
+}
+
 /** Best-effort probe for the init() seed: a throwing or absent storage reads
  *  as "no stored choice", which lands on the default-collapsed side -- the
  *  seam doctrine's cost is the reload, and the session's toggle stays live. */
@@ -1188,852 +844,6 @@ function syncWorkbenchWidth(): void {
   workbenchSizeAtom(workbenchPanel.size());
 }
 
-// ── Workbench file tabs (tree + read-only viewer) ───────────────────────────
-
-// Both producers keep their state in atoms (pure ops in files/tree.tsx /
-// files/view.tsx); this layer's job is (1) run the op, (2) dispatch the fetch
-// it mints, (3) feed replies back through the apply op, which drops stale
-// request ids. Re-request on every tree open/refresh; file tabs fetch once
-// per unseen path (reopen reuses the tab and its state; Reload re-reads).
-const fileTreeAtom = reactiveState<FileTreeState>(emptyFileTree());
-const fileViewsAtom = reactiveState<FileViewsState>(emptyFileViews());
-
-// ── Editor sessions (editor-core) ──────────────────────────────────────────
-// One session per path whose read came back COMPLETE and within the edit
-// cap; everything else (loading, binary/error, over-cap) stays in the
-// read-only viewer. The pure machine (buffer, undo, dirty, save outcomes)
-// is editor-buffer.ts; this layer only owns the map, the tab dot, and the
-// wire. Tab switches never lose a buffer; only closes/reloads/deletes drop
-// them, and those gates confirm.
-const editorSessionsAtom = reactiveState<Record<string, EditorSession>>({});
-const whitespaceOnAtom = reactiveState<boolean>(loadShowWs());
-// HOT EXIT: sticky once the sessionStorage write ever fails (quota/blocked).
-// The editor foot bar shows "stash off" -- an honest indicator, no console.
-const stashQuotaAtom = reactiveState<boolean>(false);
-
-// Storage resolves PER CALL, never cached (the workbench-tab doctrine): the
-// dom-helper stubs install/tear down window.sessionStorage between tests.
-function stashStorage() {
-  return typeof window !== "undefined" && "sessionStorage" in window
-    ? (window as unknown as { sessionStorage: Storage }).sessionStorage
-    : null;
-}
-
-// The one stash store for this browser tab. Dirty buffers mirror through it
-// on a trailing debounce (typing never touches storage per keystroke); a
-// failed write marks the quota indicator ONCE and never throws at the
-// editing/save path.
-const editorStash = createEditorStash({
-  storage: stashStorage,
-  debounceMs: STASH_DEBOUNCE_MS,
-  onQuota: () => {
-    stashQuotaAtom(true);
-    showOpNotice("Storage full: unsaved edits can no longer be stashed for reload.");
-  },
-});
-
-// Read facts the buffer needs that FileViewEntry deliberately does NOT
-// carry (the viewer's state shape stays untouched): the mtime the read
-// reported (saveFile's BASE) and whether the bytes ended with \n (the
-// exact-bytes save round-trip). Keyed per path; refreshed on every
-// successful reply, so the newest full read always owns both.
-const fileReadMeta = new Map<string, { mtimeMs: number; endsNL: boolean }>();
-
-function setSession(path: string, next: EditorSession): void {
-  editorSessionsAtom({ ...editorSessionsAtom(), [path]: next });
-  // The tab dot mirrors buffer.dirty -- one writer, and the store's no-op
-  // guard keeps unchanged flags from notifying.
-  workbenchStore.setDirty(path, next.buffer.dirty);
-  // HOT EXIT: the same single writer drives the stash. Dirty buffers mirror
-  // through the debounced writer (coalesced, off the keystroke path); a
-  // buffer going clean clears its record NOW, so a stale stash can never
-  // outlive the save/undo that made it false. saveFile success lands here
-  // (the session flips clean), which is why there is no separate clear.
-  if (next.buffer.dirty) editorStash.schedule(path, () => contentOf(next.buffer), next.baseMtimeMs);
-  else editorStash.clear(path);
-}
-
-function dropSession(path: string): void {
-  const cur = editorSessionsAtom();
-  if (cur[path] === undefined) return;
-  const rest = { ...cur };
-  delete rest[path];
-  editorSessionsAtom(rest);
-  workbenchStore.setDirty(path, false);
-  // HOT EXIT: the buffer's life ends with its tab -- the stash record dies
-  // with it (a closed tab's "restore" would resurrect work the user already
-  // confirmed discarded).
-  editorStash.clear(path);
-  // The buffer dies, so its (now stale) viewer cache dies with it: a dirty
-  // discard must not let a reopen show the pre-edit bytes as if nothing
-  // happened. A CLEAN drop keeps cache AND meta (reopen-must-not-wipe reads
-  // stay a zero-traffic no-op, and the kept mtime is the reopen's honest
-  // save base).
-  const entry = fileViewsAtom().views[path];
-  if (entry !== undefined && cur[path]!.buffer.dirty) {
-    fileViewsAtom(forgetFileViews(fileViewsAtom(), path));
-    fileReadMeta.delete(path);
-  }
-}
-
-/** Whitespace marks (dots/arrows/trailing) are a per-BROWSER view pref
- *  (localStorage via editor.tsx, theme-pref's guard) -- one toggle serves
- *  the editor AND the read-only fallbacks immediately, no server, no
- *  config key. */
-function onToggleWhitespace(): void {
-  const next = !whitespaceOnAtom();
-  whitespaceOnAtom(next);
-  saveShowWs(next);
-}
-
-function dispatchTreeFetches(fetches: TreeFetch[]): void {
-  for (const f of fetches) getChat()?.listDir(f.requestId, f.path);
-}
-
-/** Zero-tabs button and any future producer: dock the tree tab, (re)request
- *  the roots + expanded dirs. */
-function openFilesTab(): void {
-  workbenchStore.open(filesTab());
-  const { state, fetches } = openFileTree(fileTreeAtom());
-  fileTreeAtom(state);
-  dispatchTreeFetches(fetches);
-}
-
-/**
- * Reveal a task's workflow RUN DIR (subagent row menu): open/focus the tree
- * tab (the onOpenFilePath visibility idiom -- a reveal into a collapsed pane
- * would otherwise be invisible), expand every ancestor + the dir and select
- * it (revealDir), and dispatch the minted fetches through the SAME listDir
- * path as a hand-opened tree. Confinement is the server's (handlers-files
- * resolveSafe): a run dir outside the workspace roots answers with the
- * honest one-liner, and the roots reply prunes expansions under no root --
- * the reveal degrades to "nothing to show", never to a lie.
- */
-function revealTaskRunDir(path: string): void {
-  workbenchStore.open(filesTab());
-  // In the editor shape the tree rail never hides (the dock flag gates the
-  // CHAT), so the un-collapse belongs to chat mode only.
-  if (!editorModeAtom() && workbenchCollapsedAtom()) onToggleWorkbench();
-  const { state, fetches } = revealDir(fileTreeAtom(), path);
-  fileTreeAtom(state);
-  dispatchTreeFetches(fetches);
-}
-
-function onTreeRefresh(): void {
-  const { state, fetches } = openFileTree(fileTreeAtom());
-  fileTreeAtom(state);
-  dispatchTreeFetches(fetches);
-}
-
-function onTreeToggleDir(path: string): void {
-  const { state, fetch } = toggleDir(fileTreeAtom(), path);
-  fileTreeAtom(state);
-  if (fetch) getChat()?.listDir(fetch.requestId, fetch.path);
-}
-
-function onListDirReply(requestId: number | undefined, result: ListDirResultWire): void {
-  // Stale ids drop inside applyListDir (pending map); rejections ride the
-  // payload's error field and render verbatim on their row -- no toast.
-  fileTreeAtom(applyListDir(fileTreeAtom(), requestId, result));
-  // The reply may have just mounted the row a reveal is chasing: the render
-  // effect queues its patch first, so this microtask lands on fresh DOM.
-  if (revealScrollPath !== null) queueMicrotask(tryRevealScroll);
-}
-
-// ── Active-file tree sync (the tree follows the active tab) ────────────────
-// When the ACTIVE workbench tab becomes a different file, the tree marks
-// its row (the ft-active-file wash -- visible whenever the tree itself is,
-// which is exactly "file and tree on screen together"), expands its
-// ancestor chain lazily (revealActiveFile), and scrolls the row into view
-// the moment it can mount. The scroll attempt rides every render and every
-// listDir reply until it lands; it is retargeted by the next activation and
-// dropped once no listing is still in flight (a row the tree cannot list
-// never renders, and a stale target must not yank later replies). Paths are
-// user data: ATTRIBUTE iteration, never a built selector (audit finding 6).
-
-let lastRevealedTabId: string | null = null;
-let revealScrollPath: string | null = null;
-
-function syncTreeToActiveTab(): void {
-  const s = workbenchStore.get();
-  if (s.activeId === lastRevealedTabId) return; // dirty flips and labels ride
-  lastRevealedTabId = s.activeId;
-  const tab = s.tabs.find((t) => t.id === s.activeId);
-  if (tab?.kind === "file") {
-    const { state, fetches } = revealActiveFile(fileTreeAtom(), tab.id);
-    fileTreeAtom(state);
-    dispatchTreeFetches(fetches);
-    revealScrollPath = tab.id;
-    queueMicrotask(tryRevealScroll);
-    return;
-  }
-  if (tab?.kind === "files") {
-    // The tree just came on screen with a marked file: arm the scroll so
-    // "open the Files tab" lands on the file the viewer was showing.
-    const marked = fileTreeAtom().activePath;
-    if (marked !== null) {
-      revealScrollPath = marked;
-      queueMicrotask(tryRevealScroll);
-    }
-    return;
-  }
-  // No tab at all (or a placeholder): the mark and any in-flight reveal
-  // scroll die with the tab that armed them.
-  revealScrollPath = null;
-  if (fileTreeAtom().activePath !== null) fileTreeAtom({ ...fileTreeAtom(), activePath: null });
-}
-
-function tryRevealScroll(): void {
-  const path = revealScrollPath;
-  if (path === null) return;
-  const rows = Array.from(document.querySelectorAll(".file-tree .ft-row")) as unknown as HTMLElement[];
-  const row = rows.find((r) => r.getAttribute("data-path") === path);
-  if (row) {
-    revealScrollPath = null;
-    row.scrollIntoView?.({ block: "nearest" });
-    return;
-  }
-  // Nothing left in flight and no row: the tree cannot show this path right
-  // now (pane closed, path outside the roots) -- stop hunting, keep the mark.
-  if (Object.keys(fileTreeAtom().pending).length === 0) revealScrollPath = null;
-}
-
-const baseName = (p: string): string => p.split(/[/\\]/).pop() || p;
-
-/** Fetch a "file" tab's first page unless its entry already exists (open is
- *  idempotent by path). Also wired to tab activation: a tab whose view went
- *  missing re-requests rather than staring at the pending note forever. */
-function ensureFileView(path: string): void {
-  const prior = fileViewsAtom();
-  const { state, fetch } = openFileView(prior, path);
-  fileViewsAtom(state);
-  dispatchFileFetch(fetch);
-  // A freshly minted image view (no prior mint for it) gets its foot probe;
-  // activation of an existing entry (same mint) rides the facts it has.
-  const imageV = state.views[path]?.imageV;
-  if (imageV !== undefined && imageV !== prior.views[path]?.imageV) fetchImageMeta(path, imageV);
-  // A CACHED ready view never gets a reply to trigger maintainEditor, so
-  // activation is its "open editable" hook (zero traffic, the base mtime
-  // survived the close). A fresh fetch bails on status/loading here and
-  // lands through the reply instead.
-  maintainEditor(path, state.views[path]);
-}
-
-function onActivateWorkbenchTab(id: string): void {
-  workbenchStore.activate(id);
-  const tab = workbenchStore.get().tabs.find((t) => t.id === id);
-  if (tab?.kind === "file") ensureFileView(id);
-}
-
-/** Tab close, with the editor's honest gate: a dirty buffer confirms
- *  before it dies (window.confirm precedent). Closing is the ONE way an
- *  unsaved buffer leaves -- activation just hides it. */
-function onCloseWorkbenchTab(id: string): void {
-  const s = editorSessionsAtom()[id];
-  if (s !== undefined && !confirmDiscard(s, baseName(id), (m) => confirm(m))) return;
-  // dropSession owns the stale-bytes cleanup (dirty drops cache + meta; a
-  // clean close keeps both for the zero-traffic reopen).
-  dropSession(id);
-  workbenchStore.close(id);
-}
-
-/** Tree file click: open the "file" tab (id = path, so re-clicking reuses
- *  it) AND make the pane visible through the EXISTING toggle -- a tab
- *  opened while the pane is collapsed would otherwise be invisible, but the
- *  collapsed default is never fought by anything else (no auto-open on load,
- *  no auto-open on tab close). */
-function onOpenFilePath(path: string): void {
-  workbenchStore.open({ id: path, kind: "file", label: baseName(path), dirty: false });
-  // The editor shape's viewer is the workspace center itself -- always
-  // visible -- so only chat mode's collapsed pane needs the un-collapse.
-  if (!editorModeAtom() && workbenchCollapsedAtom()) onToggleWorkbench();
-  ensureFileView(path);
-}
-
-function dispatchFileFetch(fetch: FileFetch | null): void {
-  if (fetch) getChat()?.readFile(fetch.requestId, fetch.path, fetch.offset);
-}
-
-/** Inline image bytes for the viewer's <img>: the SAME /download route the
- *  tree's Download item uses (same auth, same resolveSafe gate), with
- *  ?inline=1 flipping the disposition for the server's image allow-list.
- *  The version is the entry's mint (reload mints a new one), which busts
- *  the browser cache without churning the src -- and the fetch -- on every
- *  re-render. */
-function fileImageUrl(path: string, version: number): string {
-  return `/download/${encodeURIComponent(path)}?token=${encodeURIComponent(getToken() ?? "")}&inline=1&v=${version}`;
-}
-
-/** <img> load failure (401, 404, undecodable bytes): honest one-liner
- *  through the viewer's own error channel; the foot bar's reload retries. */
-function onFileImageError(path: string): void {
-  fileViewsAtom(fileViewImageFailed(fileViewsAtom(), path, "image could not be loaded -- reload to retry."));
-}
-
-/** Image foot facts the <img> cannot know: one HEAD on the same inline URL
- *  reads Content-Length and Last-Modified (both ride the route's response).
- *  Silent on failure -- the <img> itself is the honest reporter, and a foot
- *  with two pieces beats one that lied about three. The mint drops replies
- *  for superseded views. */
-function fetchImageMeta(path: string, version: number): void {
-  fetch(fileImageUrl(path, version), { method: "HEAD" })
-    .then((res) => {
-      if (!res.ok) return;
-      const size = Number(res.headers.get("content-length"));
-      const lm = res.headers.get("last-modified");
-      const mtime = lm !== null ? Date.parse(lm) : NaN;
-      const patch: ImageFootInfo = {};
-      if (Number.isFinite(size) && size >= 0) patch.size = size;
-      if (Number.isFinite(mtime)) patch.mtime = mtime;
-      if (Object.keys(patch).length > 0) {
-        fileViewsAtom(fileViewImageInfo(fileViewsAtom(), path, version, patch));
-      }
-    })
-    .catch(() => {});
-}
-
-/** The loaded <img>'s natural size is the only place the dimensions live;
- *  same numbers, same state object (no re-render for a no-op). */
-function onFileImageLoaded(path: string, w: number, h: number): void {
-  const entry = fileViewsAtom().views[path];
-  const version = entry?.imageV;
-  if (version === undefined || (entry?.img?.w === w && entry?.img?.h === h)) return;
-  fileViewsAtom(fileViewImageInfo(fileViewsAtom(), path, version, { w, h }));
-}
-
-/** Reload from disk. A dirty buffer must not vanish silently (the reload
- *  IS a discard); `discardConfirmed` is the conflict dialog's Cancel door,
- *  which already said the quiet part. */
-function onFileReload(path: string, discardConfirmed = false): void {
-  const s = editorSessionsAtom()[path];
-  if (s?.buffer.dirty && !discardConfirmed && !confirm(`Reload ${baseName(path)} from disk? Your unsaved changes will be lost.`)) {
-    return;
-  }
-  dropSession(path);
-  const { state, fetch } = reloadFileView(fileViewsAtom(), path);
-  fileViewsAtom(state);
-  dispatchFileFetch(fetch);
-  const imageV = state.views[path]?.imageV;
-  if (imageV !== undefined) fetchImageMeta(path, imageV); // images: the fresh mint probes fresh facts
-}
-
-function onFileMore(path: string): void {
-  const { state, fetch } = moreFileView(fileViewsAtom(), path);
-  fileViewsAtom(state);
-  dispatchFileFetch(fetch);
-}
-
-/** The foot bar's paint override: state only -- no wire traffic, the bytes
- *  are already here; the re-render tokenizes with the chosen lang (null is
- *  the auto-guess). See FileViewEntry.lang. */
-function onFileViewLang(path: string, lang: string | null): void {
-  fileViewsAtom(setFileViewLang(fileViewsAtom(), path, lang));
-}
-
-function onReadFileReply(requestId: number | undefined, result: ReadFileResultWire): void {
-  fileViewsAtom(applyReadFile(fileViewsAtom(), requestId, result));
-  if (result.path !== undefined && result.error === undefined) {
-    const prev = fileReadMeta.get(result.path);
-    fileReadMeta.set(result.path, {
-      // The newest page's mtime (or the last known one) is the buffer's
-      // BASE; a reply that carried none (older server) leaves 0, which the
-      // conflict gate honestly refuses against any real file.
-      mtimeMs: result.mtimeMs ?? prev?.mtimeMs ?? 0,
-      endsNL: (result.content ?? "").endsWith("\n"),
-    });
-    maintainEditor(result.path, fileViewsAtom().views[result.path]);
-  }
-}
-
-/** Read-side maintenance for the editor seam. An editable buffer needs the
- *  WHOLE file, and the honest way to know whether the file FITS is the
- *  accumulation itself: every page the server sends is capped, so paging
- *  stops the moment the loaded chars pass the cap (the path then stays in
- *  the viewer with the "over the edit cap" note, and NO further pages), or
- *  ends when the server says nothing more exists (truncated=false) -- a
- *  within-cap file is then fully here and opens editable. Bounded: total
- *  bytes fetched stay ~2x the cap whatever the shape of the file. An
- *  existing session (possibly dirty) is never rebuilt from a late page. */
-function maintainEditor(path: string, entry: FileViewEntry | undefined): void {
-  if (!entry || entry.status !== "ready" || entry.error !== undefined) return;
-  if (imageInlineMime(path)) return; // an image's bytes belong to the <img>, never to a buffer
-  const chars = contentChars(entry.lines);
-  if (chars > EDIT_CHAR_CAP) return; // over the edit cap: the viewer keeps it
-  if (entry.truncated) {
-    const { state, fetch } = moreFileView(fileViewsAtom(), path);
-    fileViewsAtom(state);
-    if (fetch) getChat()?.readFile(fetch.requestId, fetch.path, fetch.offset, EDIT_PAGE_LINES);
-    return;
-  }
-  if (editorSessionsAtom()[path]) return;
-  const meta = fileReadMeta.get(path);
-  const diskContent = entry.lines.join("\n") + (meta?.endsNL ? "\n" : "");
-  // HOT EXIT restore: a stashed record for this path is overlaid HONESTLY,
-  // never merged --
-  //  * disk mtime == the stashed base: the file is exactly the bytes the
-  //    preserved text was written against, so the stash opens as the buffer
-  //    over the disk baseline (dirty derived from the content rule) with a
-  //    "restored unsaved edits" note on the tab;
-  //  * disk mtime != base (the agent moved the file underneath): load the
-  //    DISK text clean, keep the stash, and offer saveFile's conflict pair --
-  //    OK opens the preserved text dirty ON THE STASH'S OLD BASE (so its
-  //    first save hits the normal save-conflict gate), Cancel discards the
-  //    preserved edits. Same window.confirm idiom as the refusal above; no
-  //    new dialog machinery.
-  const stashed = editorStash.entryFor(path);
-  if (stashed !== null) {
-    if (meta !== undefined && stashed.baseMtimeMs === meta.mtimeMs) {
-      const buffer = bufferFromStash(stashed.text, diskContent);
-      setSession(path, { path, buffer, baseMtimeMs: meta.mtimeMs, saving: false });
-      // A clean overlay (stash re-serialized equal to disk) shows no note --
-      // nothing unsaved was brought back -- and setSession's clean branch
-      // drops the now-useless record.
-      if (buffer.dirty) showOpNotice(`${baseName(path)}: restored unsaved edits`);
-      return;
-    }
-    // The conflict pair, BEFORE the load resolves: the stash record survives
-    // the modal (a kill during the dialog re-offers it next load), Cancel's
-    // clean setSession clears it, and OK's dirty buffer re-arms it with the
-    // OLD base through the debounced mirror -- so its first save hits the
-    // normal save-conflict gate against the agent's new mtime.
-    const openPreserved = confirm(
-      `${baseName(path)} has unsaved edits stashed from the previous session, but the file changed on disk since they were written. Open the preserved text anyway? Cancel DISCARDS the preserved edits and keeps the disk version.`,
-    );
-    setSession(
-      path,
-      openPreserved
-        ? {
-            path,
-            buffer: bufferFromStash(stashed.text, diskContent),
-            baseMtimeMs: stashed.baseMtimeMs,
-            saving: false,
-          }
-        : { path, buffer: bufferFromContent(diskContent), baseMtimeMs: meta?.mtimeMs ?? 0, saving: false },
-    );
-    return;
-  }
-  setSession(path, {
-    path,
-    buffer: bufferFromContent(diskContent),
-    baseMtimeMs: meta?.mtimeMs ?? 0,
-    saving: false,
-  });
-}
-
-/** Ctrl/Cmd+S (the editor claims the chord and calls this) and nothing
- *  else: one saveFile in flight per path, carrying the recorded BASE. */
-function requestSave(path: string): void {
-  const s = editorSessionsAtom()[path];
-  if (!s || s.saving || !s.buffer.dirty) return;
-  const content = contentOf(s.buffer);
-  const base = s.baseMtimeMs;
-  const requestId = ++fileOpSeq;
-  sendPathOp(requestId, (id) => getChat()?.saveFile(id, path, content, base), { kind: "save", path });
-  setSession(path, { ...s, saving: true });
-}
-
-/** The editor's commit channel: buffer edits, caret moves, and scroll pokes
- *  all land here; the tab dot follows buffer.dirty (store no-op on
- *  everything but an actual flip). A commit for a path with no session is a
- *  GHOST -- the tab closed (or the editor unmounted) while a paint poke was
- *  queued, e.g. a font-settled re-measure -- and must NOT resurrect it: the
- *  session was dropped exactly because the buffer is gone. */
-function onEditorCommit(path: string, next: EditorSession): void {
-  if (editorSessionsAtom()[path] === undefined) return;
-  // VIEW-ONLY poke: the session is the SAME object (scroll windowing, the
-  // goto/find strip repaints, the webfont repaint). The map spread, the
-  // tab-dot mirror and the stash schedule all key on session CONTENT --
-  // an identical session changes none of them (a scroll rescheduling the
-  // stash debounce was actively delaying the write). Schedule the render
-  // the windowed slice needs and stop.
-  if (editorSessionsAtom()[path] === next) {
-    render();
-    return;
-  }
-  setSession(path, next);
-}
-
-// ── File ops (create / rename / delete / download) ──────────────────────────
-// The write family's app-side half. Correlation is the settings-editor
-// idiom: an OWN sequence, replies matched against a pending map, unknown
-// ids dropped. One pending record per in-flight op; the reply (success OR
-// refusal) consumes it, so rapid repeats never cross wires. Success
-// refreshes ONLY the affected subtree (one minted listDir, never a
-// whole-tree reopen) and lands the local bookkeeping the op promises (tab
-// follows a rename, tabs die with a delete, the parent expands for a
-// create). Refusals surface the server's honest one-liner on the shared
-// ephemeral toast -- there is no row state to render them into, and the
-// transcript stays clean (the copy-toast precedent, not handleSystemMessage).
-
-/** What a reply must do when it lands. The wire op is named by the id; the
- *  record carries only the follow-through (paths as the user asked). */
-type PendingPathOp =
-  | { kind: "createFile"; path: string; parent: string }
-  | { kind: "createDir"; path: string; parent: string }
-  | { kind: "rename"; from: string; to: string }
-  | { kind: "delete"; path: string; parent: string; isDir: boolean }
-  | { kind: "save"; path: string };
-
-let fileOpSeq = 0;
-const pendingPathOps = new Map<string, PendingPathOp>();
-
-function sendPathOp(requestId: number, send: (id: number) => void, record: PendingPathOp): void {
-  pendingPathOps.set(String(requestId), record);
-  send(requestId);
-}
-
-/** Honest one-liner on the bottom-center toast (copy-toast chrome reused;
- *  the transcript is the wrong home for a failed click). */
-function showOpNotice(text: string): void {
-  showCopyToast(text);
-}
-
-/** The tree lives in absolute POSIX-ish paths (the server's join built
- *  them); parent/child arithmetic stays string-level -- it only ever feeds
- *  resolveSafe, which re-decides everything server-side. */
-const parentOf = (p: string): string => {
-  const i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
-  return i <= 0 ? p : p.slice(0, i);
-};
-const childOf = (dir: string, name: string): string =>
-  `${dir.replace(/[/\\]+$/, "")}/${name}`;
-const underPath = (p: string, dir: string): boolean =>
-  p === dir || p.startsWith(`${dir}/`) || p.startsWith(`${dir}\\`);
-
-/** name-entry validation (New file / New folder / Rename): non-empty, no
- *  separators (a name walks nothing; the server joins zero parents), no
- *  dot-walks. Returns the trimmed name or null (having said the why). */
-function validateEntryName(raw: string | null, parent: string): string | null {
-  if (raw === null) return null; // prompt cancelled
-  const name = raw.trim();
-  if (name === "") {
-    showOpNotice("Name is empty.");
-    return null;
-  }
-  if (name.includes("/") || name.includes("\\")) {
-    showOpNotice("Name cannot contain a path separator.");
-    return null;
-  }
-  if (name === "." || name === "..") {
-    showOpNotice("Name cannot walk the tree.");
-    return null;
-  }
-  // Overwrite check against the CACHED listing when the dir has one (the
-  // common case -- you create next to what you can see). A raced create
-  // still meets the server's "already exists"; the cache is a courtesy,
-  // not an authority.
-  const cached = fileTreeAtom().dirs[parent];
-  if (cached && cached.status === "ok" && cached.entries.some((e) => e.name === name)) {
-    showOpNotice(`already exists: ${name}`);
-    return null;
-  }
-  return name;
-}
-
-/** Refresh ONE dir slot (subtree-only doctrine) and dispatch the minted
- *  listDir. expand=true is the create follow-through ("expand it if
- *  collapsed"). */
-function refreshTreeSubtree(path: string, expand: boolean): void {
-  const { state, fetch } = expand
-    ? expandListedDir(fileTreeAtom(), path)
-    : refreshTreeDir(fileTreeAtom(), path);
-  fileTreeAtom(state);
-  getChat()?.listDir(fetch.requestId, fetch.path);
-}
-
-function runFileTreeMenuAction(
-  action: FileTreeMenuPlanItem["id"],
-  path: string,
-  kind: FileTreeRowKind,
-): void {
-  switch (action) {
-    case "copyPath":
-      // Absolute path on the clipboard (the sessions "copy log file path"
-      // precedent: honest toast, clipboard fallback inside copyText).
-      copyRowValue(path, "Path");
-      return;
-    case "download": {
-      // Plain navigation to the webui /download route (same hidden-anchor
-      // idiom as exportSessionLog; the route checks the token before any
-      // workspace byte). a.download names the save; the server's sanitized
-      // Content-Disposition rides the same basename.
-      const a = document.createElement("a");
-      a.href = `/download/${encodeURIComponent(path)}?token=${encodeURIComponent(getToken() ?? "")}`;
-      a.download = baseName(path);
-      a.style.display = "none";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      return;
-    }
-    case "newFile":
-    case "newFolder": {
-      const isFile = action === "newFile";
-      const raw = prompt(isFile ? `New file in ${baseName(path)}:` : `New folder in ${baseName(path)}:`, "");
-      const name = validateEntryName(raw, path);
-      if (name === null) return;
-      const target = childOf(path, name);
-      const requestId = ++fileOpSeq;
-      sendPathOp(requestId, (id) => (isFile ? getChat()?.createFile(id, target) : getChat()?.createDir(id, target)), {
-        kind: isFile ? "createFile" : "createDir",
-        path: target,
-        parent: path,
-      });
-      return;
-    }
-    case "upload":
-      treeUploadDir = path;
-      if (treeUploadEl !== null) {
-        treeUploadEl.value = "";
-        treeUploadEl.click();
-      }
-      return;
-    case "rename": {
-      const raw = prompt(`Rename ${baseName(path)} to:`, baseName(path));
-      const name = validateEntryName(raw, parentOf(path));
-      if (name === null) return;
-      const target = childOf(parentOf(path), name);
-      if (target === path) return; // same spelling: no op, no noise
-      const requestId = ++fileOpSeq;
-      sendPathOp(requestId, (id) => getChat()?.renamePath(id, path, target), {
-        kind: "rename",
-        from: path,
-        to: target,
-      });
-      return;
-    }
-    case "delete": {
-      // Honest copy: a directory delete IS recursive (the server rm -r's
-      // it -- the confirmation is the user's only warning).
-      const ok = kind === "file"
-        ? confirm(`Delete ${baseName(path)}? This cannot be undone.`)
-        : confirm(`Delete ${baseName(path)} and EVERYTHING inside it? The folder is removed recursively. This cannot be undone.`);
-      if (!ok) return;
-      // Second honest door (editor-core): open tabs under this path with
-      // UNSAVED edits die with it -- said BEFORE the op, not after the
-      // bytes are gone (the reply's close is then unconditional; the file
-      // is already deleted, a refused close would strand a dead row).
-      const sessions = editorSessionsAtom();
-      const dirtyTabs = workbenchStore
-        .get()
-        .tabs.filter((t) => t.kind === "file" && underPath(t.id, path) && sessions[t.id]?.buffer.dirty);
-      if (
-        dirtyTabs.length > 0 &&
-        !confirm(
-          `${dirtyTabs.map((t) => t.label).join(", ")} ${dirtyTabs.length === 1 ? "has" : "have"} unsaved changes -- deleting removes the ${dirtyTabs.length === 1 ? "file" : "files"} AND those edits. Delete anyway?`,
-        )
-      ) {
-        return;
-      }
-      const requestId = ++fileOpSeq;
-      sendPathOp(requestId, (id) => getChat()?.deletePath(id, path), {
-        kind: "delete",
-        path,
-        parent: parentOf(path),
-        isDir: kind !== "file",
-      });
-      return;
-    }
-  }
-}
-
-/** "Upload File" landing: POST the raw bytes to /upload (auth rides the
- *  header). Nothing is overwritten -- validateEntryName says a cached
- *  collision early, the server's "already exists" rides the toast verbatim.
- *  Success re-lists + expands the dir (the create follow-through). */
-async function onTreeUploadPicked(e: Event): Promise<void> {
-  const input = e.currentTarget as HTMLInputElement;
-  const picked = input.files?.[0];
-  input.value = ""; // keep the same file re-pickable after a refusal
-  const dir = treeUploadDir;
-  if (picked === undefined || dir === null) return;
-  const name = validateEntryName(picked.name, dir);
-  if (name === null) return;
-  const target = childOf(dir, name);
-  try {
-    const res = await fetch(`/upload/${encodeURIComponent(target)}`, {
-      method: "POST",
-      headers: { "x-hotdog-token": getToken() ?? "" },
-      body: picked,
-    });
-    if (!res.ok) {
-      const body = (await res.json().catch(() => null)) as { error?: string } | null;
-      showOpNotice(body?.error ?? `upload failed: ${baseName(target)} (${res.status})`);
-      return;
-    }
-    refreshTreeSubtree(dir, true);
-  } catch {
-    showOpNotice(`upload failed: ${baseName(target)} -- server unreachable`);
-  }
-}
-
-/** fileOpResult reply: consume the pending record, then the follow-through.
- *  saveFile's conflict refusal (conflict:true + the fresh mtime, ZERO bytes
- *  written) is the one error that is not a dead end -- it routes into the
- *  reload-vs-overwrite choice below; every other refusal is the server's
- *  honest one-liner on the toast, verbatim. */
-function onFileOpReply(requestId: number | undefined, result: FileOpResultWire): void {
-  const key = requestId !== undefined ? String(requestId) : "";
-  const record = pendingPathOps.get(key);
-  if (record === undefined) return; // stale / foreign / already answered
-  pendingPathOps.delete(key);
-  if (result.error !== undefined && !(result.conflict === true && record.kind === "save")) {
-    showOpNotice(result.error); // the server's line, verbatim
-    if (record.kind === "save") {
-      const s = editorSessionsAtom()[record.path];
-      if (s) setSession(record.path, { ...s, saving: false });
-    }
-    return;
-  }
-  switch (record.kind) {
-    case "save": {
-      const s = editorSessionsAtom()[record.path];
-      if (!s) return; // the buffer died with its tab/reload mid-flight
-      const { session, outcome } = applySaveResult(s, result);
-      if (outcome.type === "saved") {
-        setSession(record.path, session); // clean, dot off, base = NEW mtime
-        // The disk is ahead of every cached byte now (the write's content
-        // was a snapshot, and edits may have landed mid-flight): forget the
-        // viewer cache AND the read meta wholesale, so a reopen re-reads
-        // fresh bytes against a fresh mtime instead of serving stale text
-        // off a base that would fake a conflict.
-        fileViewsAtom(forgetFileViews(fileViewsAtom(), record.path));
-        fileReadMeta.delete(record.path);
-        return;
-      }
-      if (outcome.type === "error") {
-        showOpNotice(outcome.error);
-        setSession(record.path, session);
-        return;
-      }
-      // Conflict. The minimal honest UI is the window.confirm precedent,
-      // BOTH doors named: OK = Overwrite = resend saveFile with the fresh
-      // mtime the refusal carried (the server's pinned flow, no reload
-      // round-trip); Cancel = Reload from disk, which DISCARDS the unsaved
-      // buffer -- said out loud, no silent third door.
-      setSession(record.path, session);
-      const overwrite = confirm(
-        `${outcome.error} Overwrite the file on disk with the editor's contents? Cancel reloads the file from disk and DISCARDS your unsaved edits.`,
-      );
-      if (overwrite) {
-        const cur = editorSessionsAtom()[record.path];
-        if (cur) setSession(record.path, { ...cur, baseMtimeMs: outcome.mtimeMs });
-        requestSave(record.path);
-      } else {
-        dropSession(record.path);
-        onFileReload(record.path, true);
-      }
-      return;
-    }
-    case "createFile":
-      refreshTreeSubtree(record.parent, true);
-      // The empty file opens in the workbench; the read answers honestly on
-      // a zero-byte file and the editor seam opens it as an empty buffer.
-      onOpenFilePath(record.path);
-      return;
-    case "createDir":
-      refreshTreeSubtree(record.parent, true);
-      return;
-    case "rename": {
-      // The tree forgets the old spelling and re-lists BOTH affected dirs
-      // (they differ when the rename crossed one -- still subtree-only).
-      let state = forgetTreePath(fileTreeAtom(), record.from);
-      const fetches: TreeFetch[] = [];
-      const fromParent = parentOf(record.from);
-      const toParent = parentOf(record.to);
-      let r = refreshTreeDir(state, fromParent);
-      state = r.state;
-      fetches.push(r.fetch);
-      if (toParent !== fromParent) {
-        r = refreshTreeDir(state, toParent);
-        state = r.state;
-        fetches.push(r.fetch);
-      }
-      fileTreeAtom(state);
-      dispatchTreeFetches(fetches);
-      // Tab identity FOLLOWS the file: the tab is re-pointed in place (same
-      // strip slot, new label), and the viewer entry moves with it.
-      workbenchStore.retarget(record.from, record.to, baseName(record.to));
-      fileViewsAtom(retargetFileView(fileViewsAtom(), record.from, record.to));
-      // The editor session follows too (dirty text survives, the dot rides
-      // the retargeted tab untouched, and the next save targets the NEW
-      // path). A save in flight for the OLD spelling must follow the SAME
-      // way the session did: its pending record still names record.from, so
-      // its reply would resolve editorSessionsAtom()[from] to the vacated
-      // slot, miss, and leave `saving` stuck true on the moved session --
-      // the gate then silently refuses every later Ctrl+S. Rewriting the
-      // record to record.to lands the reply on the moved session, which
-      // clears the gate (and a conflict there offers both doors on the NEW
-      // path, the buffer's base unchanged across a pure rename).
-      const sessions = editorSessionsAtom();
-      const moved = sessions[record.from];
-      if (moved !== undefined) {
-        const rest = { ...sessions };
-        delete rest[record.from];
-        editorSessionsAtom({ ...rest, [record.to]: { ...moved, path: record.to } });
-      }
-      for (const [id, pending] of pendingPathOps) {
-        if (pending.kind === "save" && pending.path === record.from) {
-          pendingPathOps.set(id, { ...pending, path: record.to });
-        }
-      }
-      const meta = fileReadMeta.get(record.from);
-      if (meta !== undefined) {
-        fileReadMeta.delete(record.from);
-        fileReadMeta.set(record.to, meta);
-      }
-      // The stash follows the file like the session and the meta do.
-      editorStash.move(record.from, record.to);
-      return;
-    }
-    case "delete": {
-      let state = forgetTreePath(fileTreeAtom(), record.path);
-      const r = refreshTreeDir(state, record.parent);
-      fileTreeAtom(r.state);
-      getChat()?.listDir(r.fetch.requestId, r.fetch.path);
-      // Tabs the delete killed: the file itself, or everything under the
-      // deleted dir. The dirty tabs were confirmed BEFORE the op shipped
-      // (you cannot un-delete), so the close here is unconditional -- and
-      // their sessions die with them.
-      for (const t of workbenchStore.get().tabs) {
-        if (t.kind === "file" && underPath(t.id, record.path)) {
-          dropSession(t.id);
-          fileReadMeta.delete(t.id);
-          workbenchStore.close(t.id);
-        }
-      }
-      fileViewsAtom(forgetFileViews(fileViewsAtom(), record.path));
-      return;
-    }
-  }
-}
-
-/** Tree-row menu (ContextMenu idiom: the app owns the atom + focus-return,
- *  the rows hand over (event, path, el, kind); the viewer has no menu by
- *  design). The grammar comes from fileTreeMenuPlan (root/dir/file).
- *  "Quote into composer" stays DEFERRED: no composer-insert seam exists
- *  (draft.ts is persistence-only, chat.ts owns the socket, the textarea is
- *  app-internal), so wiring it here would be surgery on app.tsx's #chat-input
- *  -- see the phase notes. */
-function onFilePathMenu(
-  e: MouseEvent | KeyboardEvent,
-  path: string,
-  rowEl: HTMLElement,
-  kind: FileTreeRowKind,
-): void {
-  const { x, y } = rowMenuPoint(e, rowEl);
-  const items: ContextMenuItem[] = fileTreeMenuPlan(kind).map((plan) => ({
-    label: plan.label,
-    ...(plan.danger ? { danger: true } : {}),
-    onSelect: () => {
-      dismissContextMenu();
-      runFileTreeMenuAction(plan.id, path, kind);
-    },
-  }));
-  contextMenuAtom({ x, y, items });
-  armContextMenu(rowEl);
-}
-
 // ── Chat wiring ─────────────────────────────────────────────────────────────
 
 function startChat(): void {
@@ -2057,27 +867,11 @@ function startChat(): void {
       getChat()!.listSessions();
       getChat()!.listProfiles();
       clearLogView();
-      // Restored "file" tabs (init's sessionStorage seed, or a login landing
-      // after boot) read their first page the moment the wire is alive:
-      // ensureFileView fetches only unseen paths, so loaded tabs are a
-      // zero-traffic no-op. chat.ts drops pre-OPEN frames, so this is THE
-      // attach-time dispatch point.
-      for (const tab of workbenchStore.get().tabs) {
-        if (tab.kind === "file") ensureFileView(tab.id);
-        else if (tab.kind === "files" && fileTreeAtom().roots === null) {
-          // A restored tree tab on a page that has NEVER listed: activation
-          // was the re-request, so run the open/refresh machinery now. A
-          // session that already listed rides its cache -- no surprise
-          // re-requests on re-attach.
-          onTreeRefresh();
-        }
-      }
-      // The restored rail's tree open (see attachOpensTree): covers editor
-      // mode and the pinned rail the tab loop above cannot see.
-      if (attachOpensTree(fileTreeAtom(), editorModeAtom() || workbenchTreePinnedAtom())) onTreeRefresh();
-      // The restored ACTIVE file re-marks its tree row the moment the wire
-      // is alive (the reveal's listDirs ride the same attach-time point).
-      syncTreeToActiveTab();
+      // The moment the wire is alive: attach-time file dispatch (restored
+      // tabs' first pages, the rail's tree re-request, the active-file tree
+      // re-mark). The layout read (editor mode / pinned tree rail) rides in;
+      // the machinery is files.ts's.
+      dispatchAttachTimeFetches(editorModeAtom() || workbenchTreePinnedAtom());
     },
     onSessionsUpdate: (sessions) => {
       // The display pointer must not move here: the socket stays attached to
@@ -2168,7 +962,7 @@ function startChat(): void {
     onEditConfigList,
     onListDir: onListDirReply,
     onReadFile: onReadFileReply,
-    onFileOp: onFileOpReply,
+    onFileOp: (id, res) => onFileOpReply(id, res, ensureWorkbenchVisible),
     onAuthFailure: handleAuthFailure,
     onWorkingMapChange: () => {
       // Re-poll so the sidebar's per-session working indicators refresh.
@@ -3112,7 +1906,7 @@ function App() {
           onCancel={onCancelSession}
           onViewLog={(id) => getChat()?.viewLog(id)}
           onOpenTask={(_id, task) => openTaskRow(task)}
-          onTaskMenu={(e, t, rowEl) => onSubagentMenu(e, t, rowEl, revealTaskRunDir)}
+          onTaskMenu={(e, t, rowEl) => onSubagentMenu(e, t, rowEl, (p) => revealTaskRunDir(p, ensureWorkbenchVisible))}
           onToggleSubagents={onToggleSubagents}
           tasks={allTasks}
           subagentsCollapsed={subagentsCollapsedAtom()}
@@ -3655,7 +2449,7 @@ function App() {
           fileTree={{
             tree: fileTree,
             onToggleDir: onTreeToggleDir,
-            onOpenFile: onOpenFilePath,
+            onOpenFile: (path: string) => onOpenFilePath(path, ensureWorkbenchVisible),
             onRefresh: onTreeRefresh,
             onContextMenu: onFilePathMenu,
           }}
@@ -3682,7 +2476,7 @@ function App() {
                     override={view?.lang}
                     onLang={onFileViewLang}
                     showWs={showWs}
-                    onCommit={onEditorCommit}
+                    onCommit={(path, session) => onEditorCommit(path, session, render)}
                     onSave={requestSave}
                     onReload={onFileReload}
                     onToggleWs={onToggleWhitespace}
@@ -3911,12 +2705,8 @@ async function init(): Promise<void> {
     workbenchTreePinnedAtom,
     workbenchSizeAtom,
     editorModeAtom,
-    settingsAtom,
-    fileTreeAtom,
-    fileViewsAtom,
-    editorSessionsAtom,
-    whitespaceOnAtom,
-    stashQuotaAtom,
+    ...settingsAtoms,
+    ...filesAtoms,
     themeIdAtom,
     themeEditorAtom,
   ]);

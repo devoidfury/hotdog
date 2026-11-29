@@ -13,14 +13,14 @@ import {
   IconThinking,
   IconWorkbench,
 } from "./icons.tsx";
-import { reactiveState, effect, shortId, copyText, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH, LOGS_DEFAULT_HEIGHT, LOGS_MIN_HEIGHT, LOGS_MAX_HEIGHT, LOGS_VIEWPORT_RESERVE, WORKBENCH_MIN_WIDTH, WORKBENCH_MAX_WIDTH, WORKBENCH_DEFAULT_WIDTH, WORKBENCH_TREE_PIN_MIN_WIDTH, WORKBENCH_VIEWER_MIN_WIDTH, CHAT_DOCK_MIN_WIDTH, EDITOR_DOCK_DEFAULT_WIDTH, EDITOR_DOCK_MIN_WIDTH, EDITOR_DOCK_MAX_WIDTH, TREE_COL_MIN_WIDTH, TREE_COL_MAX_WIDTH, TREE_COL_DEFAULT_WIDTH } from "./utils.ts";
+import { reactiveState, effect, copyText, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH, LOGS_DEFAULT_HEIGHT, LOGS_MIN_HEIGHT, LOGS_MAX_HEIGHT, LOGS_VIEWPORT_RESERVE, WORKBENCH_MIN_WIDTH, WORKBENCH_MAX_WIDTH, WORKBENCH_DEFAULT_WIDTH, WORKBENCH_TREE_PIN_MIN_WIDTH, WORKBENCH_VIEWER_MIN_WIDTH, CHAT_DOCK_MIN_WIDTH, EDITOR_DOCK_DEFAULT_WIDTH, EDITOR_DOCK_MIN_WIDTH, EDITOR_DOCK_MAX_WIDTH, TREE_COL_MIN_WIDTH, TREE_COL_MAX_WIDTH, TREE_COL_DEFAULT_WIDTH } from "./utils.ts";
 import { createPanelResize, decodeCollapsed, encodeCollapsed } from "./panel-resize.ts";
 import { createChat } from "./chat/chat.ts";
 import { getChat, setChat, getToken, setToken } from "./session.ts";
 import { domRef, attachChatInput, chatInputEl, messageListRef, inputAreaRef, messageListEl, inputAreaEl } from "./dom-refs.ts";
 import { classifyFence, fenceGlyph, fenceTitle } from "./fence-chip.tsx";
 import { composerForView, ATTACHED_VIEW } from "./chat/chat-view-state.ts";
-import { normalizeLogListCursor, type CompletionItem, type LogsListWindowMeta } from "./chat/chat-messages.ts";
+import { type CompletionItem } from "./chat/chat-messages.ts";
 import {
   LoginScreen,
   focusLoginInput,
@@ -58,24 +58,64 @@ import {
   type ThemeEditorState,
 } from "./settings/theme-view.tsx";
 import { loadAttachments, saveAttachments, type PendingAttachment } from "./composer/attachment-store.ts";
-import { Sidebar, ContextMenu, clampMenuAnchor, scrollHitIntoView, logsListNearBottom, type ContextMenuItem, type ContextMenuState, type SessionInfo, type LogInfo, type SearchState } from "./sidebar/sessions.tsx";
+import { Sidebar, ContextMenu, type ContextMenuItem, type SessionInfo } from "./sidebar/sessions.tsx";
 import { Combobox, ComboboxPopup, comboboxAtom } from "./combobox.tsx";
 import {
-  compareLogRowsDesc,
   imageInlineMime,
   type ConfigKeyEditWire,
   type ConfigSnapshotResultWire,
   type EditConfigListResultWire,
   type FileOpResultWire,
   type ListDirResultWire,
-  type LogListCursorWire,
   type ReadFileResultWire,
-  type SearchHitWire,
   type SetConfigKeyResultWire,
   type TaskInfoWire,
   type TaskControlWire,
 } from "@extensions/websocket/protocol.ts";
-import { chipLabel, openTargetFor } from "./sidebar/subagents.tsx";
+import { chipLabel } from "./sidebar/subagents.tsx";
+import { applyPinnedFlags, dropPinnedId, pinnedIdsAtom, pinsAtoms } from "./sidebar/pins.ts";
+import {
+  activeLogIdAtom,
+  applyLogsFrame,
+  clearLogView,
+  dropHeldRow,
+  heldLogsCursor,
+  logWindowAtoms,
+  logsAtom,
+  mergeLogRows,
+  onCloseLogView,
+  onCloseSubagentView,
+  onLogsListScroll,
+  onOlderLogsPage,
+  onTakeOverPeek,
+  resetLogsOlderState,
+} from "./sidebar/log-window.ts";
+import {
+  closeSearch,
+  closeSearchFromUi,
+  onActivateHit,
+  onSearchKeydown,
+  onSearchQuery,
+  onSearchResults,
+  openSearch,
+  searchAtom,
+  searchAtoms,
+  searchInputRef,
+} from "./sidebar/search-panel.ts";
+import {
+  armContextMenu,
+  contextMenuAtom,
+  contextMenuRef,
+  copyRowValue,
+  dismissContextMenu,
+  onLogMenu,
+  onSessionMenu,
+  onSubagentMenu,
+  openTaskRow,
+  rowMenuAtoms,
+  rowMenuPoint,
+  showCopyToast,
+} from "./sidebar/row-menus.ts";
 import {
   persistWorkbenchTabs,
   seedWorkbenchStoreFromStorage,
@@ -167,60 +207,7 @@ type Screen = "login" | "main";
 
 const screenAtom = reactiveState<Screen>("login");
 const sessionsAtom = reactiveState<SessionInfo[]>([]);
-const logsAtom = reactiveState<LogInfo[]>([]);
 
-// RECENT LOGS lazy window (server seam: handlers-logs.ts coldLogsPayload /
-// handleLoadOlderLogs). The newest LOGS_LISTED frame attests the seam
-// (hasOlder + the exclusive cursor); older pages this pane pulled ride
-// below the head in arrival order, deduped by id. ONE page in flight --
-// the reply's requestId settles the slot (the searchLogs doctrine), a base
-// frame (reconnect, setPinned/dismiss broadcast) re-attests and frees it.
-// Plain lets, not atoms: every mutation lands together with a logsAtom()
-// write, and the render reads only logsAtom.
-let logsOlderWindow: LogsListWindowMeta = { hasOlder: false, olderCursor: null, pinnedIds: new Set() };
-let logsOlderRows: LogInfo[] = [];
-let logsOlderInFlight: number | null = null;
-let logsOlderReqSeq = 0;
-
-/** Forget every held older row (auth teardown / window re-attestation from
- *  scratch). */
-function resetLogsOlderState(): void {
-  logsOlderWindow = { hasOlder: false, olderCursor: null, pinnedIds: new Set() };
-  logsOlderRows = [];
-  logsOlderInFlight = null;
-}
-
-/** The newest row the pane holds = the `since` position for a delta-cost
- *  listLogs refresh (rows strictly newer than this are exactly the ones
- *  the client cannot already have; the pinned tail copies and held pages
- *  are older by construction, and the walk order is the shared
- *  compareLogRowsDesc). Empty list -> no cursor -> chat.ts keeps the bare
- *  full-frame request. */
-function heldLogsCursor(): LogListCursorWire | null {
-  let newest: LogInfo | null = null;
-  for (const r of logsAtom()) {
-    if (newest === null || compareLogRowsDesc(r, newest) < 0) newest = r;
-  }
-  return newest === null ? null : { lastActivityAt: newest.lastActivityAt, id: newest.id };
-}
-
-/** The cold list's ONE merge rule (every write to logsAtom walks it): a
- *  re-shipped id REPLACES its held row in place -- the fresh copy owns it, ts
- *  included -- and a genuinely-new row enters at its compareLogRowsDesc
- *  position, never re-anchored at the head (a delta's `pinnedLogs` copy of an
- *  old pinned tail row has no business above rows newer than it). Map insertion
- *  order holds the slots, the stable sort re-derives every position from the
- *  fresh data, and the result is total DESC -- the order the targeted demote
- *  INSERT reads. The paging seam survives the re-sort because it is not an
- *  index: logsOlderRows keeps the pages and olderCursor is a value
- *  {lastActivityAt, id}, so a page still asks for rows strictly older than it. */
-function mergeLogRows(held: LogInfo[], incoming: LogInfo[]): LogInfo[] {
-  const byId = new Map(held.map((r) => [r.id, r]));
-  for (const r of incoming) byId.set(r.id, r);
-  return [...byId.values()].sort(compareLogRowsDesc);
-}
-const activeLogIdAtom = reactiveState<string | null>(null);
-const contextMenuAtom = reactiveState<ContextMenuState | null>(null);
 
 // The version-skew banner's dismissal. Per page-load on purpose -- a
 // fresh reload re-attests the handshake and re-raises the banner if the
@@ -249,151 +236,11 @@ const liveAnnounceAtom = reactiveState<string>("");
 let liveStopped = false;
 let liveFailed = false;
 
-// Sidebar full-text search (see sessions.tsx SearchPanel + the searchLogs WS
-// round-trip). One atom; every handler replaces the object wholesale. `open`
-// swaps the two sidebar lists for the panel. The input is uncontrolled: its
-// DOM node is stable across renders (unlike the tree), so keystrokes never
-// rebuild it; query mirrors into the atom for the highlight/results only.
-const searchAtom = reactiveState<SearchState>({ open: false, query: "", pending: false, results: null });
 
 // Settings viewer (settings button in the chat header): the panel state + request-id
 // doctrine live in settings/panel.tsx (pure functions); every open/refresh
 // re-fetches with a fresh requestId and stale replies drop by id.
 const settingsAtom = reactiveState<SettingsPanelState>(initialSettingsPanelState);
-
-// Debounce + request-id for the search round-trip. searchReqId bumps on every
-// query edit (invalidating any in-flight reply) AND when a request fires, so a
-// late server reply carrying an older id is dropped in onSearchResults.
-const SEARCH_DEBOUNCE_MS = 250;
-let searchDebounce: ReturnType<typeof setTimeout> | null = null;
-let searchReqId = 0;
-
-function cancelSearchDebounce(): void {
-  if (searchDebounce !== null) {
-    clearTimeout(searchDebounce);
-    searchDebounce = null;
-  }
-}
-
-function openSearch(): void {
-  if (searchAtom().open) return;
-  searchAtom({ ...searchAtom(), open: true });
-  // Focus once the panel has rendered (the atom's render microtask is already
-  // queued ahead of this one, so the input element exists by the time we run).
-  queueMicrotask(() => searchInputEl?.focus());
-}
-
-function closeSearch(): void {
-  cancelSearchDebounce();
-  searchReqId++; // drop any in-flight reply for the query we're abandoning
-  searchAtom({ open: false, query: "", pending: false, results: null });
-}
-
-/**
- * The panel unmounts its input (and the hit rows), so every UI close must
- * hand focus somewhere on purpose -- <body> is not an option (audit keyboard
- * pass: Escape dropped focus). The header chip is the dialog's opener, so it
- * is the default receiver. getElementById: the chip lives inside the Sidebar
- * tree, out of this module's ref reach.
- */
-function refocusSearchChip(): void {
-  document.getElementById("search-btn")?.focus();
-}
-
-/** A user closing the dialog (the ✕ button or the chip toggle) lands focus
- *  back on the chip. Escape has its own path (onSearchKeydown); activation
- *  hands focus to the revealed row instead (onActivateHit). The auth-failure
- *  teardown deliberately stays on bare closeSearch. */
-function closeSearchFromUi(): void {
-  closeSearch();
-  refocusSearchChip();
-}
-
-function sendSearch(query: string): void {
-  const q = query.trim();
-  if (q === "") return;
-  searchReqId++;
-  searchAtom({ ...searchAtom(), pending: true });
-  getChat()?.searchLogs(q, searchReqId);
-}
-
-function onSearchQuery(text: string): void {
-  cancelSearchDebounce();
-  searchReqId++; // any in-flight reply is now stale
-  const q = text.trim();
-  if (q === "") {
-    searchAtom({ ...searchAtom(), query: text, pending: false, results: null });
-    return;
-  }
-  searchAtom({ ...searchAtom(), query: text, pending: true });
-  searchDebounce = setTimeout(() => {
-    searchDebounce = null;
-    sendSearch(text);
-  }, SEARCH_DEBOUNCE_MS);
-}
-
-function onSearchKeydown(e: KeyboardEvent): void {
-  if (e.key === "Escape") {
-    closeSearch();
-    // Escape leaves the dialog the way it entered: back on the chip.
-    refocusSearchChip();
-    return;
-  }
-  if (e.key === "Enter") {
-    e.preventDefault();
-    cancelSearchDebounce();
-    sendSearch(searchAtom().query);
-  }
-}
-
-function onActivateHit(hit: SearchHitWire): void {
-  // NO hit ever attaches. A LIVE hit opens a read-only PEEK at that
-  // session's history (viewLog reads the durable log by id; the socket keeps
-  // its own session and the composer stays locked); a COLD hit opens the
-  // same read as OBSERVING. The hit's query rides as the seek needle: the
-  // peek pages the loadOlder seam until the matched message renders, then
-  // scrolls it into view with a transient flash -- and if the history runs
-  // out first (compacted away), the banner says so instead of quietly
-  // showing the head.
-  const query = searchAtom().query;
-  if (hit.live) {
-    getChat()?.peekSession(hit.logId, query);
-    closeSearch();
-    // Focus: the chip stands in immediately (the panel unmounts; <body> is
-    // not an option), and the peek's arrival upgrades the handoff to the
-    // Take over claim (see onLogViewed). If the read never lands, the chip
-    // keeps the focus it was given -- Escape's own handoff.
-    queueMicrotask(() => refocusSearchChip());
-    return;
-  }
-  // A cold hit's row lives in the log list: a collapsed section has no
-  // scroll box to reveal it in, so expand first (the height the user left
-  // is already stored; expand just shows it).
-  if (logsPanel.collapsed()) logsPanel.toggle();
-  getChat()?.viewLog(hit.logId, query);
-  closeSearch();
-  // Reveal and focus the sidebar row as before (the read-only observe pane
-  // has no action of its own): closing search re-mounts the lists, and the
-  // hit row that was just clicked unmounted with the panel. closeSearch's
-  // atom render is already queued ahead of this microtask (the openSearch
-  // focus idiom), so the rows exist by the time we look. Missing row (log
-  // deleted mid-click) is quiet for the scroll and falls back to the chip.
-  queueMicrotask(() => {
-    const row = scrollHitIntoView(document, false, hit.logId);
-    if (row) row.focus();
-    else refocusSearchChip();
-  });
-}
-
-function onSearchResults(
-  requestId: number | undefined,
-  query: string,
-  results: SearchHitWire[],
-): void {
-  if (requestId !== searchReqId) return; // stale: a newer query superseded it
-  cancelSearchDebounce();
-  searchAtom({ ...searchAtom(), pending: false, query, results });
-}
 
 // ── Settings viewer ─────────────────────────────────────────────────────────
 
@@ -799,7 +646,6 @@ function dismissCompletion(): void {
 let mounted: Mounted | null = null;
 let stopChatEffects: (() => void) | null = null;
 
-let contextMenuEl: HTMLDivElement | null = null;
 let fileInputEl: HTMLInputElement | null = null;
 // Upload picker for the file tree's "Upload File": one hidden input serves
 // every row; treeUploadDir holds the clicked dir until the pick lands
@@ -807,13 +653,6 @@ let fileInputEl: HTMLInputElement | null = null;
 let treeUploadEl: HTMLInputElement | null = null;
 let treeUploadDir: string | null = null;
 
-// Search input (sidebar). Uncontrolled: value lives in the DOM node, the atom
-// only mirrors it for highlight/results. Stable ref identity so the node is
-// never re-mounted (and focus preserved) across renders.
-let searchInputEl: HTMLInputElement | null = null;
-const searchInputRef = domRef<HTMLInputElement>((el) => {
-  searchInputEl = el;
-});
 
 // pagehide fires reliably everywhere modern; beforeunload only as the legacy
 // fallback so an unload still flushes a pending draft save.
@@ -937,9 +776,6 @@ const chatInputRef = domRef<HTMLTextAreaElement>((el) => {
     window.removeEventListener("drop", swallowFileDrop);
   }
 });
-const contextMenuRef = domRef<HTMLDivElement>((el) => {
-  contextMenuEl = el;
-});
 const fileInputRef = domRef<HTMLInputElement>((el) => {
   fileInputEl = el;
 });
@@ -1029,548 +865,7 @@ function activateToken(newToken: string): void {
   screenAtom("main");
 }
 
-// ── Log view ────────────────────────────────────────────────────────────────
 
-function clearLogView(): void {
-  activeLogIdAtom(null);
-  // The named view state follows the close optimistically (same as the old
-  // activeLogId mirror): the click's target is the ATTACHED session, and
-  // the re-attach re-attests everything.
-  getChat()?.clearView();
-  // Remove the active-log highlight.
-  getChat()?.listLogs(heldLogsCursor());
-}
-
-function onCloseLogView(): void {
-  clearLogView();
-  // Re-switching to the same session makes the server replay history. This
-  // is ALSO the peek-close action: the peek never moved the socket, so
-  // sessionIdAtom() is the session to return to, and the re-attach flips
-  // the view state back to attached.
-  const currentSessionId = getChat()?.sessionIdAtom();
-  if (currentSessionId && getChat()) {
-    getChat()!.switchSession(currentSessionId);
-  }
-}
-
-/** CLAIM the peeked session (the banner's explicit action): chat.takeOver()
- *  performs exactly what a normal attach does (one switchSession + the
- *  sidebar refresh), is guarded to peeking mode, and cannot double-fire
- *  while the attach is in flight. */
-function onTakeOverPeek(): void {
-  getChat()?.takeOver();
-}
-
-/** Leave the worker-session view: back to the delegating manager (the
- *  standard attach switch replays its transcript). Engine-spawned workers
- *  have no manager session (null parent) -- the honest fallback re-switches
- *  in place: a refresh of a view with nowhere to go back to. */
-function onCloseSubagentView(): void {
-  const currentSessionId = getChat()?.sessionIdAtom();
-  if (!currentSessionId) return;
-  getChat()?.switchSession(getChat()!.sessionParentAtom() ?? currentSessionId);
-}
-
-// ── Context menus ───────────────────────────────────────────────────────────
-
-// The row that opened the current menu: dismissContextMenu's focus-return
-// target (the menu itself is keyboard-operated via roles + arrow traversal).
-let contextMenuTriggerEl: HTMLElement | null = null;
-
-function dismissContextMenu(): void {
-  const trigger = contextMenuTriggerEl;
-  contextMenuTriggerEl = null;
-  // Focus-return (audit 1.2): the menu holds focus from the moment it opens
-  // (armContextMenu), so if it is still inside the menu at teardown --
-  // Escape, Enter/Space activation, or a mouse click elsewhere -- focus goes
-  // back to the row that opened it (when that row still exists) instead of
-  // dropping to <body>. A mousedown-outside onto a focusable control is
-  // unaffected: the browser's own focus handling runs after this listener.
-  if (
-    trigger &&
-    trigger.parentNode &&
-    contextMenuEl &&
-    contextMenuEl.contains(document.activeElement as unknown as Node)
-  ) {
-    trigger.focus();
-  }
-  contextMenuAtom(null);
-}
-
-/**
- * Anchor for a freshly built menu. A pointing event (the pointer
- * contextmenu, or a click on the row's visible menu button) carries client
- * coordinates; the keyboard paths (the row's Menu-key/Shift-F10 handler, and
- * the keyboard-fired contextmenu event) carry none -- anchor at the row's
- * rect, falling back to the origin when there is no layout to measure.
- */
-function rowMenuPoint(e: MouseEvent | KeyboardEvent, rowEl: HTMLElement): { x: number; y: number } {
-  const pointing = e.type === "contextmenu" || e.type === "click";
-  const mx = pointing ? (e as MouseEvent).clientX ?? 0 : 0;
-  const my = pointing ? (e as MouseEvent).clientY ?? 0 : 0;
-  if (mx || my) return { x: mx, y: my };
-  const r = rowEl?.getBoundingClientRect?.();
-  return r ? { x: r.left + 12, y: r.bottom + 2 } : { x: 0, y: 0 };
-}
-
-/**
- * Arm a menu that was just put on the atom: remember the opening row for
- * dismissContextMenu's focus-return, and move focus to the first item once
- * the menu has rendered (openSearch's queueMicrotask idiom: the atom's
- * render microtask was queued by its setter before this one runs). Every
- * open takes focus so a keyboard-opened menu is immediately operable -- its
- * items sit at tabindex="-1", out of Tab's way by design.
- */
-function armContextMenu(rowEl: HTMLElement): void {
-  contextMenuTriggerEl = rowEl;
-  queueMicrotask(() => {
-    const el = contextMenuEl;
-    const menu = contextMenuAtom();
-    if (el && menu) {
-      // Keep the whole box on screen (owner: menus opened near the bottom
-      // rendered offscreen). position:fixed, so the rect shares the viewport
-      // origin. Clamp and correct the ANCHOR ON THE ATOM, not just the
-      // style: ContextMenu re-applies style from state on every coalesced
-      // render, so a style-only nudge gets undone by the next payload
-      // refresh -- the box jumps back offscreen (owner, 2026-11-09). The
-      // style write stays for a flash-free first frame; the atom write is
-      // what makes it durable.
-      const r = el.getBoundingClientRect();
-      const c = clampMenuAnchor(
-        r.left,
-        r.top,
-        r.width,
-        r.height,
-        window.innerWidth,
-        window.innerHeight,
-      );
-      if (c.left !== menu.x || c.top !== menu.y) {
-        el.style.left = `${c.left}px`;
-        el.style.top = `${c.top}px`;
-        contextMenuAtom({ ...menu, x: c.left, y: c.top });
-      }
-    }
-    contextMenuEl?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-  });
-}
-
-// ── Row pins (server-persisted) ─────────────────────────────────────────────
-// Pins live on the server (src/extensions/websocket/pin-store.ts) and ride
-// both list payloads as a per-row `pinned` flag; pinnedIdsAtom hydrates
-// from those flags (no localStorage, no client-side prune). The menu toggle
-// flips the atom optimistically and sends C2S setPinned; the server's
-// broadcast reconciles every tab, and a refused flip reverts on the next
-// payload. Pinned rows sort above unpinned ones within their section (see
-// sessions.tsx sortPinned).
-
-const pinnedIdsAtom = reactiveState<Set<string>>(new Set());
-
-/** Rehydrate pin marks from a list payload: the flags on the rows present
- *  win outright, so this tab's optimistic flips reconcile and other tabs'
- *  changes land. Rows absent from a payload are left alone (they belong to
- *  the other list); rows that died are dropped by the delete broadcasts. */
-function applyPinnedFlags(rows: Array<{ id: string; pinned?: boolean }>): void {
-  const current = pinnedIdsAtom();
-  const next = new Set(current);
-  for (const row of rows) {
-    if (row.pinned === true) next.add(row.id);
-    else next.delete(row.id);
-  }
-  if (next.size !== current.size || [...next].some((id) => !current.has(id))) {
-    pinnedIdsAtom(next);
-  }
-}
-
-/** A LOGS_LISTED frame (full or delta) ships the COMPLETE cold-pin truth
- *  (`pinnedLogs`), so a mark this frame cannot account for was unpinned
- *  (here or in another tab) -- sweep ALL marks, not just the visible rows:
- *  the row that lost its pin also left the head, and a mark left behind
- *  would badge the row the next page ships. A row's own flag counts (the
- *  head copy of an attested pin), and live ids never get swept -- their
- *  marks ride the SESSIONS payload, which may land after this frame.
- *  (The logPins push is the cheaper wholesale re-derive; this is the
- *  base/delta-frame path over a partial row set.) */
-function sweepPinMarks(frameRows: LogInfo[], attestedColdPins: ReadonlySet<string>): void {
-  const liveIds = new Set(sessionsAtom().map((s) => s.id));
-  const attested = new Set(attestedColdPins);
-  for (const r of frameRows) if (r.pinned === true) attested.add(r.id);
-  const pinMarks = pinnedIdsAtom();
-  const stale = [...pinMarks].filter((id) => !attested.has(id) && !liveIds.has(id));
-  if (stale.length > 0) {
-    const next = new Set(pinMarks);
-    for (const id of stale) next.delete(id);
-    pinnedIdsAtom(next);
-  }
-}
-
-/** Forget a pin whose row just died (sessionDeleted / logDeleted). */
-function dropPinnedId(id: string): void {
-  const current = pinnedIdsAtom();
-  if (!current.has(id)) return;
-  const next = new Set(current);
-  next.delete(id);
-  pinnedIdsAtom(next);
-}
-
-function togglePinned(id: string): void {
-  const pinned = !pinnedIdsAtom().has(id);
-  const next = new Set(pinnedIdsAtom());
-  if (pinned) next.add(id);
-  else next.delete(id);
-  pinnedIdsAtom(next);
-  getChat()?.setPinned(id, pinned);
-}
-
-// ── Row menu shared actions ─────────────────────────────────────────────────
-
-let copyToastTimer: ReturnType<typeof setTimeout> | null = null;
-
-/**
- * Ephemeral bottom-center confirmation (#copy-toast). Deliberately NOT
- * messageList.handleSystemMessage: that appends into the transcript, and a
- * "Copied" bubble must not land in an open cold-log window (Feature B).
- */
-function showCopyToast(text: string): void {
-  let toast = document.getElementById("copy-toast");
-  if (!toast) {
-    toast = document.createElement("div");
-    toast.id = "copy-toast";
-    toast.className = "copy-toast";
-    document.body.appendChild(toast);
-  }
-  toast.textContent = text;
-  toast.classList.add("visible");
-  if (copyToastTimer) clearTimeout(copyToastTimer);
-  copyToastTimer = setTimeout(() => {
-    toast?.classList.remove("visible");
-    copyToastTimer = null;
-  }, 1800);
-}
-
-function copyRowValue(text: string, label: string): void {
-  void copyText(text).then((ok) => {
-    showCopyToast(ok ? `${label} copied` : "Copy failed: clipboard unavailable");
-  });
-}
-
-/**
- * Raw JSONL download through the webui server's /export route. A plain
- * navigation (hidden anchor) cannot carry the x-hotdog-token header, so the
- * session token rides the query string; the route checks it with exactly the
- * /verify validation. The attachment Content-Disposition means the click
- * downloads instead of navigating.
- */
-function exportSessionLog(id: string): void {
-  const a = document.createElement("a");
-  a.href = `/export/${encodeURIComponent(id)}?token=${encodeURIComponent(getToken() ?? "")}`;
-  a.download = `${id}.jsonl`;
-  a.style.display = "none";
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-}
-
-/** Pin/Unpin toggle, one per row grammar, leading the menu. */
-function pinMenuItem(id: string): ContextMenuItem {
-  return {
-    label: pinnedIdsAtom().has(id) ? "Unpin" : "Pin",
-    onSelect: () => {
-      togglePinned(id);
-      dismissContextMenu();
-    },
-  };
-}
-
-/** Shared tail: copy id, copy path (hidden when the server omitted it), export. */
-function rowMenuTail(id: string, logPath: string | undefined): ContextMenuItem[] {
-  return [
-    {
-      label: "Copy session id",
-      onSelect: () => {
-        copyRowValue(id, "Session id");
-        dismissContextMenu();
-      },
-    },
-    ...(logPath
-      ? [
-          {
-            label: "Copy log file path",
-            onSelect: () => {
-              copyRowValue(logPath, "Log file path");
-              dismissContextMenu();
-            },
-          },
-        ]
-      : []),
-    {
-      label: "Export",
-      onSelect: () => {
-        exportSessionLog(id);
-        dismissContextMenu();
-      },
-    },
-  ];
-}
-
-function onSessionMenu(e: MouseEvent | KeyboardEvent, s: SessionInfo, rowEl: HTMLElement): void {
-  const displayName = s.title || s.profile || "default";
-  const isWorking = getChat()?.sessionWorkingMap.get(s.id) ?? false;
-  const { x, y } = rowMenuPoint(e, rowEl);
-  contextMenuAtom({
-    x,
-    y,
-    items: [
-      pinMenuItem(s.id),
-      ...(isWorking
-        ? [
-            {
-              label: "Stop",
-              // The same availability and the same handler as the row's
-              // inline Stop (which carries no confirm): the chat cancel
-              // path plus the optimistic working-flag clear.
-              onSelect: () => {
-                onCancelSession(s.id);
-                dismissContextMenu();
-              },
-            },
-          ]
-        : [
-            {
-              label: "Dismiss",
-              // Idle rows only (working rows keep Stop above). Confirm
-              // because it tears down a live agent, with honest copy: the
-              // log and the pin survive; the row demotes to Recent Logs.
-              onSelect: () => {
-                if (
-                  confirm(
-                    `Dismiss session ${shortId(s.id)}? The live session closes; its log stays in Recent Logs.`,
-                  )
-                ) {
-                  getChat()?.dismissSession(s.id);
-                }
-                dismissContextMenu();
-              },
-            },
-          ]),
-      ...rowMenuTail(s.id, s.logPath),
-      {
-        label: "Rename",
-        onSelect: () => {
-          const newName = prompt("Rename session:", displayName);
-          if (newName !== null && newName.trim() !== "") {
-            getChat()?.renameSession(s.id, newName.trim());
-          }
-          dismissContextMenu();
-        },
-      },
-      {
-        label: "Delete",
-        danger: true,
-        onSelect: () => {
-          if (confirm(`Delete session ${shortId(s.id)}?`)) {
-            getChat()?.deleteSession(s.id);
-          }
-          dismissContextMenu();
-        },
-      },
-    ],
-  });
-  armContextMenu(rowEl);
-}
-
-function onLogMenu(e: MouseEvent | KeyboardEvent, logId: string, rowEl: HTMLElement): void {
-  const logPath = logsAtom().find((l) => l.id === logId)?.logPath;
-  const { x, y } = rowMenuPoint(e, rowEl);
-  contextMenuAtom({
-    x,
-    y,
-    items: [
-      pinMenuItem(logId),
-      {
-        label: "Resume",
-        // Sole resume entry since the log-row inline button went away
-        // (owner 2026-11-09: the menu item is enough). Same handler the
-        // button carried: loads the log as a live session, keeps its id,
-        // no confirm.
-        onSelect: () => {
-          getChat()?.loadLog(logId);
-          dismissContextMenu();
-        },
-      },
-      ...rowMenuTail(logId, logPath),
-      {
-        label: "Delete",
-        danger: true,
-        onSelect: () => {
-          if (confirm(`Delete log ${shortId(logId)}?`)) {
-            getChat()?.deleteLog(logId);
-          }
-          dismissContextMenu();
-        },
-      },
-    ],
-  });
-  armContextMenu(rowEl);
-}
-
-/** Row-press routing shared by the sidebar row and the context menu's Open
- *  (openTargetFor decides the landing): a LIVE worker row opens its
- *  SESSION through the standard attach (switchSession -- the pane is the
- *  session view, there is no second transcript surface); a SETTLED or
- *  DURABLE row opens the worker's own durable log through the existing cold
- *  log-view machinery (viewLog -> LOG_VIEWED); a row with no worker session
- *  on record has nothing honest to open (the caller hides the item). */
-function openTaskRow(t: TaskInfoWire): void {
-  const target = openTargetFor(t);
-  if (target === null) return;
-  if ("logId" in target) {
-    // The app-side activeLogId rides onLogViewed, like any other
-    // cold-row click.
-    getChat()?.viewLog(target.logId);
-    return;
-  }
-  // Browsing a cold log ends in the SAME click so the header never carries
-  // both labels (and the log row drops its highlight).
-  if (activeLogIdAtom() !== null) clearLogView();
-  // The subagent hint: if this live-row attach fails, the pane owes the
-  // honest fallback card, not a raw error bubble.
-  getChat()?.switchSession(target.sessionId, { subagent: true });
-}
-
-/**
- * Subagent row menu (owner 2026-11-13): the SAME context-menu machinery as
- * the session/log rows (rowMenuPoint anchor, armContextMenu focus-return and
- * WAI navigation), with an action set honest for a task row -- zero dead
- * items. "Open" is exactly the row-click action; Cancel rides only while the
- * task is live (taskInterrupt refuses non-active tasks, so a settled row
- * never shows it). The manager card's own menu above it stays untouched.
- *
- * Log actions ride the SESSION idioms exactly (doctrine: a subagent's
- * transcript IS a session log):
- *  - "Copy log file path" appears iff agentLogPath rode, and "Export" iff
- *    agentSessionId rode -- the rowMenuTail "hidden when the server omitted
- *    it" precedent, item by item (taskWire emits both from the same worker
- *    id, so a queued/plan-failed task -- no agent, no log -- hides both;
- *    absent, never disabled-but-dead). Export is the EXACT existing
- *    /export/:id route keyed by that id -- token validation and sessions-dir
- *    containment are that route's own, unchanged (no new endpoint).
- *  - "Reveal run directory" appears iff runDir rode the feed (workflow
- *    spawns only; delegate tasks have no run dir, so the item is absent --
- *    absence IS the truthful treatment for an inapplicable action).
- * Matrix: queued (agent never built) hides both log items; running and every
- * settled state keep them (the log persists past settle -- Export must stay
- * reachable to triage a failure); reveal is state-agnostic, run-dir-or-absent
- * only.
- */
-function onSubagentMenu(
-  e: MouseEvent | KeyboardEvent,
-  t: TaskInfoWire,
-  rowEl: HTMLElement,
-): void {
-  const { x, y } = rowMenuPoint(e, rowEl);
-  const live = t.status === "running" || t.status === "queued";
-  // Narrow the optional fields once into consts: the spreads below build
-  // closures, and a closure over `t.x` loses the truthiness narrowing.
-  const workerSid = t.agentSessionId;
-  const logPath = t.agentLogPath;
-  const runDir = t.runDir;
-  // Open routes by row kind (openTargetFor): a pre-join durable record has
-  // nothing to open, so the item is HIDDEN -- the rowMenuTail
-  // honest-by-construction rule.
-  const openTarget = openTargetFor(t);
-  contextMenuAtom({
-    x,
-    y,
-    items: [
-      ...(openTarget
-        ? [
-            {
-              label: "Open",
-              onSelect: () => {
-                openTaskRow(t);
-                dismissContextMenu();
-              },
-            },
-          ]
-        : []),
-      {
-        label: "Copy task id",
-        onSelect: () => {
-          copyRowValue(t.taskId, "Task id");
-          dismissContextMenu();
-        },
-      },
-      // Copy-path rides agentLogPath and Export rides agentSessionId -- the
-      // rowMenuTail precedent exactly: each item is HIDDEN when the server
-      // omitted its field (taskWire sends both from the same id, so in
-      // practice they appear together). The copy idiom's own toast refuses
-      // a clipboard-less page; nothing here is ever click-and-dead.
-      ...(logPath
-        ? [
-            {
-              label: "Copy log file path",
-              onSelect: () => {
-                copyRowValue(logPath, "Log file path");
-                dismissContextMenu();
-              },
-            },
-          ]
-        : []),
-      ...(workerSid
-        ? [
-            {
-              label: "Export",
-              onSelect: () => {
-                exportSessionLog(workerSid);
-                dismissContextMenu();
-              },
-            },
-          ]
-        : []),
-      ...(runDir
-        ? [
-            {
-              label: "Reveal run directory",
-              onSelect: () => {
-                revealTaskRunDir(runDir);
-                dismissContextMenu();
-              },
-            },
-          ]
-        : []),
-      ...(live
-        ? [
-            {
-              label: "Cancel",
-              // Confirm like the retired panel's Cancel (it tears down a
-              // running agent); the stop itself is the server-validated
-              // taskInterrupt, and a refusal lands as a taskControl notice.
-              onSelect: () => {
-                if (
-                  confirm(
-                    `Cancel subagent ${shortId(t.taskId)}? The task agent stops and the task is marked cancelled.`,
-                  )
-                ) {
-                  getChat()?.interruptTask(t.taskId);
-                }
-                dismissContextMenu();
-              },
-            },
-          ]
-        : []),
-    ],
-  });
-  armContextMenu(rowEl);
-}
-
-// Close the menu on any mousedown outside it. No deferral needed: the
-// mousedown that opens a menu lands before contextMenuAtom is set, and a
-// right-click on another item closes the old menu and reopens via contextmenu.
-document.addEventListener("mousedown", (e: MouseEvent) => {
-  if (!contextMenuAtom()) return;
-  if (contextMenuEl && contextMenuEl.contains(e.target as Node)) return;
-  dismissContextMenu();
-});
 
 // ── Panel sizing (sidebar width + Recent Logs height) ──────────────────────
 // Both panels ride one seam (panel-resize.ts): a pointerId-guarded drag that
@@ -1672,23 +967,6 @@ function onToggleLogs(): void {
   logsPanel.toggle(); // persists and bumps the atom; the render does the rest
 }
 
-/** The RECENT LOGS pane scrolled: the cold list is DESCENDING, so its
- *  BOTTOM edge is "older history". Near the bottom, with the seam open and
- *  no page in flight, ship the ONE loadOlderLogs request the pane may have
- *  (the correlated reply settles the slot; a refusal frees it and the next
- *  bottom edge is the retry -- no invented retry loop). A closed seam is
- *  silence: this pane has no "no more" or loading idiom, and inventing one
- *  chrome line per collapsed list is out of scope. */
-function onLogsListScroll(): void {
-  const el = document.getElementById("log-list");
-  if (el === null || !logsListNearBottom(el)) return;
-  if (logsOlderInFlight !== null) return;
-  const cursor = logsOlderWindow.olderCursor;
-  if (!logsOlderWindow.hasOlder || cursor === null) return;
-  logsOlderReqSeq++;
-  logsOlderInFlight = logsOlderReqSeq;
-  getChat()?.loadOlderLogs(logsOlderReqSeq, cursor);
-}
 
 // ── Workbench pane (right dock) ─────────────────────────────────────────────
 // The third panel on the same seam. axis x + nearEdge: the handle rides the
@@ -2813,35 +2091,9 @@ function startChat(): void {
       applyPinnedFlags(sessions);
     },
     onLogsUpdate: (logs, win, delta) => {
-      // Both postures merge through mergeLogRows (head + pinnedLogs arrive
-      // deduped from chat.ts): re-shipped ids replace in place, genuinely-new
-      // rows -- head, pinnedLogs, or a delta's strictly-newer set -- enter at
-      // their comparator position. Rows the frame re-ships leave the held
-      // older pages (its copy owns them now) and a held row whose id is now
-      // LIVE drops outright (the server lists it under SESSIONS, not here).
-      const frameIds = new Set(logs.map((r) => r.id));
-      const liveIds = new Set(sessionsAtom().map((s) => s.id));
-      logsOlderRows = logsOlderRows.filter((r) => !frameIds.has(r.id) && !liveIds.has(r.id));
-      if (delta) {
-        // Delta frame (watermark-verified by chat.ts): rows strictly newer
-        // than the held cursor plus the COMPLETE pinnedLogs. The pane's paging
-        // seam is UNDISTURBED (delta frames ship no olderCursor/hasOlder by
-        // doctrine; logsOlderWindow and the in-flight page slot stand), and
-        // the merged re-sort cannot move it: the cursor is a value, not a slot.
-        logsAtom(mergeLogRows(logsAtom(), logs));
-        applyPinnedFlags(logs);
-        sweepPinMarks(logs, win.pinnedIds);
-        return;
-      }
-      // Full frame: the authoritative reset -- the frame's rows lead their
-      // comparator places, the pages it did not re-ship ride below.
-      logsAtom(mergeLogRows(logsOlderRows, logs));
-      applyPinnedFlags(logs);
-      sweepPinMarks(logs, win.pinnedIds);
-      // The frame re-attests the seam and frees the in-flight slot (its
-      // broadcast or reply may have been the very page outstanding).
-      logsOlderWindow = win;
-      logsOlderInFlight = null;
+      // The pane's merge + paging doctrine lives with the pane
+      // (sidebar/log-window.ts); the hub hands over the SESSIONS ids.
+      applyLogsFrame(logs, win, delta, new Set(sessionsAtom().map((s) => s.id)));
     },
     onLogRowAdded: (row) => {
       // Targeted demote (dismissSession): the same mergeLogRows rule -- via
@@ -2850,7 +2102,7 @@ function startChat(): void {
       // mid-list at its DESC position and a stale overlapping copy rides
       // exactly once, the fresh copy winning. The pinned float above the day
       // rows stays the renderer's job (sortPinned).
-      logsOlderRows = logsOlderRows.filter((r) => r.id !== row.id);
+      dropHeldRow(row.id);
       logsAtom(mergeLogRows(logsAtom(), [row]));
       // A dismissed row KEEPS its pin (server-side truth): the fresh flag
       // re-attests the mark the client-side sessionDeleted notice dropped.
@@ -2865,7 +2117,7 @@ function startChat(): void {
       // still asks for rows strictly older than the held value, and the
       // total order keeps that walk free of skips and repeats.
       logsAtom(logsAtom().filter((r) => r.id !== sessionId));
-      logsOlderRows = logsOlderRows.filter((r) => r.id !== sessionId);
+      dropHeldRow(sessionId);
     },
     onLogPins: (pinnedIds) => {
       // The COMPLETE pin-store set (both sections): marks re-derive
@@ -2874,34 +2126,7 @@ function startChat(): void {
       // path runs, with no row payload.
       pinnedIdsAtom(new Set(pinnedIds));
     },
-    onOlderLogs: (requestId, page) => {
-      // Correlated reply (the searchLogs doctrine): any other id is a
-      // stale frame from a superseded page request -- drop it.
-      if (requestId === undefined || requestId !== logsOlderInFlight) return;
-      logsOlderInFlight = null;
-      const rows = page.logs;
-      if (page.error !== undefined || !Array.isArray(rows)) {
-        // Honest refusal: nothing appended, the seam stands, the next
-        // bottom-edge scroll is the retry (no invented retry loop).
-        console.warn("[app] loadOlderLogs refused:", page.error ?? "malformed reply");
-        return;
-      }
-      const held = new Set(logsAtom().map((r) => r.id));
-      const fresh = rows.filter((r) => !held.has(r.id));
-      if (fresh.length > 0) {
-        logsOlderRows = [...logsOlderRows, ...fresh];
-        // Same merge rule as the frames: a page row lands at its comparator
-        // place, which is the tail unless a pinned tail row sits older still.
-        logsAtom(mergeLogRows(logsAtom(), fresh));
-      }
-      // The page re-attests the seam; pinnedIds keeps the base frame's
-      // attestation (pages carry no pins at all).
-      logsOlderWindow = {
-        ...logsOlderWindow,
-        hasOlder: page.hasOlder === true,
-        olderCursor: normalizeLogListCursor(page.olderCursor),
-      };
-    },
+    onOlderLogs: onOlderLogsPage,
     onLogViewed: (logId, entries) => {
       activeLogIdAtom(logId);
       // Re-render both lists so the active log is highlighted.
@@ -2924,7 +2149,7 @@ function startChat(): void {
       // A held older-page row for the dead log must not resurrect on the
       // next base-frame merge (the server stopped listing it; only the
       // client's page memory still has it).
-      logsOlderRows = logsOlderRows.filter((r) => r.id !== logId);
+      dropHeldRow(logId);
       if (activeLogIdAtom() === logId) {        // The viewed log died: restore the live transcript the same way
         // closing the log view does (re-attach replays it), so a deleted
         // log's entries can never sit on screen while live events
@@ -3887,12 +3112,12 @@ function App() {
           onCancel={onCancelSession}
           onViewLog={(id) => getChat()?.viewLog(id)}
           onOpenTask={(_id, task) => openTaskRow(task)}
-          onTaskMenu={onSubagentMenu}
+          onTaskMenu={(e, t, rowEl) => onSubagentMenu(e, t, rowEl, revealTaskRunDir)}
           onToggleSubagents={onToggleSubagents}
           tasks={allTasks}
           subagentsCollapsed={subagentsCollapsedAtom()}
           now={nowAtom()}
-          onSessionMenu={onSessionMenu}
+          onSessionMenu={(e, s, rowEl) => onSessionMenu(e, s, rowEl, onCancelSession)}
           onLogMenu={onLogMenu}
           search={searchAtom()}
           searchInputRef={searchInputRef}
@@ -3900,7 +3125,7 @@ function App() {
           onCloseSearch={closeSearchFromUi}
           onSearchQuery={onSearchQuery}
           onSearchKeydown={onSearchKeydown}
-          onActivateHit={onActivateHit}
+          onActivateHit={(hit) => onActivateHit(hit, logsPanel)}
           sidebarWidth={sidebarPanel.size()}
           sidebarMax={sidebarPanel.maxSize()}
           sidebarCollapsed={sidebarCollapsedAtom()}
@@ -4669,13 +3894,12 @@ async function init(): Promise<void> {
     screenAtom,
     ...loginAtoms,
     sessionsAtom,
-    logsAtom,
-    activeLogIdAtom,
-    pinnedIdsAtom,
-    contextMenuAtom,
+    ...logWindowAtoms,
+    ...pinsAtoms,
+    ...rowMenuAtoms,
     comboboxAtom,
     liveAnnounceAtom,
-    searchAtom,
+    ...searchAtoms,
     logsCollapsedAtom,
     sidebarCollapsedAtom,
     completionAtom,

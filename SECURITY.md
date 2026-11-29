@@ -22,7 +22,7 @@ agent process:
   roots. With the fence down (`toolExec: "inline"`, a failed probe) or a
   sessions dir inside a jail's rw roots, the records are ordinary files and
   only the workspace checks stand between tool code and them.
-- Workspace roots and deny patterns become OS-enforced for tagged tools where
+- Workspace roots become OS-enforced for tagged tools where
   the platform fence works (`execFence: "probe"`): on Linux with bubblewrap,
   each entry gets a fresh tmpfs root with read-only system dirs and read-write
   ONLY the session's workspace roots, inside its own PID/IPC/UTS namespaces
@@ -43,6 +43,19 @@ agent process:
   authenticated socket on an accepted origin, the frame naming a live session
   of this server), and switching a session `off` requires an explicit confirm
   naming the UNFENCED consequence.
+- Deny patterns (`workspace.deny`) are NOT OS-enforced. A jail binds whole
+  workspace roots read-write and hides nothing inside them (the bwrap plan
+  carries `hidden: []` by design -- masking `.git` would break git tooling
+  under `bash` -- and seatbelt profiles bind roots whole). Deny is an
+  in-process file-tool policy: the path-taking tools resolve through
+  `resolveSafe` in `src/utils/workspace.ts` (lexical path and real path both
+  checked, so symlinks cannot route around it), and that gate runs in the
+  agent process whether or not the fence is up -- a tagged `read`, `grep`,
+  `find`, or `project_info` refuses a denylisted target before its call
+  reaches the jail, and the untagged `edit`, `overwrite`, `append` check the
+  same gate inline. A jailed `bash` can still open a denylisted path inside a
+  bound root (`cat .env` succeeds): deny never mediated the shell, only the
+  file tools (see `workspace.deny` in `docs/config-reference.md`).
 - Per-session jails: cross-workspace reads via `bash` are structurally
   impossible for tagged tools when the fence is up.
 
@@ -82,9 +95,10 @@ What the plane does NOT buy:
 - Windows has no jail backend: pooled but unfenced there, and the status
   line says so.
 
-Disclosure shift: for tagged tools behind a working fence, the workspace/deny
-guarantee moves from advisory to enforced. A jail or plane escape is a
-reportable vulnerability under this policy.
+Disclosure shift: for tagged tools behind a working fence, the workspace-root
+guarantee moves from advisory to enforced; deny patterns stay in-process
+file-tool policy in both postures. A jail or plane escape is a reportable
+vulnerability under this policy.
 
 ## Reporting a Vulnerability
 

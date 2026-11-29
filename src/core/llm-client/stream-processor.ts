@@ -47,6 +47,8 @@ export interface StreamCallbacks {
    */
   onToolCallDelta?: (tc: { index: number; name: string; args: string; argsDelta: string }) => void;
   onToolCalls?: (toolCalls: ToolCall[] | null) => void;
+  /** Fired per usage event with the merged accumulator so far (see
+   * mergeUsage); never null, and the payload is never mutated afterward. */
   onUsage?: (usage: RawUsage) => void;
   onFinish?: (reason: string | null) => void;
 
@@ -87,6 +89,63 @@ export interface StreamCallbacks {
 
   /** Called to check if processing should be cancelled. Return true to abort the stream. */
   shouldCancel?(): boolean;
+}
+
+// ── Usage merge ──────────────────────────────────────────────────────────────
+
+/**
+ * Merge one usage event into the response accumulator: per-field,
+ * last-nonzero-wins. Gateways split usage across events (prompt early,
+ * completion late, a final event zero-filling what it did not track);
+ * replacement lost the unrepeated fields and the TokenTracker records an
+ * absent field as zero. So a zero/NaN never overwrites: a placeholder
+ * cannot erase a real count. Non-object payloads contribute nothing (a
+ * string would throw on TokenTracker.record's DID_EMIT stamp). Nested
+ * details merge one level deep -- cached_tokens lives there.
+ * total_tokens floors at prompt+completion when both parts are known (a
+ * total below its own parts is a stale single-sided split count); a
+ * higher wire total may carry unmodeled billing and stays. The
+ * accumulator is copy-on-write: handed-out payloads are never mutated.
+ */
+function mergeUsage(
+  accum: Record<string, unknown> | null,
+  incoming: unknown,
+): Record<string, unknown> | null {
+  if (typeof incoming !== "object" || incoming === null || Array.isArray(incoming)) {
+    return accum;
+  }
+  const out: Record<string, unknown> = { ...(accum ?? {}) };
+  for (const [key, value] of Object.entries(incoming)) {
+    if (typeof value === "number") {
+      if (Number.isFinite(value) && value !== 0) out[key] = value;
+      continue;
+    }
+    if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+      const prev = out[key];
+      const nested: Record<string, unknown> =
+        typeof prev === "object" && prev !== null && !Array.isArray(prev)
+          ? { ...(prev as Record<string, unknown>) }
+          : {};
+      for (const [nk, nv] of Object.entries(value as Record<string, unknown>)) {
+        if (typeof nv === "number") {
+          if (Number.isFinite(nv) && nv !== 0) nested[nk] = nv;
+        } else {
+          nested[nk] = nv;
+        }
+      }
+      out[key] = nested;
+      continue;
+    }
+    out[key] = value; // other scalars/arrays ride raw, last event wins
+  }
+  const p = out.prompt_tokens;
+  const c = out.completion_tokens;
+  if (typeof p === "number" && typeof c === "number") {
+    const t = out.total_tokens;
+    const sum = p + c;
+    if (typeof t !== "number" || !Number.isFinite(t) || t < sum) out.total_tokens = sum;
+  }
+  return out;
 }
 
 // ── StreamProcessor ──────────────────────────────────────────────────────────
@@ -242,8 +301,11 @@ export class StreamProcessor {
         }
 
         case "usage": {
-          usage = event.data;
-          if (callbacks.onUsage) {
+          // The last event adds counts, never erases ones it did not
+          // repeat. A never-merged (junk-only) stream emits nothing: the
+          // callback is typed for a real payload.
+          usage = mergeUsage(usage, event.data);
+          if (callbacks.onUsage && usage !== null) {
             callbacks.onUsage(usage);
           }
           break;

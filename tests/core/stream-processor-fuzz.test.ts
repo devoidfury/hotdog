@@ -78,6 +78,45 @@ interface ModelCall {
   args: string;
 }
 
+/** Shadow of the processor's mergeUsage (its src doc comment owns the
+ * rules); the per-rule pins live in stream-processor.test.ts. */
+function mergeUsageModel(
+  accum: Record<string, unknown> | null,
+  incoming: unknown,
+): Record<string, unknown> | null {
+  if (typeof incoming !== "object" || incoming === null || Array.isArray(incoming)) return accum;
+  const out: Record<string, unknown> = { ...(accum ?? {}) };
+  const setNum = (target: Record<string, unknown>, k: string, v: unknown): boolean => {
+    if (typeof v !== "number") return false;
+    if (Number.isFinite(v) && v !== 0) target[k] = v;
+    return true;
+  };
+  for (const [k, v] of Object.entries(incoming)) {
+    if (setNum(out, k, v)) continue;
+    if (typeof v === "object" && v !== null && !Array.isArray(v)) {
+      const prev = out[k];
+      const nested: Record<string, unknown> =
+        typeof prev === "object" && prev !== null && !Array.isArray(prev)
+          ? { ...(prev as Record<string, unknown>) }
+          : {};
+      for (const [nk, nv] of Object.entries(v as Record<string, unknown>)) {
+        if (!setNum(nested, nk, nv) && typeof nv !== "number") nested[nk] = nv;
+      }
+      out[k] = nested;
+    } else if (typeof v !== "number") {
+      out[k] = v;
+    }
+  }
+  const p = out.prompt_tokens;
+  const c = out.completion_tokens;
+  if (typeof p === "number" && typeof c === "number") {
+    const t = out.total_tokens;
+    const sum = p + c;
+    if (typeof t !== "number" || !Number.isFinite(t) || t < sum) out.total_tokens = sum;
+  }
+  return out;
+}
+
 function modelOf(events: StreamEvent[]) {
   let text = "";
   let reasoning = "";
@@ -110,7 +149,7 @@ function modelOf(events: StreamEvent[]) {
         break;
       }
       case "usage":
-        usage = e.data;
+        usage = mergeUsageModel(usage, e.data);
         break;
       case "finish":
         finishReason = e.reason;
@@ -251,7 +290,19 @@ function genScenario(rng: Rng): StreamEvent[] {
     out.push(e);
   }
   if (rng.bool(0.15)) out.splice(rng.int(out.length + 1), 0, { type: "reset" });
-  if (rng.bool(0.5)) out.push({ type: "usage", data: { prompt_tokens: rng.int(1000), completion_tokens: rng.int(500) } });
+  if (rng.bool(0.5)) {
+    // Split usage shapes for the merge: prompt-only then completion-only,
+    // single-sided totals, trailing zero-fill.
+    const p = rng.int(1000);
+    const c = rng.int(500);
+    if (rng.bool(0.5)) {
+      out.push({ type: "usage", data: { prompt_tokens: p, completion_tokens: c } });
+    } else {
+      out.push({ type: "usage", data: rng.bool(0.5) ? { prompt_tokens: p } : { prompt_tokens: p, total_tokens: p } });
+      if (rng.bool(0.7)) out.push({ type: "usage", data: { completion_tokens: c, total_tokens: rng.bool(0.5) ? c : 0 } });
+      if (rng.bool(0.3)) out.push({ type: "usage", data: { prompt_tokens: 0, completion_tokens: 0 } });
+    }
+  }
   if (rng.bool(0.6)) out.push({ type: "finish", reason: rng.pick(["stop", "tool_calls", "length", "content_filter"])! });
   return out;
 }
@@ -431,7 +482,7 @@ describe("stream-processor malformed deltas", () => {
     expect(tcs[1]!.function.arguments).toBe("42"); // null -> "", 42 -> "42"
     expect(tcs[2]!.function.arguments).toBe("[object Object]");
     expect(tcs[3]!.function.arguments).toBe("abc");
-    expect(res.result.usage).toBeNull();
+    expect(res.result.usage).toBeNull(); // non-object payloads contribute nothing
     expect(res.result.finishReason).toBeUndefined(); // raw passthrough when reason missing
   });
 

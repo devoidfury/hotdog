@@ -280,6 +280,120 @@ describe("StreamProcessor", () => {
     });
   });
 
+  describe("usage merge (split usage events)", () => {
+    // Per-rule pins for mergeUsage (rules in its src doc comment): the last
+    // event adds counts, never erases ones it did not repeat.
+
+    it("prompt-only then completion-only: both sides survive, total derived", async () => {
+      const processor = createStreamProcessor();
+      const result = await processEvents(processor, [
+        { type: "usage", data: { prompt_tokens: 1000 } },
+        { type: "usage", data: { completion_tokens: 50 } },
+      ]);
+      expect(result.usage).toEqual({ prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1050 });
+    });
+
+    it("completion-first then prompt-only: the same merge", async () => {
+      const processor = createStreamProcessor();
+      const result = await processEvents(processor, [
+        { type: "usage", data: { completion_tokens: 50 } },
+        { type: "usage", data: { prompt_tokens: 1000 } },
+      ]);
+      expect(result.usage).toEqual({ prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1050 });
+    });
+
+    it("a final zero-fill cannot erase earlier counts", async () => {
+      const processor = createStreamProcessor();
+      const result = await processEvents(processor, [
+        { type: "usage", data: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 } },
+        { type: "usage", data: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } },
+      ]);
+      expect(result.usage).toEqual({ prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 });
+    });
+
+    it("nested details merge one level deep (cached_tokens survives a partial repeat)", async () => {
+      const processor = createStreamProcessor();
+      const result = await processEvents(processor, [
+        { type: "usage", data: { prompt_tokens: 100, prompt_tokens_details: { cached_tokens: 40 } } },
+        { type: "usage", data: { completion_tokens: 50 } },
+        { type: "usage", data: { prompt_tokens: 120, prompt_tokens_details: {} } },
+      ]);
+      expect(result.usage).toEqual({
+        prompt_tokens: 120,
+        completion_tokens: 50,
+        total_tokens: 170,
+        prompt_tokens_details: { cached_tokens: 40 },
+      });
+    });
+
+    it("a stale split total below the sum of its parts is floored; a wire total above the sum is kept", async () => {
+      // Each split event's total covers only its own side.
+      const stale = await processEvents(createStreamProcessor(), [
+        { type: "usage", data: { prompt_tokens: 1000, total_tokens: 1000 } },
+        { type: "usage", data: { completion_tokens: 50, total_tokens: 50 } },
+      ]);
+      expect(stale.usage).toEqual({ prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1050 });
+      // Above the sum may be unmodeled provider billing: left alone.
+      const above = await processEvents(createStreamProcessor(), [
+        { type: "usage", data: { prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1100 } },
+      ]);
+      expect(above.usage).toEqual({ prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1100 });
+    });
+
+    it("reset clears the accumulator: the failed attempt's counts never ride", async () => {
+      const processor = createStreamProcessor();
+      const result = await processEvents(processor, [
+        { type: "usage", data: { prompt_tokens: 9999, completion_tokens: 9999, total_tokens: 19998 } },
+        { type: "reset" },
+        { type: "usage", data: { completion_tokens: 7 } },
+      ]);
+      // Only the live attempt: prompt never arrives, so no total is derived.
+      expect(result.usage).toEqual({ completion_tokens: 7 });
+    });
+
+    it("non-object payloads contribute nothing, and never erase a real number", async () => {
+      const processor = createStreamProcessor();
+      const result = await processEvents(processor, [
+        { type: "usage", data: { prompt_tokens: 100 } as Record<string, unknown> },
+        { type: "usage", data: "n/a" as unknown as Record<string, unknown> },
+        { type: "usage", data: null as unknown as Record<string, unknown> },
+        { type: "usage", data: [1, 2] as unknown as Record<string, unknown> },
+      ]);
+      expect(result.usage).toEqual({ prompt_tokens: 100 });
+    });
+
+    it("NaN and Infinity counts never ride; a zero alone stays absent", async () => {
+      const processor = createStreamProcessor();
+      const result = await processEvents(processor, [
+        { type: "usage", data: { prompt_tokens: 100, completion_tokens: 50 } },
+        { type: "usage", data: { prompt_tokens: NaN, total_tokens: Infinity } },
+        { type: "usage", data: { completion_tokens: 0 } },
+      ]);
+      expect(result.usage).toEqual({ prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 });
+      const zeroOnly = await processEvents(createStreamProcessor(), [
+        { type: "usage", data: { prompt_tokens: 0, total_tokens: 0 } },
+      ]);
+      expect(zeroOnly.usage).toEqual({});
+    });
+
+    it("onUsage fires per event with the merged snapshot, and copies stay stable", async () => {
+      const processor = createStreamProcessor();
+      const seen: Array<{ prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }> = [];
+      await processEvents(
+        processor,
+        [
+          { type: "usage", data: { prompt_tokens: 100 } },
+          { type: "usage", data: { completion_tokens: 50 } },
+        ],
+        { onUsage: (u) => seen.push(u) },
+      );
+      expect(seen).toHaveLength(2);
+      expect(seen[0]).toEqual({ prompt_tokens: 100 });
+      expect(seen[1]).toEqual({ prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 });
+      expect(seen[0]).not.toBe(seen[1]); // copy-on-write: payloads are never shared
+    });
+  });
+
   describe("streaming callbacks", () => {
     it("should call onChunk for content events", async () => {
       const processor = createStreamProcessor();

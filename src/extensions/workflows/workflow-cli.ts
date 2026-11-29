@@ -187,7 +187,7 @@ async function cmdRun(args: string[], deps: WorkflowCliDeps): Promise<CommandOut
   emit(`run ${runId} (${workflow.name}) in ${runDir}`);
 
   // Ctrl-C = graceful cancel; cross-process cancel is a v1 non-goal.
-  // A second Ctrl-C exits hard, same as any other CLI.
+  // A second Ctrl-C exits hard, same as other CLIs
   let sigints = 0;
   const onSigint = () => {
     sigints++;

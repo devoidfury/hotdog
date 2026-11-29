@@ -41,7 +41,7 @@ function buildChunk(shadowed: string[] | null): string {
   if (shadowed && shadowed.length > 0) {
     lines.push(
       `Shadow posture: codemode shadows the other tools. Shadowed now: ${shadowed.join(", ")}.`,
-      "A shadowed tool is not declared to you as a direct call; it stays fully callable inside `codemode` as `tools.<name>({...})`, with the same gate, logs and caps as any call. If a direct call bounces as \"not available\", do not retry it directly: script it.",
+      "A shadowed tool is not declared to you as a direct call; it stays fully callable inside `codemode` as `tools.<name>({...})`, with the same gate, logs and caps as usual calls. If a direct call bounces as \"not available\", do not retry it directly: script it.",
     );
   } else {
     lines.push(

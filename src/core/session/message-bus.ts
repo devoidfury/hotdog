@@ -195,7 +195,7 @@ export class MessageBus {
     }
     const agent = this.#sessionManager.getAgent();
     if (opts?.steering && !opts?.images && this.#isRunning && agent?.steer) {
-      // Same processing as any other message only the delivery slot differs:
+      // Same processing, only the delivery slot differs:
       // the agent's steering queue, drained before the next LLM call, instead of waiting for a run-loop slot.
       // The chain preserves submission order across async pipelines.
       // Items carrying images never take this path: steering has no images

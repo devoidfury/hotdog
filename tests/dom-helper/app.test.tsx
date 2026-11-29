@@ -211,9 +211,11 @@ afterAll(() => {
 });
 
 const wsBase = FakeWebSocket.instances.length;
-// The app module object is kept for the caret-restore seam test at the end
-// of the file (single-booter doctrine: this file IS the app's importer).
-const appModule = await import("@extensions/webui/ui/app.tsx");
+// Single-booter doctrine: this file IS the app's importer (boot side
+// effect). The caret-restore seam test at the end calls the seam in
+// composer/composer.ts directly.
+await import("@extensions/webui/ui/app.tsx");
+const composerModule = await import("@extensions/webui/ui/composer/composer.ts");
 await tick();
 const ws = FakeWebSocket.instances[wsBase]!;
 
@@ -9761,7 +9763,7 @@ describe("auth lifecycle", () => {
 // (seedWorkbenchStoreFromStorage precedent: the test calls the exact routine).
 
 describe("composer caret restore seam (no-steal matrix)", () => {
-  const restoreComposerCaret = appModule.restoreComposerCaret as (
+  const restoreComposerCaret = composerModule.restoreComposerCaret as (
     el: HTMLElement,
     caret: { start: number; end: number; focused: boolean },
   ) => void;

@@ -107,7 +107,14 @@ export function replayLogSlice(
       case LOG_SOURCE.INPUT:
       case LOG_SOURCE.PROMPT: {
         const display = splitFileIncludes(content);
-        send(s2cUserMessage(sessionId, { content: display.text, files: display.files, images: e.images }));
+        send(
+          s2cUserMessage(sessionId, {
+            content: display.text,
+            files: display.files,
+            images: e.images,
+            ...(typeof e.clientMessageId === "string" ? { clientMessageId: e.clientMessageId } : {}),
+          }),
+        );
         break;
       }
       case LOG_SOURCE.LLM: {
@@ -208,6 +215,7 @@ export function replaySessionHistory(
               content: display.text,
               files: display.files,
               images: (msg as { images?: unknown }).images,
+              clientMessageId: (msg as { clientMessageId?: string }).clientMessageId,
             }),
           );
           break;

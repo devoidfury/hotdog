@@ -211,7 +211,7 @@ export function s2cAssistantMessage(
 
 export function s2cUserMessage(
   sessionId: string,
-  o: { content: string; files?: FileAttachmentView[]; images?: unknown },
+  o: { content: string; files?: FileAttachmentView[]; images?: unknown; clientMessageId?: string },
 ): Record<string, unknown> {
   const imgs = wireImages(o.images);
   return {
@@ -220,6 +220,11 @@ export function s2cUserMessage(
     content: o.content,
     ...(o.files && o.files.length > 0 ? { files: o.files } : {}),
     ...(imgs ? { images: imgs } : {}),
+    // Echoed only for webui sends; the outbox settles its row on it. Other
+    // producers send none, so their frames stay byte-identical.
+    ...(typeof o.clientMessageId === "string" && o.clientMessageId !== ""
+      ? { clientMessageId: o.clientMessageId }
+      : {}),
   };
 }
 
@@ -490,7 +495,12 @@ export function toS2CMessage(
 ): Record<string, unknown> | null {
   switch (event.type) {
     case OUTPUT_EVENT.USER_MESSAGE:
-      return s2cUserMessage(sessionId, { content: event.content, files: event.files, images: event.images });
+      return s2cUserMessage(sessionId, {
+        content: event.content,
+        files: event.files,
+        images: event.images,
+        clientMessageId: event.clientMessageId,
+      });
     case OUTPUT_EVENT.ASSISTANT_MESSAGE:
       // No meta: a live event has no log entry behind it yet; the client
       // times its own turn (sessionState working true->false).

@@ -26,7 +26,7 @@ export interface AgentLike {
   sink: OutputSink | null;
   toolWhitelist: string[] | null;
   profileBody: string | undefined;
-  enqueueCallback: ((content: string | Array<Record<string, unknown>>, opts?: { source?: MessageSource; piped?: boolean }) => void) | null;
+  enqueueCallback: ((content: string | Array<Record<string, unknown>>, opts?: { source?: MessageSource; piped?: boolean; clientMessageId?: string }) => void) | null;
   /** Branch this session (/fork). Set by the owning SessionManager; absent on sessionless agents. */
   forkSession?: ForkSessionFn | null;
   serialize(): Record<string, unknown>;
@@ -397,7 +397,7 @@ export class SessionManager {
   enqueue(
     sessionId: string,
     content: string | Array<Record<string, unknown>>,
-    opts?: { steering?: boolean; source?: MessageSource; images?: ImageAttachment[] },
+    opts?: { steering?: boolean; source?: MessageSource; images?: ImageAttachment[]; clientMessageId?: string },
   ): void {
     const entry = this.#sessions.get(sessionId);
     if (entry) {

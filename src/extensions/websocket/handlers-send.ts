@@ -6,9 +6,11 @@ import { parseUploadedFiles } from "./uploads.ts";
 import { S2C } from "./protocol.ts";
 import { SessionRegistry } from "./session-registry.ts";
 import { dismissResumedQuestions } from "./resume.ts";
+import { s2cUserMessage } from "./wire-messages.ts";
+import { admitClientMessageId } from "./send-dedupe.ts";
 import type { RouteContext } from "./route-types.ts";
 
-export function handleSend(ctx: RouteContext): void {
+export async function handleSend(ctx: RouteContext): Promise<void> {
   const { ws, msg, registry, bridge, core } = ctx;
   const sessionManager = registry.getSessionManager();
   const sid = msg.sessionId as string | undefined;
@@ -30,6 +32,21 @@ export function handleSend(ctx: RouteContext): void {
           ? "This adopted subagent takes no new prompts: its run was interrupted; the session keeps only its adopted continuation."
           : "Subagents are steered with a follow-up, not a turn.",
     });
+    return;
+  }
+
+  // Idempotent admission (webui outbox): a seen id no-ops the enqueue and
+  // answers this socket with the id's echo -- a truthful success the client's
+  // pending row settles on. Absent id: the legacy path, untouched.
+  const clientMessageId =
+    typeof msg.clientMessageId === "string" && msg.clientMessageId !== ""
+      ? msg.clientMessageId
+      : undefined;
+  if (clientMessageId !== undefined && !(await admitClientMessageId(sid, clientMessageId))) {
+    SessionRegistry.sendSafe(
+      ws,
+      s2cUserMessage(sid, { content: text, clientMessageId }),
+    );
     return;
   }
 
@@ -65,6 +82,7 @@ export function handleSend(ctx: RouteContext): void {
     sessionManager.enqueue(sid, content, {
       source: "harness",
       ...(parsed.images.length > 0 ? { images: parsed.images } : {}),
+      ...(clientMessageId !== undefined ? { clientMessageId } : {}),
     });
     return;
   }
@@ -74,7 +92,11 @@ export function handleSend(ctx: RouteContext): void {
     sessionManager.enqueue(
       sid,
       text,
-      msg.steering === true ? { steering: true } : undefined,
+      clientMessageId !== undefined
+        ? { ...(msg.steering === true ? { steering: true } : {}), clientMessageId }
+        : msg.steering === true
+          ? { steering: true }
+          : undefined,
     );
   }
 }

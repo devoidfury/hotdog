@@ -62,6 +62,8 @@ export interface UserMessageEvent {
    * Content excludes these files so raw JSON never reaches a chat surface.
    */
   files?: FileAttachmentView[];
+  /** Echo of the webui sender's idempotency id; unknown to other sinks. */
+  clientMessageId?: string;
 }
 
 /** A file attached to a user message (a file-include part), for display sinks. */

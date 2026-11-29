@@ -71,3 +71,18 @@ export function wsMaxPayloadBytes(maxImageSize: number): number {
 export const MAX_TRANSCRIBE_AUDIO_BYTES = 10 * 1024 * 1024;
 /** @internal Exposed for testing (bound-alignment pin against the frame cap). */
 export const MAX_TRANSCRIBE_BASE64_CHARS = Math.ceil(MAX_TRANSCRIBE_AUDIO_BYTES / 3) * 4;
+
+/**
+ * Per-session bound on recently admitted clientMessageIds (FIFO eviction).
+ * A duplicate inside the window no-ops into an echo; one that has aged out
+ * is admitted again, indistinguishable from a new prompt. Sizing is a class,
+ * not a number: the window comfortably exceeds the webui outbox cap, so a
+ * legit retry always lands inside it. After a restart the window reseeds
+ * from the durable log on the session's first admitted id (send-dedupe.ts).
+ */
+export const MAX_SEEN_CLIENT_MESSAGE_IDS = 256;
+
+/** Sessions tracked at once; the oldest ages out whole (its next id reseeds
+ *  from the log). Not exactly a restart: the bus queue survives, so an
+ *  admitted-but-still-unlogged queued item can run twice in this corner. */
+export const MAX_SEEN_ID_SESSIONS = 128;

@@ -775,7 +775,7 @@ function App() {
   // banner, fence strip, file drops -- derives from this ONE state via the
   // pure composerForView; no parallel ad-hoc disables exist any more.
   const view = getChat()?.sessionViewAtom() ?? ATTACHED_VIEW;
-  const composer = composerForView(view);
+  const composer = composerForView(view, connected);
   // A cold log / a peek is a read-only record; a worker-session view is a
   // LIVE view: the composer stays operable and STEERS the task. The fence strip and file drops stay inert in every
   // non-writing view: they act on the ATTACHED session, which is not what

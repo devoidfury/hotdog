@@ -55,6 +55,8 @@ export interface MessageParams {
   toolCallId?: string | null;
   images?: ImageAttachment[];
   source?: MessageSource;
+  /** Webui client's idempotency id. */
+  clientMessageId?: string;
 }
 
 export class Message {
@@ -65,6 +67,8 @@ export class Message {
   toolCallId: string | null;
   images: ImageAttachment[] | undefined;
   source: MessageSource | undefined;
+  /** Webui idempotency id echoed on the transcript row; absent for every other producer. */
+  clientMessageId: string | undefined;
 
   constructor(opts: MessageParams = {}) {
     this.role = opts.role;
@@ -74,6 +78,7 @@ export class Message {
     this.toolCallId = opts.toolCallId ?? null;
     this.images = opts.images ?? undefined;
     this.source = opts.source;
+    this.clientMessageId = opts.clientMessageId;
   }
 
   /** Deserialize persistence/log JSON; normalizes snake_case keys to camelCase. */
@@ -106,6 +111,8 @@ export class Message {
       toolCallId: (data.tool_call_id ?? data.toolCallId) as string | undefined,
       images,
       source,
+      clientMessageId:
+        typeof data.clientMessageId === "string" ? data.clientMessageId : undefined,
     });
   }
 
@@ -159,6 +166,9 @@ export class Message {
     }
     if (this.source !== undefined) {
       obj.source = this.source;
+    }
+    if (this.clientMessageId !== undefined) {
+      obj.clientMessageId = this.clientMessageId;
     }
     return obj;
   }

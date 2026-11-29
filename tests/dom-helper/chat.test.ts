@@ -693,7 +693,9 @@ describe("outbound commands", () => {
     ws.fireMessage({ type: "sessionCreated", sessionId: "s1" });
 
     chat.sendMessage("hello");
-    expect(ws.lastSent()).toEqual({ type: "send", sessionId: "s1", content: "hello" });
+    // Every webui prompt carries a fresh clientMessageId (the outbox id).
+    expect(ws.lastSent()).toMatchObject({ type: "send", sessionId: "s1", content: "hello" });
+    expect(typeof (ws.lastSent() as { clientMessageId?: unknown }).clientMessageId).toBe("string");
     chat.sendSlashCommand("/model x");
     expect(ws.lastSent()).toMatchObject({ type: "command", command: "/model x" });
     chat.sendCommand("/help");

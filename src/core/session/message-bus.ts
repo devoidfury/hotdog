@@ -39,7 +39,11 @@ export interface MessageBusAgent {
    * real Agent; optional so test fakes can stay minimal. Submission goes
    * through enqueue(..., { steering: true }), not this method directly.
    */
-  steer?(content: string | Array<Record<string, unknown>>, onDelivered?: () => void): void;
+  steer?(
+    content: string | Array<Record<string, unknown>>,
+    onDelivered?: () => void,
+    opts?: { source?: MessageSource; clientMessageId?: string },
+  ): void;
   /**
    * Take steering items the agent's run never drained (present on the real
    * Agent). The bus re-queues them as normal turns after every run so a
@@ -50,6 +54,7 @@ export interface MessageBusAgent {
     content: string | Array<Record<string, unknown>>;
     onDelivered?: () => void;
     source?: MessageSource;
+    clientMessageId?: string;
   }>;
   /**
    * Tool-call repair seam: present on the real Agent, optional so test fakes
@@ -86,6 +91,8 @@ export interface BusQueueItem {
    * transforms like file-attachment would double-apply.
    */
   piped?: boolean;
+  /** Webui idempotency id; echoed unchanged on the user_message. */
+  clientMessageId?: string;
 }
 
 export interface Sink {
@@ -174,7 +181,7 @@ export class MessageBus {
 
   enqueue(
     content: string | Array<Record<string, unknown>>,
-    opts?: { source?: MessageSource; steering?: boolean; images?: ImageAttachment[]; continuation?: boolean; piped?: boolean },
+    opts?: { source?: MessageSource; steering?: boolean; images?: ImageAttachment[]; continuation?: boolean; piped?: boolean; clientMessageId?: string },
   ): void {
     // Continuation: nothing to sanitize, no steering -- just a queue slot.
     if (opts?.continuation) {
@@ -189,7 +196,7 @@ export class MessageBus {
     // normal turn WITHOUT re-running the pipeline; a second pass would
     // double-transform (file-attachment expands twice, etc.).
     if (opts?.piped) {
-      this.#queue.push({ content: clean, source: opts?.source, piped: true });
+      this.#queue.push({ content: clean, source: opts?.source, piped: true, ...(opts?.clientMessageId !== undefined ? { clientMessageId: opts.clientMessageId } : {}) });
       this._wakeWaiter();
       return;
     }
@@ -204,11 +211,11 @@ export class MessageBus {
       this.#pendingSteers.push(entry);
       this.#emitQueueUpdate();
       this.#steerChain = this.#steerChain.then(() =>
-        this.#deliverSteering(agent, clean, entry, opts?.source),
+        this.#deliverSteering(agent, clean, entry, opts?.source, opts?.clientMessageId),
       );
       return;
     }
-    this.#queue.push({ content: clean, source: opts?.source, images: opts?.images });
+    this.#queue.push({ content: clean, source: opts?.source, images: opts?.images, ...(opts?.clientMessageId !== undefined ? { clientMessageId: opts.clientMessageId } : {}) });
     this._wakeWaiter();
   }
 
@@ -465,6 +472,7 @@ export class MessageBus {
     content: string | Array<Record<string, unknown>>,
     entry: { preview: string },
     source: MessageSource | undefined,
+    clientMessageId?: string,
   ): Promise<void> {
     try {
       const piped = await this.#runInputPipeline(agent, content, source);
@@ -479,7 +487,7 @@ export class MessageBus {
       // context -- NOT when steer() accepts the push. Acceptance can lead
       // injection by a whole LLM call or tool run, and that gap is exactly
       // the window the chip exists to cover.
-      agent.steer!(piped.content, () => this.#settleSteer(entry));
+      agent.steer!(piped.content, () => this.#settleSteer(entry), clientMessageId !== undefined ? { clientMessageId } : undefined);
     } catch (e: unknown) {
       this.#sink.emit({
         type: OUTPUT_EVENT.COMMAND_RESULT,
@@ -566,7 +574,12 @@ export class MessageBus {
         // answered tool results are persisted, the next turn picks them up.
         if (typeof agent.continueRun === "function") await agent.continueRun();
       } else {
-        await agent.run(content, images, source ? { source } : undefined);
+        const runOpts: { source?: MessageSource; clientMessageId?: string } = {};
+        if (source !== undefined) runOpts.source = source;
+        if (typeof item !== "string" && item.clientMessageId !== undefined) {
+          runOpts.clientMessageId = item.clientMessageId;
+        }
+        await agent.run(content, images, Object.keys(runOpts).length > 0 ? runOpts : undefined);
       }
     } catch (e: unknown) {
       // Suppress cancellation errors on interrupt — the UI already
@@ -610,7 +623,11 @@ export class MessageBus {
     // drain); interrupt cleared the queue before this, so a parked steer
     // lands as a fresh submission rather than vanishing.
     for (const parked of agent.takeUndeliveredSteering?.() ?? []) {
-      this.enqueue(parked.content, { source: parked.source, piped: true });
+      this.enqueue(parked.content, {
+        source: parked.source,
+        piped: true,
+        ...(parked.clientMessageId !== undefined ? { clientMessageId: parked.clientMessageId } : {}),
+      });
       parked.onDelivered?.();
     }
 

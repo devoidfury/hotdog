@@ -46,6 +46,8 @@ interface SessionLogMessage {
    * array for the INPUT and TOOL_RESULT sources -- see messageToLogEntry.
    */
   images?: unknown;
+  /** Webui idempotency id, persisted onto INPUT entries. */
+  clientMessageId?: string;
   /** Present when the payload is a live Message (not raw log data). */
   getTextContent?: () => string;
 }
@@ -122,6 +124,12 @@ function messageToLogEntry(
     // Provenance: recorded for every message so resume replay restores the
     // exact source (and the mangle exemption for "harness").
     origin: message.source ?? null,
+    // Omitted when absent, so idless entries stay byte-identical to
+    // pre-feature logs; the websocket admission check reads it back so a
+    // restart still dedupes a reconnect flush.
+    ...(typeof message.clientMessageId === "string" && message.clientMessageId !== ""
+      ? { clientMessageId: message.clientMessageId }
+      : {}),
   }) as LogEntry;
 }
 
@@ -268,6 +276,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
         toolCallId: message.toolCallId,
         source: message.source,
         images: message.images,
+        clientMessageId: message.clientMessageId,
       },
       source,
     );

@@ -288,6 +288,9 @@ interface UserMessage {
   images?: UiImage[];
   /** file-include parts of the message; rendered as collapsible boxes inline. */
   files?: Array<{ path: string; content: string }>;
+  /** Echo of the webui sender's idempotency id; the outbox settles its row
+   *  on it. Absent for legacy frames. */
+  clientMessageId?: string;
 }
 
 interface AssistantMessage {

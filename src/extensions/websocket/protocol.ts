@@ -29,6 +29,11 @@ export const C2S = {
   SET_PINNED: "setPinned",
   LIST_SESSIONS: "listSessions",
   SWITCH_SESSION: "switchSession",
+  // Prompt send: { type, sessionId, content, files?, steering?,
+  // clientMessageId? }. clientMessageId is the webui outbox's idempotency id
+  // (optional): admitted once per session, echoed on the persisted INPUT
+  // entry and the userMessage frame; a seen-id retry answers with the echo,
+  // not a second enqueue. Absent for every legacy producer.
   SEND: "send",
   CANCEL: "cancel",
   QUESTION_ANSWER: "questionAnswer",
@@ -339,6 +344,8 @@ export const S2C = {
   PROFILE_SWITCHED: "profileSwitched",
 
   // OUTPUT_EVENT mappings
+  // clientMessageId echoes the webui sender's id (see C2S SEND); absent on
+  // every other producer and every legacy frame.
   USER_MESSAGE: "userMessage",
   // Replay-only additive fields ride this frame: ts (the log entry's
   // completion timestamp, epoch ms), durationMs (the bracketing turn's

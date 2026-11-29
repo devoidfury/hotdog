@@ -202,7 +202,7 @@ export interface AgentOptions {
   // Set by the owning MessageBus after construction; lets the agent (and extensions via hooks) queue messages.
   // `piped: true` marks content that already ran the bus INPUT pipeline (steering handoffs),
   // so the run loop must not run it a second time.
-  enqueueCallback?: (content: string | Array<Record<string, unknown>>, opts?: { source?: MessageSource; piped?: boolean }) => void;
+  enqueueCallback?: (content: string | Array<Record<string, unknown>>, opts?: { source?: MessageSource; piped?: boolean; clientMessageId?: string }) => void;
 }
 
 export class Agent implements AgentLike {
@@ -244,6 +244,8 @@ export class Agent implements AgentLike {
     onDelivered?: () => void;
     /** Provenance of the queued item; defaults to "user". "harness" appends a trusted harness message. */
     source?: MessageSource;
+    /** Webui idempotency id, echoed on the user_message; absent = today's shape. */
+    clientMessageId?: string;
   }>;
   runAbortController: AbortController | null;
   /**
@@ -260,7 +262,7 @@ export class Agent implements AgentLike {
   #streamProcessor: StreamProcessor;
   /** This run's kind for the TURN_START payload (session-log turn records). */
   #turnKind: "input" | "continuation" | null = null;
-  enqueueCallback: ((content: string | Array<Record<string, unknown>>, opts?: { source?: MessageSource; piped?: boolean }) => void) | null;
+  enqueueCallback: ((content: string | Array<Record<string, unknown>>, opts?: { source?: MessageSource; piped?: boolean; clientMessageId?: string }) => void) | null;
   /** See ForkSessionFn. Injected by SessionManager; null when no session hosts this agent. */
   forkSession: ForkSessionFn | null;
 
@@ -452,7 +454,7 @@ export class Agent implements AgentLike {
   steer(
     content: string | Array<Record<string, unknown>>,
     onDelivered?: () => void,
-    opts?: { source?: MessageSource },
+    opts?: { source?: MessageSource; clientMessageId?: string },
   ): void {
     // Idle handoff: with no run in flight there is no #drainSteering to
     // drain this item, and a parked item would only surface when some future
@@ -462,11 +464,20 @@ export class Agent implements AgentLike {
     // not; a second pass would double-transform). Agents without a bus
     // (task workers) keep the parked behavior: their next run drains it.
     if (!this.#running && this.enqueueCallback) {
-      this.enqueueCallback(content, { source: opts?.source, piped: true });
+      this.enqueueCallback(content, {
+        source: opts?.source,
+        piped: true,
+        ...(opts?.clientMessageId !== undefined ? { clientMessageId: opts.clientMessageId } : {}),
+      });
       onDelivered?.();
       return;
     }
-    this.steeringQueue.push({ content, onDelivered, source: opts?.source });
+    this.steeringQueue.push({
+      content,
+      onDelivered,
+      source: opts?.source,
+      ...(opts?.clientMessageId !== undefined ? { clientMessageId: opts.clientMessageId } : {}),
+    });
   }
 
   /**
@@ -481,6 +492,7 @@ export class Agent implements AgentLike {
     content: string | Array<Record<string, unknown>>;
     onDelivered?: () => void;
     source?: MessageSource;
+    clientMessageId?: string;
   }> {
     return this.steeringQueue.splice(0);
   }
@@ -500,7 +512,7 @@ export class Agent implements AgentLike {
   async run(
     userInput: string | Array<Record<string, unknown>>,
     images?: ImageAttachment[],
-    opts?: { source?: MessageSource; continuation?: boolean },
+    opts?: { source?: MessageSource; continuation?: boolean; clientMessageId?: string },
   ): Promise<AgentRunResult | undefined> {
     const emptyInput =
       !contentToText(userInput).trim() && (!images || images.length === 0);
@@ -554,6 +566,7 @@ export class Agent implements AgentLike {
           content: userInput,
           images,
           source: opts?.source ?? "user",
+          ...(opts?.clientMessageId !== undefined ? { clientMessageId: opts.clientMessageId } : {}),
         });
         this.addMessage(userMsg);
         const display = splitFileIncludes(userInput);
@@ -561,6 +574,7 @@ export class Agent implements AgentLike {
           content: display.text,
           ...(display.files.length > 0 ? { files: display.files } : {}),
           ...(images && images.length > 0 ? { images } : {}),
+          ...(opts?.clientMessageId !== undefined ? { clientMessageId: opts.clientMessageId } : {}),
         });
       }
 
@@ -794,13 +808,14 @@ export class Agent implements AgentLike {
    */
   #drainSteering(): void {
     while (this.steeringQueue.length > 0) {
-      const { content: steering, onDelivered, source } = this.steeringQueue.shift()!;
+      const { content: steering, onDelivered, source, clientMessageId } = this.steeringQueue.shift()!;
       const harness = source === "harness";
       this.addMessage(
         new Message({
           role: harness ? "harness" : "user",
           content: steering,
           source: harness ? "harness" : "user",
+          ...(clientMessageId !== undefined ? { clientMessageId } : {}),
         }),
       );
       if (!harness) {
@@ -811,6 +826,7 @@ export class Agent implements AgentLike {
         this.emitOutput("user_message", {
           content: display.text,
           ...(display.files.length > 0 ? { files: display.files } : {}),
+          ...(clientMessageId !== undefined ? { clientMessageId } : {}),
         });
       }
       // The model has now seen this steering message: settle whoever parked

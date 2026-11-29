@@ -46,9 +46,14 @@ export interface ComposerCapability {
 
 /** The ONE composer rule: attached writes -- interactive sends, worker
  *  rows steer the task; peeking and observing never write, and only
- *  peeking offers the explicit take-over. Pure: view state in, capability
- *  out. */
-export function composerForView(view: SessionViewState): ComposerCapability {
+ *  peeking offers the explicit take-over. `connected` is the socket
+ *  posture: an interactive disconnect KEEPS the composer enabled (Enter
+ *  durably queues to the outbox), but steering a worker row has no queue
+ *  -- it waits for the wire. Pure. */
+export function composerForView(
+  view: SessionViewState,
+  connected: boolean = true,
+): ComposerCapability {
   if (view.mode === "peeking") {
     return {
       enabled: false,
@@ -63,15 +68,30 @@ export function composerForView(view: SessionViewState): ComposerCapability {
       actions: { send: false, stop: false, attach: false, takeover: false },
     };
   }
-  return view.workerView
+  if (view.workerView) {
+    return connected
+      ? {
+          enabled: true,
+          placeholder: "Steer the subagent...",
+          actions: { send: true, stop: true, attach: false, takeover: false },
+        }
+      : {
+          // Steering rides taskFollowup, which has no durable queue: the
+          // posture waits for the wire instead of claiming sent.
+          enabled: false,
+          placeholder: "Disconnected -- steering waits for the reconnect",
+          actions: { send: false, stop: true, attach: false, takeover: false },
+        };
+  }
+  return connected
     ? {
         enabled: true,
-        placeholder: "Steer the subagent...",
-        actions: { send: true, stop: true, attach: false, takeover: false },
+        placeholder: "Type a message...",
+        actions: { send: true, stop: true, attach: true, takeover: false },
       }
     : {
         enabled: true,
-        placeholder: "Type a message...",
+        placeholder: "Disconnected -- Enter queues your prompt for reconnect",
         actions: { send: true, stop: true, attach: true, takeover: false },
       };
 }

@@ -768,6 +768,7 @@ export function replayEntriesIntoContext(
             content,
             images: entry.images as ImageAttachment[] | undefined,
             source: origin,
+            ...(typeof entry.clientMessageId === "string" ? { clientMessageId: entry.clientMessageId } : {}),
           }),
         );
         break;

@@ -63,7 +63,17 @@ export interface UiImage {
   imageIndex?: number;
 }
 
-interface UserMessage { content: string; images?: UiImage[]; files?: Array<{ path: string; content: string }>; }
+interface UserMessage {
+  content: string;
+  images?: UiImage[];
+  files?: Array<{ path: string; content: string }>;
+  /** Webui durable-send id (local render only; chat.ts settles the outbox). */
+  clientMessageId?: string;
+  /** Durably queued (disconnected send or reload restore), not yet echoed. */
+  queued?: boolean;
+  /** The queued send carried attachments; their bytes did not survive the reload. */
+  droppedAttachments?: boolean;
+}
 
 /**
  * Long user prompts (workflow task descriptions, pasted docs) render folded
@@ -1119,7 +1129,25 @@ export function createMessageList(
     }
   }
 
-  function handleUserMessage({ content, images, files }: UserMessage): void {
+  /** clientMessageId -> row rendered as queued; the echo upgrades it in
+   *  place instead of appending a second row. */
+  const queuedRows = new Map<string, HTMLElement>();
+  /** Ids already painted: a settling duplicate echo (the admission ack after
+   *  a racing reconnect) must not render the row twice. */
+  const echoedIds = new Set<string>();
+
+  function handleUserMessage({ content, images, files, clientMessageId, queued, droppedAttachments }: UserMessage): void {
+    // Ack for a queued row: settle it in place -- same bytes, no duplicate.
+    if (clientMessageId && !queued) {
+      const pending = queuedRows.get(clientMessageId);
+      if (pending) {
+        pending.classList.remove("queued");
+        pending.querySelector(".queued-note")?.remove();
+        queuedRows.delete(clientMessageId);
+        return;
+      }
+      if (echoedIds.has(clientMessageId)) return;
+    }
     // Close any in-flight assistant/thinking element first in case an interruption occurred;
     // without this the next turn's streaming chunks resume the stale element above this message.
     finalizeAssistant();
@@ -1153,9 +1181,24 @@ export function createMessageList(
     }
     appendImages(bubble, images);
     appendAttachments(bubble, files);
+    if (queued) {
+      // Persisted, not yet acknowledged.
+      el.classList.add("queued");
+      const note = document.createElement("div");
+      note.className = "queued-note";
+      note.textContent = droppedAttachments
+        ? "Queued for reconnect -- attachments were not kept; re-attach after reconnect."
+        : "Queued for reconnect.";
+      bubble.appendChild(note);
+      if (clientMessageId) queuedRows.set(clientMessageId, el);
+    }
     el.appendChild(bubble);
 
     container.appendChild(el);
+    if (clientMessageId) {
+      echoedIds.add(clientMessageId);
+      if (echoedIds.size > 500) echoedIds.delete(echoedIds.values().next().value as string);
+    }
     scrollBottom();
   }
 
@@ -1905,6 +1948,8 @@ export function createMessageList(
 
   function clear(): void {
     container.innerHTML = "";
+    queuedRows.clear();
+    echoedIds.clear();
     // The card's DOM is gone with the pane; drop the handle so a stale
     // reference never blocks a later replacement.
     attachFallbackEl = null;

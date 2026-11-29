@@ -187,7 +187,16 @@ export function onChatSubmit(e: Event): void {
   if (!el) return;
   // The capability is the gate, not the disabled attribute: a read-only
   // view (peek/observe) never writes, whatever path reached the submit.
-  if (!composerForView(getChat()?.sessionViewAtom() ?? ATTACHED_VIEW).enabled) return;
+  // Disconnected, Enter durably queues; the one view that cannot queue
+  // (worker steer) says so instead of eating the Enter.
+  const view = getChat()?.sessionViewAtom() ?? ATTACHED_VIEW;
+  const connected = getChat()?.connectedAtom() ?? false;
+  if (!composerForView(view, connected).enabled) {
+    if (view.workerView && !connected) {
+      showCopyToast("Disconnected -- steering waits for the reconnect; nothing was queued");
+    }
+    return;
+  }
   const text = el.value.trim();
   const attachments = attachmentsAtom();
   if (!text && attachments.length === 0) return;
@@ -216,6 +225,27 @@ export function onChatSubmit(e: Event): void {
     return;
   }
 
+  const files =
+    attachments.length > 0
+      ? attachments.map(({ name, mimeType, data }) => ({ name, mimeType, data }))
+      : undefined;
+
+  // The composer clears only once the send owns the bytes: "sent" and
+  // "queued" are both durable; a "refused" keeps the box intact and has
+  // already shown its refusal row.
+  if (text.startsWith("/") && !files) {
+    // Slash commands are live-only (no queue): dead wire, visible refusal.
+    if (!(getChat()?.sendSlashCommand(text) ?? false)) {
+      showCopyToast("Disconnected -- commands aren't queued; reconnect and send again");
+      return;
+    }
+  } else {
+    // Steering-on is the webui default: every send steers (chat.ts's own
+    // parameter default stays false for other callers).
+    const result = getChat()?.sendMessage(text, files, true) ?? "refused";
+    if (result === "refused") return;
+  }
+
   el.value = "";
   autoResize(el);
   // Send consumes the draft: drop the pending save too, or a later unload
@@ -224,22 +254,10 @@ export function onChatSubmit(e: Event): void {
   clearDraft();
   dismissCompletion();
 
-  const files =
-    attachments.length > 0
-      ? attachments.map(({ name, mimeType, data }) => ({ name, mimeType, data }))
-      : undefined;
   if (files) {
     attachmentsAtom([]);
     persistAttachments(); // sent: a reload must not resurrect consumed files
     if (fileInputEl) fileInputEl.value = "";
-  }
-
-  if (text.startsWith("/") && !files) {
-    getChat()?.sendSlashCommand(text);
-  } else {
-    // Steering-on is the webui default: every send steers (chat.ts's own
-    // parameter default stays false for other callers).
-    getChat()?.sendMessage(text, files, true);
   }
 }
 

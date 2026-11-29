@@ -1790,6 +1790,18 @@ body.logs-resizing .sidebar-header-resize {
     color: var(--accent-ink);
 }
 
+/* Durable-send outbox rows: persisted, waiting for the wire -- never a
+   sent lie. */
+.message.user.queued .bubble {
+    opacity: 0.75;
+    border: 1px dashed var(--accent);
+}
+.message.user.queued .queued-note {
+    font-size: 0.8em;
+    padding: 0 12px 8px;
+    opacity: 0.9;
+}
+
 .message .content {
     white-space: pre-wrap;
     padding: 8px 12px;

@@ -5,6 +5,14 @@
 // chat-view-state.ts.
 
 import { reactiveState, Atom } from "../utils.ts";
+import {
+  appendOutbox,
+  loadOutbox,
+  outboxSessions,
+  pruneExpiredOutbox,
+  removeOutbox,
+  OUTBOX_MAX,
+} from "../composer/outbox.ts";
 import { createMessageList, MessageListManager } from "./message-list.ts";
 import { versionSkews } from "../build-info.ts";
 import { loadHideThinking, saveHideThinking } from "../thinking-pref.ts";
@@ -225,8 +233,11 @@ interface ChatConfig {
 export interface ChatController {
   connect: () => void;
   disconnect: () => void;
-  sendMessage: (content: string, files?: UploadFileWire[], steer?: boolean) => void;
-  sendSlashCommand: (command: string) => void;
+  /** "sent": frame hit the socket; "queued": durably queued while
+   *  disconnected (flushed FIFO on reconnect); "refused": nothing
+   *  persisted -- the composer must keep its text. */
+  sendMessage: (content: string, files?: UploadFileWire[], steer?: boolean) => "sent" | "queued" | "refused";
+  sendSlashCommand: (command: string) => boolean;
   cancel: () => void;
   /** Flip the attached session's exec-fence policy (header strip toggle). */
   setExecFencePolicy: (policy: "off" | "probe") => void;
@@ -1094,6 +1105,8 @@ export function createChat({
         // for every mystery error behind it).
         versionSkewAtom(versionSkews(data.version));
         connectedAtom(true);
+        // Socket usable: flush the queued prompts FIFO first.
+        flushOutbox();
         listLogs();
         return;
       case "completions":
@@ -1142,6 +1155,15 @@ export function createChat({
         else pending.reject(new Error(data.error || "transcription failed"));
         return;
       }
+    }
+
+    // The echo is the outbox ack. Settle it keyed by the frame's session,
+    // BEFORE the active-session filter below: dropping a non-active echo
+    // would leave its row re-flushing forever with its files leaked.
+    if (data.type === "userMessage" && typeof data.clientMessageId === "string" && data.clientMessageId !== "") {
+      const ackSid = (data as { sessionId?: string }).sessionId ?? sessionIdAtom();
+      if (ackSid) removeOutbox(ackSid, data.clientMessageId);
+      pendingOutboxFiles.delete(data.clientMessageId);
     }
 
     if (!messageList) return;
@@ -1433,35 +1455,110 @@ export function createChat({
     workingAtom(false);
   }
 
-  function send(obj: Record<string, unknown>): void {
+  /** True when the frame hit an open socket; prompt callers route the
+   *  dead case through the outbox (see sendMessage). */
+  function send(obj: Record<string, unknown>): boolean {
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(obj));
-    } else {
-      console.warn("[chat] WS not connected");
+      return true;
+    }
+    console.warn("[chat] WS not connected");
+    return false;
+  }
+
+  /** Attachment bytes, memory-only for this tab: localStorage would choke on
+   *  base64. A same-tab reconnect resends them; a reload can't, and the
+   *  restored row says they were dropped. */
+  const pendingOutboxFiles = new Map<string, UploadFileWire[]>();
+
+  function newClientMessageId(): string {
+    return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `cid-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  }
+
+  /** The authOk seam: every queued prompt FIFO, one send per row. Rows live
+   *  until their echo acks them, so a flush cut short by another drop
+   *  re-sends exactly the unsettled tail; the server's id admission turns
+   *  replays into settling no-ops. */
+  function flushOutbox(): void {
+    pruneExpiredOutbox(Date.now());
+    for (const sid of outboxSessions()) {
+      for (const row of loadOutbox(sid)) {
+        const files = pendingOutboxFiles.get(row.id);
+        send({
+          type: "send",
+          sessionId: sid,
+          content: row.text,
+          clientMessageId: row.id,
+          ...(row.steer ? { steering: true } : {}),
+          ...(files && files.length > 0 ? { files } : {}),
+        });
+      }
     }
   }
 
-  function sendMessage(content: string, files?: UploadFileWire[], steer = false): void {
-    if (!sessionIdAtom()) {
+  /** Prompts persist to the outbox BEFORE the socket is touched, settled by
+   *  the userMessage echo carrying the same id. A dead socket is a visible
+   *  queued row, never an evaporating warn. */
+  function sendMessage(
+    content: string,
+    files?: UploadFileWire[],
+    steer = false,
+  ): "sent" | "queued" | "refused" {
+    const sid = sessionIdAtom();
+    if (!sid) {
       console.warn("[chat] No active session");
-      return;
+      return "refused";
     }
-    workingAtom(true);
-    // The Thinking row answers the click, not the round trip (the wire's
-    // working frame re-attests the same posture when it lands).
-    messageList?.setRequestPending(true);
-    send({
+    const id = newClientMessageId();
+    if (
+      !appendOutbox(sid, {
+        id,
+        text: content,
+        ts: Date.now(),
+        ...(files && files.length > 0 ? { att: true } : {}),
+        ...(steer ? { steer: true } : {}),
+      })
+    ) {
+      // Cap or failed persist: the composer keeps its text.
+      messageList?.handleSystemMessage({
+        content: `Outbox full (${OUTBOX_MAX} queued prompts) -- nothing was queued; reconnect drains the queue first.`,
+      });
+      return "refused";
+    }
+    if (files && files.length > 0) pendingOutboxFiles.set(id, files);
+    const wrote = send({
       type: "send",
-      sessionId: sessionIdAtom(),
+      sessionId: sid,
       content,
+      clientMessageId: id,
       ...(files && files.length > 0 ? { files } : {}),
       ...(steer ? { steering: true } : {}),
     });
+    if (wrote) {
+      workingAtom(true);
+      // The Thinking row answers the click, not the round trip (the wire's
+      // working frame re-attests the same posture when it lands).
+      messageList?.setRequestPending(true);
+      return "sent";
+    }
+    messageList?.handleUserMessage({
+      content,
+      clientMessageId: id,
+      queued: true,
+      // Same predicate as the reload restore: bytes this tab still holds
+      // ride the flush.
+      ...(files && files.length > 0 && !pendingOutboxFiles.has(id)
+        ? { droppedAttachments: true }
+        : {}),
+    });
+    return "queued";
   }
 
-  function sendSlashCommand(command: string): void {
-    if (!sessionIdAtom()) return;
-    send({ type: "command", sessionId: sessionIdAtom(), command });
+  function sendSlashCommand(command: string): boolean {
+    if (!sessionIdAtom()) return false;
+    return send({ type: "command", sessionId: sessionIdAtom(), command });
   }
 
   function cancel(): void {
@@ -1606,6 +1703,16 @@ export function createChat({
     // hold (it ends exactly at the attach cursor): clearing would lose the
     // prefix. Full replays always clear first.
     if (!keepTranscript) messageList.clear();
+    // Reload restore: undelivered outbox rows come back marked queued;
+    // their attachments' bytes died with the old tab.
+    for (const row of loadOutbox(sessionId)) {
+      messageList.handleUserMessage({
+        content: row.text,
+        clientMessageId: row.id,
+        queued: true,
+        ...(row.att && !pendingOutboxFiles.has(row.id) ? { droppedAttachments: true } : {}),
+      });
+    }
   }
 
   function listProfiles(): void {

@@ -50,7 +50,7 @@ describe('SessionStore', () => {
 
   it('generates UUID when agent has no sessionId', () => {
     const store = new SessionStore();
-    const agent = { serialize: () => ({}), deserialize: () => {} } as any;
+    const agent = { serialize: () => ({}) } as any;
     const id = store.addAgent(agent);
     expect(typeof id).toBe('string');
     expect(id.length).toBeGreaterThan(0);

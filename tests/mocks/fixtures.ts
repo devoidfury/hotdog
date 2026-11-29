@@ -150,11 +150,6 @@ export class MockAgent {
   serialize(): Record<string, unknown> {
     return { sessionId: this._sessionId };
   }
-  deserialize(data: Record<string, unknown>): void {
-    if (data.sessionId) {
-      this._sessionId = data.sessionId as string;
-    }
-  }
 }
 
 // ── Mock Readline ──────────────────────────────────────────────────────────

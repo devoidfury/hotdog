@@ -922,47 +922,6 @@ describe('Agent — end-to-end loop', () => {
 
 // resolveModelConfig tests moved to providers.test.ts
 
-  describe('serialize/deserialize', () => {
-    it('should preserve conversation history and state across serialize/deserialize', async () => {
-      const { agent } = createFixture({});
-
-      agent.addMessage(new Message({ role: 'user', content: 'test message' }));
-      agent.addMessage(new Message({
-        role: 'assistant',
-        content: 'response',
-        reasoningContent: 'thinking...',
-        toolCalls: [{ id: 'call_1', type: 'function', function: { name: 'test', arguments: '{}' } }],
-      }));
-      agent.reasoningEffort = 'high';
-
-      const serialized = agent.serialize();
-
-      const freshAgent = new Agent({
-        hooks: createHooks(),
-        toolRegistry: createToolRegistry(),
-        llmClient: new MockLLMClient() as unknown as LlmClient,
-        model: 'test-model',
-        maxIterations: 100,
-        contextLimit: 128000,
-        config: { maxToolCallsPerIteration: 10, maxRetries: 5, toolRetryDelay: 1, maxEmptyRetries: 1 },
-      });
-      freshAgent.deserialize(serialized);
-
-      expect(freshAgent.sessionId).toBe('test-session');
-      expect(freshAgent.context.log.length).toBe(2);
-      expect(freshAgent.context.log.at(0)!.content).toBe('test message');
-      expect(freshAgent.context.log.at(1)!.reasoningContent).toBe('thinking...');
-      expect(freshAgent.reasoningEffort).toBe('high');
-    });
-
-    it('should handle deserialize with empty data', () => {
-      const { agent } = createFixture({});
-      agent.deserialize({ sessionId: 'new-id', context: [], model: 'new-model' });
-      expect(agent.sessionId).toBe('new-id');
-      expect(agent.model).toBe('new-model');
-    });
-  });
-
   // Tool execution error handling is covered in tool-executor.test.ts
 
   describe('invalid tool name handling', () => {

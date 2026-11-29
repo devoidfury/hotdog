@@ -1274,14 +1274,4 @@ export class Agent implements AgentLike {
       reasoningEffort: this.reasoningEffort,
     };
   }
-
-  deserialize(data: Record<string, unknown>): void {
-    this.sessionId = data.sessionId as string;
-    this.context.replaceMessages(
-      (data.context as Array<Record<string, unknown>>).map((m) => Message.fromJSON(m)),
-    );
-    this.model = data.model as string;
-    this.iterationCount = (data.iterationCount as number) || 0;
-    this.reasoningEffort = data.reasoningEffort as string | undefined;
-  }
 }

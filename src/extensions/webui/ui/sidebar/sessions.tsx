@@ -135,12 +135,13 @@ interface SidebarProps {
   pinnedIds: Set<string>;
   sidebarWidth: number;
   sidebarMax: number;
-  /** Whole-panel visibility (the chat-header disclosure; see app.tsx
-   *  sidebarCollapsedAtom). ONE preference, two shapes: collapsed adds
-   *  .sidebar-hidden (desktop drops the panel out of the flex row); shown
-   *  adds .open (the mobile drawer's shipped open hook, inert on desktop). */
+  /** Whole-panel visibility (the chat-header disclosure; see
+   *  layout-chrome.ts sidebarCollapsedAtom). ONE preference, two shapes:
+   *  collapsed adds .sidebar-hidden (desktop drops the panel out of the
+   *  flex row); shown adds .open (the mobile drawer's shipped open hook,
+   *  inert on desktop). */
   sidebarCollapsed: boolean;
-  /** Recent Logs section state (see app.tsx logsPanel). `logsCollapsed` hides
+  /** Recent Logs section state (see layout-chrome.ts logsPanel). `logsCollapsed` hides
    *  the list and drops the titlebar's drag-handle semantics entirely -- a
    *  collapsed section has no height to drag. Height clamps ride as props so
    *  the aria limits and the seam's clamp stay one source. */
@@ -736,7 +737,7 @@ export function Sidebar(p: SidebarProps) {
 
       {/* Secondary header: the Recent Logs title, its collapse chevron, and
           the vertical drag handle for the list below. The seam logic lives in
-          app.tsx; the titlebar is a focusable separator so the keyboard gets
+          layout-chrome.ts; the titlebar is a focusable separator so the keyboard gets
           the same respect #sidebar-resize has (arrows resize, Home/End clamp).
           While collapsed there is no height to drag, so the handle semantics
           (role, tabindex, row-resize cursor) drop out entirely and the header
@@ -858,7 +859,8 @@ export function Sidebar(p: SidebarProps) {
       )}
 
       {/* Drag/keyboard resize handle straddling the right border. The logic
-          lives in app.tsx; hidden by CSS in the mobile drawer media query. */}
+          lives in layout-chrome.ts; hidden by CSS in the mobile drawer
+          media query. */}
       <div
         id="sidebar-resize"
         className="vertical-resize-handle"

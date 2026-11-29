@@ -96,7 +96,8 @@ export function onSearchKeydown(e: KeyboardEvent): void {
 
 /** logsSection is the Recent Logs pane: a cold hit's row needs it expanded
  *  to have a scroll box to reveal in. The seam object rides in from the app
- *  (the panel configs live there until layout-chrome finds their home). */
+ *  (layout-chrome.ts owns the seam; importing it here would pull files.ts
+ *  and its load-time listeners into this module's DOM-less tests). */
 export function onActivateHit(
   hit: SearchHitWire,
   logsSection: { collapsed(): boolean; toggle(): void },

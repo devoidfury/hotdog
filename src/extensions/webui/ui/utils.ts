@@ -29,14 +29,15 @@ export const SIDEBAR_DEFAULT_WIDTH = 300;
 export const LOGS_MIN_HEIGHT = 96;
 // The static ceiling only binds on very tall viewports; on ordinary screens the
 // live ceiling is viewport height minus LOGS_VIEWPORT_RESERVE (see the panel
-// config in app.tsx), so the list can reach nearly the full sidebar while the
+// config in layout-chrome.ts), so the list can reach nearly the full sidebar
+// while the
 // live sessions above it stay visible.
 export const LOGS_MAX_HEIGHT = 900;
 export const LOGS_VIEWPORT_RESERVE = 220;
 export const LOGS_DEFAULT_HEIGHT = 240;
 
 // Workbench pane (right dock, see workbench.tsx + the workbenchPanel config
-// in app.tsx). The static ceiling only binds on huge viewports; the live one
+// in layout-chrome.ts). The static ceiling only binds on huge viewports; the live one
 // is viewport-aware. 320 keeps a usable file tree readable at the floor.
 export const WORKBENCH_MIN_WIDTH = 320;
 export const WORKBENCH_MAX_WIDTH = 1680;

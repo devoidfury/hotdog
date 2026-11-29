@@ -191,7 +191,7 @@ export function seedWorkbenchStoreFromStorage(target: WorkbenchStore = workbench
 }
 
 interface WorkbenchPanelProps {
-  /** Collapsed = unmounted. Mirrors the seam's flag via app.tsx's atom. */
+  /** Collapsed = unmounted. Mirrors the seam's flag (layout-chrome.ts atom). */
   collapsed: boolean;
   /** Current width and the aria clamps -- one source with the seam's own
    *  clamps (size()/maxSize() are fed straight from the panel object). */
@@ -220,7 +220,7 @@ interface WorkbenchPanelProps {
    *  Only meaningful with the fileTree wire: a pin with no tree to dock
    *  docks nothing, so the panel ignores it. */
   treePin?: FileTreePin;
-  /** The tree column's resize seam (the app's own treeColPanel instance:
+  /** The tree column's resize seam (the layout-chrome.ts treeColPanel instance:
    *  one number for the docked column in BOTH shapes, chat's narrow dock and
    *  the wide editor pane). The handle mounts beside the column itself:
    *  pinned + wired, never else. */
@@ -303,7 +303,7 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
   return (
     <aside id="workbench-panel" aria-label="Workbench" className={pinned ? "workbench-tree-pinned" : undefined}>
       {/* Left-edge handle straddling the border with the chat column.
-          nearEdge (see app.tsx workbenchPanel): drag LEFT to grow. */}
+          nearEdge (see layout-chrome.ts workbenchPanel): drag LEFT to grow. */}
       <div
         id="workbench-resize"
         className="vertical-resize-handle"

@@ -191,7 +191,7 @@ export interface PanelResizeOptions {
   sizeKey: string;
   /** localStorage key for the collapsed flag. Omit it for a panel the seam
    *  never collapses (the sidebar -- its chat-header disclosure is a plain
-   *  view setting, see app.tsx sidebarCollapsedAtom): then collapsed() is
+   *  view setting, see layout-chrome.ts sidebarCollapsedAtom): then collapsed() is
    *  always false and toggle() is a no-op. */
   collapsedKey?: string;
   /** What a reset (double-click) restores, and what a fresh visitor gets. */

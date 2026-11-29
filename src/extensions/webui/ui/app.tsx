@@ -13,8 +13,34 @@ import {
   IconThinking,
   IconWorkbench,
 } from "./icons.tsx";
-import { reactiveState, effect, copyText, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH, LOGS_DEFAULT_HEIGHT, LOGS_MIN_HEIGHT, LOGS_MAX_HEIGHT, LOGS_VIEWPORT_RESERVE, WORKBENCH_MIN_WIDTH, WORKBENCH_MAX_WIDTH, WORKBENCH_DEFAULT_WIDTH, WORKBENCH_TREE_PIN_MIN_WIDTH, WORKBENCH_VIEWER_MIN_WIDTH, CHAT_DOCK_MIN_WIDTH, EDITOR_DOCK_DEFAULT_WIDTH, EDITOR_DOCK_MIN_WIDTH, EDITOR_DOCK_MAX_WIDTH, TREE_COL_MIN_WIDTH, TREE_COL_MAX_WIDTH, TREE_COL_DEFAULT_WIDTH } from "./utils.ts";
-import { createPanelResize, decodeCollapsed, encodeCollapsed } from "./panel-resize.ts";
+import { reactiveState, effect, copyText, LOGS_MIN_HEIGHT, WORKBENCH_MIN_WIDTH, WORKBENCH_TREE_PIN_MIN_WIDTH, TREE_COL_MIN_WIDTH, EDITOR_DOCK_MIN_WIDTH } from "./utils.ts";
+import {
+  layoutAtoms,
+  sidebarPanel,
+  logsPanel,
+  workbenchPanel,
+  treeColPanel,
+  editorDockPanel,
+  sidebarCollapsedAtom,
+  restoreSidebarCollapsed,
+  onToggleSidebar,
+  onToggleLogs,
+  workbenchCollapsedAtom,
+  onToggleWorkbench,
+  ensureWorkbenchVisible,
+  hasStoredWorkbenchCollapsed,
+  workbenchTreePinnedAtom,
+  restoreWorkbenchTreePinned,
+  onToggleWorkbenchTreePin,
+  editorModeAtom,
+  restoreEditorMode,
+  onToggleEditorMode,
+  workbenchSizeAtom,
+  syncWorkbenchWidth,
+  subagentsCollapsedAtom,
+  restoreSubagentsCollapsed,
+  onToggleSubagents,
+} from "./layout-chrome.ts";
 import { createChat } from "./chat/chat.ts";
 import { getChat, setChat, getToken, setToken } from "./session.ts";
 import { domRef, chatInputEl, messageListRef, inputAreaRef, messageListEl, inputAreaEl } from "./dom-refs.ts";
@@ -239,29 +265,9 @@ function armLiveStopped(): void {
 
 // Subagent sidebar rows: nowAtom ticks once per second while a task is live
 // so the rows' elapsed clocks refresh (running rows advance, parked and
-// finished rows freeze on their own -- see formatElapsed). The section's
-// collapse is a plain view setting: the same "1"/"0" codec the panel seam
-// uses, persisted across reloads and logins, no resize machinery (the
-// section is content-sized).
+// finished rows freeze on their own -- see formatElapsed).
 const nowAtom = reactiveState<number>(Date.now());
 let taskTickTimer: ReturnType<typeof setInterval> | null = null;
-
-const SUBAGENTS_COLLAPSED_KEY = "hotdog.subagentsCollapsed";
-const subagentsCollapsedAtom = reactiveState<boolean>(false);
-
-function restoreSubagentsCollapsed(): void {
-  try {
-    subagentsCollapsedAtom(decodeCollapsed(window.localStorage.getItem(SUBAGENTS_COLLAPSED_KEY)));
-  } catch {}
-}
-
-function onToggleSubagents(): void {
-  const next = !subagentsCollapsedAtom();
-  subagentsCollapsedAtom(next);
-  try {
-    window.localStorage.setItem(SUBAGENTS_COLLAPSED_KEY, encodeCollapsed(next));
-  } catch {}
-}
 
 function syncTaskTick(): void {
   // adoptedLive cards have no TaskEntry/feed row, so the predicate scans
@@ -388,338 +394,6 @@ function activateToken(newToken: string): void {
   setToken(newToken);
   startChat();
   screenAtom("main");
-}
-
-
-
-// ── Panel sizing (sidebar width + Recent Logs height) ──────────────────────
-// Both panels ride one seam (panel-resize.ts): a pointerId-guarded drag that
-// paints imperatively (CSS var + aria-valuenow, so a pointermove never
-// re-renders the tree), viewport-aware clamps, keyboard steps, double-click
-// reset, and localStorage that degrades to session-only when storage is
-// blocked. The numbers live in utils.ts; the gestures live in the seam.
-
-const SIDEBAR_WIDTH_KEY = "hotdog.sidebarWidth";
-const LOGS_HEIGHT_KEY = "hotdog.logsHeight";
-const LOGS_COLLAPSED_KEY = "hotdog.logsCollapsed";
-
-const sidebarPanel = createPanelResize({
-  axis: "x",
-  sizeKey: SIDEBAR_WIDTH_KEY,
-  defaultSize: SIDEBAR_DEFAULT_WIDTH,
-  min: SIDEBAR_MIN_WIDTH,
-  max: SIDEBAR_MAX_WIDTH,
-  // CHAT mode: 60% of the viewport, whatever that is today; on a narrow
-  // window the seam's min-wins rule still takes the wheel (below the ~334px
-  // crossover the fraction falls under SIDEBAR_MIN_WIDTH and the min holds
-  // the floor). EDITOR mode the rail lives INSIDE the dock block, so its
-  // ceiling is the block's number minus a readable chat column: dragging the
-  // rail right pushes the chat, never the block's outer edges (owner
-  // ruling), and the chat keeps CHAT_DOCK_MIN_WIDTH at the worst case.
-  // editorDockPanel/editorModeAtom are declared below -- the closure reads
-  // them at gesture time, so the TDZ is never reached.
-  viewportMax: () =>
-    editorModeAtom()
-      ? Math.min(window.innerWidth * 0.6, editorDockPanel.size() - CHAT_DOCK_MIN_WIDTH)
-      : window.innerWidth * 0.6,
-  step: 16,
-  coarseStep: 48,
-  bodyClass: "sidebar-resizing",
-  paint: (width, el) => {
-    document.documentElement.style.setProperty("--sidebar-width", `${width}px`);
-    el?.setAttribute("aria-valuenow", String(width));
-  },
-});
-
-// Sidebar visibility: a plain view setting (the width seam above owns the
-// size, this owns presence -- same "1"/"0" codec the subagents section
-// persists, no resize machinery). ONE preference drives both shapes: on
-// desktop the collapse class drops #sidebar out of the flex row, on mobile
-// the same preference opens/closes the fixed drawer (#sidebar.open) -- so
-// one click does the honest thing per viewport. The default is expanded
-// everywhere, which on a phone means a first visit sees the drawer open
-// once (the pref honestly says "sidebar shown"); one tap collapses it and
-// the choice persists for both shapes.
-const SIDEBAR_COLLAPSED_KEY = "hotdog.sidebarCollapsed";
-const sidebarCollapsedAtom = reactiveState<boolean>(false);
-
-function restoreSidebarCollapsed(): void {
-  try {
-    sidebarCollapsedAtom(decodeCollapsed(window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY)));
-  } catch {}
-}
-
-function onToggleSidebar(): void {
-  const next = !sidebarCollapsedAtom();
-  sidebarCollapsedAtom(next);
-  try {
-    window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, encodeCollapsed(next));
-  } catch {}
-}
-
-// Recent Logs: a collapsible section the user drags taller/shorter from its
-// titlebar. Collapsed keeps the header and drops the list entirely, so the
-// resize gestures are gated off until it expands again -- and a section that
-// later expands comes back at the height the user left.
-const logsCollapsedAtom = reactiveState<boolean>(false);
-
-const logsPanel = createPanelResize({
-  axis: "y",
-  sizeKey: LOGS_HEIGHT_KEY,
-  collapsedKey: LOGS_COLLAPSED_KEY,
-  defaultSize: LOGS_DEFAULT_HEIGHT,
-  min: LOGS_MIN_HEIGHT,
-  max: LOGS_MAX_HEIGHT,
-  // Nearly the full viewport: only the reserve (header + a readable floor of
-  // live sessions above) is withheld. Degenerate viewports are still covered
-  // by the seam's min-wins rule.
-  viewportMax: () => window.innerHeight - LOGS_VIEWPORT_RESERVE,
-  step: 16,
-  coarseStep: 48,
-  // The titlebar sits ABOVE the list it sizes, so it rides into it: drag up to
-  // grow, drag down to shrink (and ArrowUp/ArrowDown follow the same grammar).
-  nearEdge: true,
-  bodyClass: "logs-resizing",
-  enabled: () => !logsCollapsedAtom(),
-  paint: (height, el) => {
-    document.documentElement.style.setProperty("--logs-height", `${height}px`);
-    el?.setAttribute("aria-valuenow", String(height));
-  },
-  onCollapseChange: (collapsed) => logsCollapsedAtom(collapsed),
-});
-
-function onToggleLogs(): void {
-  logsPanel.toggle(); // persists and bumps the atom; the render does the rest
-}
-
-
-// ── Workbench pane (right dock) ─────────────────────────────────────────────
-// The third panel on the same seam. axis x + nearEdge: the handle rides the
-// panel's LEFT (near) edge, so dragging left GROWS the pane and ArrowLeft
-// steps it up -- panelDragSign/panelSizeForKey flip both together.
-// DEFAULT COLLAPSED: a first-run visitor never sees the pane; today's layout
-// renders exactly as before until the header toggle opens it. The seam's
-// collapse codec reads "no stored key" as expanded, so init() seeds the
-// first visit (see hasStoredWorkbenchCollapsed there).
-
-const WORKBENCH_WIDTH_KEY = "hotdog.workbenchWidth";
-const WORKBENCH_COLLAPSED_KEY = "hotdog.workbenchCollapsed";
-
-const workbenchCollapsedAtom = reactiveState<boolean>(true);
-
-const workbenchPanel = createPanelResize({
-  axis: "x",
-  sizeKey: WORKBENCH_WIDTH_KEY,
-  collapsedKey: WORKBENCH_COLLAPSED_KEY,
-  defaultSize: WORKBENCH_DEFAULT_WIDTH,
-  min: WORKBENCH_MIN_WIDTH,
-  max: WORKBENCH_MAX_WIDTH,
-  // Mirror the sidebar's pattern (a wide screen hands the pane most of its
-  // width): 60% of the viewport, and on degenerate
-  // viewports the seam's min-wins rule takes the wheel.
-  viewportMax: () => window.innerWidth * 0.6,
-  step: 16,
-  coarseStep: 48,
-  nearEdge: true,
-  bodyClass: "workbench-resizing",
-  // A closed pane has no width to drag (its handle is not even mounted);
-  // the gate is the same lock logsPanel puts on a collapsed list.
-  enabled: () => !workbenchCollapsedAtom(),
-  paint: (width, el) => {
-    document.documentElement.style.setProperty("--workbench-width", `${width}px`);
-    el?.setAttribute("aria-valuenow", String(width));
-  },
-  onCollapseChange: (collapsed) => workbenchCollapsedAtom(collapsed),
-});
-
-function onToggleWorkbench(): void {
-  workbenchPanel.toggle(); // persists and bumps the atom; the render does the rest
-}
-
-/** Chat mode hides a collapsed dock pane: a tab opened while collapsed would
- *  be invisible. EDITOR mode's tree rail never hides (the dock flag gates
- *  the CHAT), so the un-collapse belongs to chat mode only. The files
- *  handlers take it as a parameter at their wiring sites (files.ts stays
- *  layout-blind until layout-chrome.ts gives these atoms a home). */
-function ensureWorkbenchVisible(): void {
-  if (!editorModeAtom() && workbenchCollapsedAtom()) onToggleWorkbench();
-}
-
-/** Best-effort probe for the init() seed: a throwing or absent storage reads
- *  as "no stored choice", which lands on the default-collapsed side -- the
- *  seam doctrine's cost is the reload, and the session's toggle stays live. */
-function hasStoredWorkbenchCollapsed(): boolean {
-  try {
-    return window.localStorage?.getItem(WORKBENCH_COLLAPSED_KEY) != null;
-  } catch {
-    return false;
-  }
-}
-
-// ── Workspace-tree dock pin ─────────────────────────────────────────────────
-// Pins the workspace tree into a fixed left column INSIDE the workbench
-// (beside the tab strip + viewer -- the sessions-sidebar/chat shape
-// mirrored into the dock) instead of letting it ride as the "files" tab.
-// One stored "1"/"0" preference like the siblings; the layout decision is
-// the panel's projection (workbench.tsx), the WIDTH decision is the gate
-// below. The store never learns about any of it.
-
-const WORKBENCH_TREE_PIN_KEY = "hotdog.workbenchTreePinned";
-const workbenchTreePinnedAtom = reactiveState<boolean>(false);
-
-function restoreWorkbenchTreePinned(): void {
-  try {
-    workbenchTreePinnedAtom(decodeCollapsed(window.localStorage.getItem(WORKBENCH_TREE_PIN_KEY)));
-  } catch {}
-}
-
-function onToggleWorkbenchTreePin(): void {
-  const next = !workbenchTreePinnedAtom();
-  workbenchTreePinnedAtom(next);
-  try {
-    window.localStorage.setItem(WORKBENCH_TREE_PIN_KEY, encodeCollapsed(next));
-  } catch {}
-}
-
-// ── Chat/Editor mode (top band) ─────────────────────────────────────────────
-// One stored "1"/"0" preference (the siblings' codec) swaps what the three
-// workspace slots wear. CHAT (the default): sessions sidebar, chat centered,
-// workbench docked right (collapsed = absent, the pane's own doctrine).
-// EDITOR: the workbench takes the workspace in its pinned shape (tree column
-// + strip/viewer) and the SESSIONS RAIL + CHAT form the DOCK on its right.
-// The collapse flag is shared ON PURPOSE: it always means "the right dock is
-// closed", whatever the dock carries -- so the disclosure that used to hide
-// the workbench hides the chat in the editor shape (its label rides the mode,
-// and aria-expanded keeps honestly meaning "dock visible"). The SESSIONS
-// SIDEBAR TRAVELS with the chat: it docks beside it on the far right,
-// keeping its own preference and its disclosure in both shapes (the tree
-// owns the slot it left). The dock is TWO numbers, not one:
-// D --editor-dock-width is the BLOCK, dragged at its left border, and S
-// --sidebar-width is the RAIL, dragged at the rail's right border with the
-// chat absorbing the difference; the tree keeps its own seam (treeColPanel
-// below) and --workbench-width goes back to being the chat-mode pane's
-// number alone.
-// DOM-STABLE BY DESIGN: a flip changes the editor-mode class
-// on #workspace-row (CSS owns order/width -- the drawer's grammar) and the
-// panel's mount flag; nothing re-parents, so the imperatively-rendered
-// transcript never rebuilds, and the hidden chat hides by display, never by
-// unmount. Desktop-only: below the media cap the class rules stop applying
-// and the toggle hides (the overlay + drawer already own those shapes); the
-// stored side waits for the next wide viewport, the tree-pin gate's doctrine.
-
-const EDITOR_MODE_KEY = "hotdog.editorMode";
-const editorModeAtom = reactiveState<boolean>(false);
-
-function restoreEditorMode(): void {
-  try {
-    editorModeAtom(decodeCollapsed(window.localStorage.getItem(EDITOR_MODE_KEY)));
-  } catch {}
-}
-
-function onToggleEditorMode(): void {
-  const next = !editorModeAtom();
-  editorModeAtom(next);
-  try {
-    window.localStorage.setItem(EDITOR_MODE_KEY, encodeCollapsed(next));
-  } catch {}
-  if (next) {
-    // The editor shape's default is [tree | viewer]: a released pin would
-    // land the mode on a bare viewer, so entering PINS the tree through the
-    // pref's own persist path. The pin button stays live in this shape --
-    // one release frees the viewer to the full workspace (focus mode) and
-    // the tree rides as a tab; re-pinning docks it back. Leaving the mode
-    // takes the pin back with it: one preference, two shapes, no shadow.
-    if (!workbenchTreePinnedAtom()) onToggleWorkbenchTreePin();
-    // Entering the mode IS a tree open, and the tree doctrine re-requests
-    // on every open -- the rail must never stare at "Listing workspace..."
-    // for a request nobody sent. (A boot RESTORED into the mode runs the
-    // same open from the first sessionCreated, where the wire is alive.)
-    onTreeRefresh();
-  }
-}
-
-// The workspace tree rail's OWN width seam (axis x, far edge: the handle rides
-// the column's RIGHT border, drag right grows the rail). The docked column is
-// the SAME column in both shapes -- the narrow chat-mode dock and the wide
-// editor pane -- so it has one number in both: --tree-col-width, its own key.
-// --sidebar-width consequently belongs to the sessions rail alone in every
-// shape (shadowing it would weld two visible rails to one drag). No collapse
-// flag (the pin disclosure owns the column's presence), no enable gate (the
-// handle mounts only while the column is docked; the seam's offsetParent guard
-// covers everything else, the phone overlay included -- there the column
-// stacks and CSS owns its size).
-const TREE_COL_WIDTH_KEY = "hotdog.treeColWidth";
-
-const treeColPanel = createPanelResize({
-  axis: "x",
-  sizeKey: TREE_COL_WIDTH_KEY,
-  defaultSize: TREE_COL_DEFAULT_WIDTH,
-  min: TREE_COL_MIN_WIDTH,
-  max: TREE_COL_MAX_WIDTH,
-  // A third of the screen at most: this rail is a list, not the show. In
-  // EDITOR mode the pane is workspace-wide, so the fraction is the whole
-  // story; in CHAT mode the rail lives INSIDE the dock, so the ceiling is the
-  // dock's own number minus WORKBENCH_VIEWER_MIN_WIDTH -- dragging the tree
-  // right can never starve the tab strip + viewer beside it. workbenchPanel is
-  // declared above and its size() is read at gesture time.
-  viewportMax: () =>
-    editorModeAtom()
-      ? window.innerWidth * 0.3
-      : Math.min(window.innerWidth * 0.3, workbenchPanel.size() - WORKBENCH_VIEWER_MIN_WIDTH),
-  step: 16,
-  coarseStep: 48,
-  bodyClass: "sidebar-resizing",
-  paint: (width, el) => {
-    document.documentElement.style.setProperty("--tree-col-width", `${width}px`);
-    el?.setAttribute("aria-valuenow", String(width));
-  },
-});
-
-// The editor dock's BLOCK seam (axis x, nearEdge: the handle rides the
-// block's LEFT border -- the viewer<->sessions line -- so dragging LEFT
-// grows the block). Owner ruling: the handle on that border sizes the WHOLE
-// sessions+chat block; the handle on the sessions<->chat line is the sidebar
-// seam above and sizes only the rail, with the chat absorbing the difference
-// (the block's outer edges never move). The chat column is the remainder,
-// calc(D - S), so this number plus --sidebar-width fully describe the dock.
-// No collapse flag: the shared dock flag (#workbench-toggle) owns the block's
-// presence, and no render reads D (the seam's paint is the whole story), so
-// there is no width atom to sync here.
-const EDITOR_DOCK_WIDTH_KEY = "hotdog.editorDockWidth";
-
-const editorDockPanel = createPanelResize({
-  axis: "x",
-  sizeKey: EDITOR_DOCK_WIDTH_KEY,
-  defaultSize: EDITOR_DOCK_DEFAULT_WIDTH,
-  min: EDITOR_DOCK_MIN_WIDTH,
-  max: EDITOR_DOCK_MAX_WIDTH,
-  // The same 0.6 fraction the chat-mode docks got singly: the block now
-  // carries both tenants, so the fraction lands where the old pair's total
-  // did, and on a tight window the seam's min-wins rule holds the floor.
-  viewportMax: () => window.innerWidth * 0.6,
-  step: 16,
-  coarseStep: 48,
-  nearEdge: true,
-  bodyClass: "workbench-resizing",
-  paint: (width, el) => {
-    document.documentElement.style.setProperty("--editor-dock-width", `${width}px`);
-    el?.setAttribute("aria-valuenow", String(width));
-  },
-});
-
-// The seam's width is deliberately imperative (pointermove never re-renders
-// the tree), so renders get their own view of it: read live at render,
-// bumped by syncWorkbenchWidth() when a gesture LANDS a size (release,
-// reset, arrow step). The dock-pin gate below reads it -- below the min the
-// pin releases to tab mode and the button hides, while the stored
-// preference stays true and re-applies once the pane is wide again (a
-// narrow pane pins nothing). On the mobile overlay the seam number is
-// stale -- CSS owns the width there -- so the media query stacks the
-// pinned column instead of trusting the gate; nothing squeezes either way.
-const workbenchSizeAtom = reactiveState<number>(WORKBENCH_DEFAULT_WIDTH);
-
-function syncWorkbenchWidth(): void {
-  workbenchSizeAtom(workbenchPanel.size());
 }
 
 // ── Chat wiring ─────────────────────────────────────────────────────────────
@@ -2116,16 +1790,10 @@ async function init(): Promise<void> {
     comboboxAtom,
     liveAnnounceAtom,
     ...searchAtoms,
-    logsCollapsedAtom,
-    sidebarCollapsedAtom,
+    ...layoutAtoms,
     ...composerAtoms,
-    subagentsCollapsedAtom,
     nowAtom,
     copyFlashAtom,
-    workbenchCollapsedAtom,
-    workbenchTreePinnedAtom,
-    workbenchSizeAtom,
-    editorModeAtom,
     ...settingsAtoms,
     ...filesAtoms,
     themeIdAtom,

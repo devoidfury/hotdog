@@ -316,6 +316,20 @@ function sanitizeForPath(s: string): string {
 }
 
 /**
+ * Fence identity: sha256 over the NUL-joined containment argv, truncated to
+ * 64 bits. The pool's entire respawn rule is one string equality on this id
+ * (broker-main `ensureEntry`), so a collision silently serves a call under a
+ * DIFFERENT jail's argv -- this is a containment check, not a cache key. The
+ * argv carries path bytes a checkout can shape, so it needs a digest, not a
+ * fast hash: a 32-bit non-cryptographic id (the old Bun.hash) is seconds of
+ * brute force to collide on purpose. 64 bits is past birthday and past
+ * adversarial on this path, and short enough for the log lines that carry it.
+ */
+export function fenceIdentity(prefixArgv: string[]): string {
+  return new Bun.CryptoHasher("sha256").update(prefixArgv.join("\u0000")).digest("hex").slice(0, 16);
+}
+
+/**
  * The built-in planner: `off` fences nothing (never probes); `probe` pays the
  * cached platform probe (bwrap or seatbelt) on first use, then memoizes per
  * (session, class, roots) tuple -- the fence spec legitimately differs by
@@ -386,8 +400,7 @@ export function createFencePlanner(fence: "off" | "probe"): FencePlanner | null 
       repoRoot: PROJECT_ROOT,
     });
     if (prefixArgv && probe) {
-      const joined = prefixArgv.join("\u0000");
-      spec = { id: Bun.hash(joined).toString(36), prefix: prefixArgv };
+      spec = { id: fenceIdentity(prefixArgv), prefix: prefixArgv };
     }
     memo.set(key, spec);
     return spec;

@@ -19,6 +19,7 @@ import {
   type WireFence,
 } from "@core/tool-exec-protocol.ts";
 import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -32,6 +33,7 @@ import { join } from "node:path";
 import { execFenceBackend } from "@utils/exec-plan.ts";
 import {
   createFencePlanner,
+  fenceIdentity,
   postureDrift,
   registerLiveTmpDir,
   sharedToolExecBroker,
@@ -614,6 +616,65 @@ describe("createFencePlanner", () => {
     // A different class replans (null hosts stay null on every tuple).
     expect(plan!("unit:probe", "net", roots) === null || first !== null).toBe(true);
     plan!.releaseAll!(); // the test's scratch dirs die with the test
+  });
+});
+
+// ── fenceIdentity: the containment digest ───────────────────────────────────
+//
+// The pool's whole respawn rule is one string equality on the fence id, so a
+// collision silently serves a call under a DIFFERENT jail's argv. The argv
+// carries path bytes a checkout can shape; a digest, not a fast hash, and
+// this pins the exact wire bytes (NUL join, sha256, 64-bit truncation) so a
+// future swap is a deliberate commit, not a silent identity break.
+
+describe("fenceIdentity", () => {
+  it("matches the sha256 contract over NUL-joined argv (known-answer, independent impl)", () => {
+    // Hardcoded vector pins the real bytes: 0x00 between args, lowercase
+    // hex, 16 chars. Recomputed with node:crypto for the general case.
+    expect(fenceIdentity(["a", "b"])).toBe("59b271ae1bbcb1d3");
+    const argv = ["bwrap", "--ro-bind", "/ws/x", "/ws/x", "--", "bun", "runner.ts"];
+    expect(fenceIdentity(argv)).toBe(
+      createHash("sha256").update(argv.join("\u0000")).digest("hex").slice(0, 16),
+    );
+  });
+
+  it("is deterministic (reuse needs same-argv-same-id) and never empty (empty id means no fence)", () => {
+    const argv = ["seatbelt", "-p", "policy", "--", "bun", "r.ts"];
+    expect(fenceIdentity(argv)).toBe(fenceIdentity([...argv]));
+    expect(fenceIdentity(argv)).toMatch(/^[0-9a-f]{16}$/);
+  });
+
+  it("separates argvs differing by one byte, by arg order, and by arg boundaries", () => {
+    const base = ["--ro-bind", "/ws/alpha", "/ws/alpha", "--", "bun", "r.ts"];
+    // one byte in a checkout-shapeable path segment (the collision surface)
+    const nudged = ["--ro-bind", "/ws/alphA", "/ws/alphA", "--", "bun", "r.ts"];
+    expect(fenceIdentity(nudged)).not.toBe(fenceIdentity(base));
+    // order is containment semantics, not decoration
+    expect(fenceIdentity(["a", "b"])).not.toBe(fenceIdentity(["b", "a"]));
+    // the NUL join cannot fold args into each other
+    expect(fenceIdentity(["ab"])).not.toBe(fenceIdentity(["a", "b"]));
+  });
+
+  it("the planner's id is exactly fenceIdentity of its own prefix (identity pin)", () => {
+    const plan = createFencePlanner("probe")!;
+    const fence = plan(`unit-id-pin-${process.pid}`, "rw", [tmpdir()]);
+    if (fence === null) {
+      process.stderr.write(
+        "[tool-exec-plane] no jail backend on this host: planner id pin is VACUOUS here\n",
+      );
+      return;
+    }
+    expect(fence.id).toBe(fenceIdentity(fence.prefix));
+    // Two root-sets of one session get distinct ids (distinct jails).
+    const sub = mkdtempSync(join(TMP_PARENT, "plane-id-roots-"));
+    try {
+      const other = plan(`unit-id-pin-${process.pid}`, "rw", [sub]);
+      expect(other).not.toBeNull();
+      expect(other!.id).not.toBe(fence.id);
+    } finally {
+      rmSync(sub, { recursive: true, force: true });
+      plan.releaseAll!();
+    }
   });
 });
 

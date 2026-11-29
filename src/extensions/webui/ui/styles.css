@@ -259,6 +259,92 @@
     --error: #f87171;
 }
 
+:root[data-theme="solarized-dark"] {
+    /* Solarized dark (base03 canvas). Filled buttons keep base03 ink: the
+       blue accent caps at 4.08:1 with base03 (white would only reach 3.68),
+       so this built-in deviates from the luminance heuristic on purpose. */
+
+    /* Background layers -- base03 canvas, base02 first lift, then a
+       1/6..5/6 ramp toward base01 (which stays reserved for the borders). */
+    --bg-canvas: #002b36;
+    --bg-surface-1: #073642;
+    --bg-surface-2: #153f4b;
+    --bg-surface-3: #224953;
+    --bg-surface-4: #30525c;
+    --bg-hover: #3d5b64;
+    --bg-active: #4b656d;
+
+    /* Text -- base1 / base0 / base00 */
+    --text-primary: #93a1a1;
+    --text-secondary: #839496;
+    --text-muted: #657b83;
+    --accent-ink: #002b36;
+
+    /* Accent — solarized blue; hover/active scale the base toward black
+       (~0.86 / ~0.72). */
+    --accent: #268bd2;
+    --accent-hover: #2178b5;
+    --accent-active: #1b6497;
+    --accent-soft: rgba(38, 139, 210, 0.12);
+    --accent-glow: rgba(38, 139, 210, 0.25);
+
+    /* Borders -- base01: the 0.8-scaled hairline, full base01 for strong. */
+    --border: #46585e;
+    --border-strong: #586e75;
+
+    /* Status -- canonical solarized hues (green/yellow read 4.6-4.7:1 on the
+       canvas, red 3.25 on the dark base, like upstream). A retuned base must
+       restate its -soft wash; the bare :root wash is the hotdog hue. */
+    --success: #859900;
+    --success-soft: rgba(133, 153, 0, 0.12);
+    --warning: #b58900;
+    --error: #dc322f;
+    --error-soft: rgba(220, 50, 47, 0.12);
+}
+
+:root[data-theme="solarized-light"] {
+    /* Solarized light (base3 canvas). Blue fails the ink rule on the light
+       bases (best ink only 3.53:1, and it sits at the 3.0 edge vs surface-1),
+       so the accent is solarized orange: white ink 4.61:1, 3.76:1 vs
+       surface-1, 4.27:1 vs canvas. */
+
+    /* Background layers -- base2 first lift, then a 1/8..5/8 ramp toward
+       base01, stopping clear of the text inks. */
+    --bg-canvas: #fdf6e3;
+    --bg-surface-1: #eee8d5;
+    --bg-surface-2: #dbd9c9;
+    --bg-surface-3: #c9cabd;
+    --bg-surface-4: #b6bab1;
+    --bg-hover: #a3aba5;
+    --bg-active: #909c99;
+
+    /* Text -- base02 / base01 / base00 */
+    --text-primary: #073642;
+    --text-secondary: #586e75;
+    --text-muted: #657b83;
+    --accent-ink: #ffffff;
+
+    /* Accent — solarized orange; hover/active scale toward black. */
+    --accent: #cb4b16;
+    --accent-hover: #af4113;
+    --accent-active: #923610;
+    --accent-soft: rgba(203, 75, 22, 0.12);
+    --accent-glow: rgba(203, 75, 22, 0.25);
+
+    /* Borders -- base1 hairline, base01 for strong. */
+    --border: #93a1a1;
+    --border-strong: #586e75;
+
+    /* Status -- canonical solarized hues, shared with the dark fork (red
+       4.29:1 on canvas; green/yellow are the canonical light pairs, riding
+       the chip/icon idiom at ~3:1). Restated -soft washes, as above. */
+    --success: #859900;
+    --success-soft: rgba(133, 153, 0, 0.12);
+    --warning: #b58900;
+    --error: #dc322f;
+    --error-soft: rgba(220, 50, 47, 0.12);
+}
+
 html,
 body {
     height: 100%;

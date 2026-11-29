@@ -1,9 +1,10 @@
 // Theme preference + built-in registry + custom themes (ui/theme-pref.ts)
 // against fake Storage and a fake documentElement -- no mock.module. Plus
-// the CSS-shape pins: the two built-in palettes must live where the token
-// split says they live (hotdog = bare :root default, purple = the purple
-// block), the registry's swatch mirror must match the CSS bytes verbatim,
-// and no accent rgba may leak outside a theme rule.
+// the CSS-shape pins: every built-in palette must live where the token split
+// says it lives (default = bare :root, every other id one data-theme block),
+// the registry's swatch mirror must match the CSS bytes verbatim, the
+// solarized ladders and contrast pairs must hold, and no accent rgba may
+// leak outside a theme rule.
 import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -197,8 +198,19 @@ describe("registry", () => {
     const s = new FakeStorage();
     saveCustomThemes([{ id: "forest", label: "Forest", colors: customColors(), builtIn: false }], s);
     expect(labelForTheme("forest", s)).toBe("Forest");
-    expect(themeChoices(s).map((t) => t.id)).toEqual(["hotdog", "purple", "forest"]);
-    expect(themeChoices(new FakeStorage()).map((t) => t.id)).toEqual(["hotdog", "purple"]);
+    expect(themeChoices(s).map((t) => t.id)).toEqual([
+      "hotdog",
+      "purple",
+      "solarized-dark",
+      "solarized-light",
+      "forest",
+    ]);
+    expect(themeChoices(new FakeStorage()).map((t) => t.id)).toEqual([
+      "hotdog",
+      "purple",
+      "solarized-dark",
+      "solarized-light",
+    ]);
   });
 });
 
@@ -286,6 +298,9 @@ describe("accent derivation", () => {
     // hotdog's mustard is bright -> dark ink; purple is dark -> white.
     expect(inkForAccent("#e0a32e")).toBe("#161312");
     expect(inkForAccent("#7c5cff")).toBe("#ffffff");
+    // solarized-dark deliberately deviates: the rule says white on the blue,
+    // but base03 ink reaches 4.08:1 where white only manages 3.68.
+    expect(inkForAccent("#268bd2")).toBe("#ffffff");
   });
 
   it("an accent pick yields the four derived slots", () => {
@@ -446,10 +461,11 @@ describe("styles.css token split", () => {
     // THEME_REGISTRY.colors feeds the editor's swatches; the page renders
     // from these blocks. If the two drift, a swatch LIES -- so every
     // editable token of every built-in is pinned against its block bytes.
-    const blocks: Record<string, string> = {
-      hotdog: css.slice(rootStart, rootEnd),
-      purple: css.slice(purpleStart, purpleEnd),
-    };
+    const blocks: Record<string, string> = { hotdog: css.slice(rootStart, rootEnd) };
+    for (const theme of THEME_REGISTRY) {
+      if (theme.id === DEFAULT_THEME_ID) continue; // bare :root, no attribute
+      blocks[theme.id] = css.slice(...ruleRange(`:root[data-theme="${theme.id}"] {`));
+    }
     for (const theme of THEME_REGISTRY) {
       const block = blocks[theme.id];
       expect(block).toBeDefined();
@@ -479,5 +495,57 @@ describe("styles.css token split", () => {
     expect(leaked).toEqual([]);
     expect(css).toContain("color-mix(in srgb, var(--accent) 15%, transparent)");
     expect(css).toContain("color-mix(in srgb, var(--accent) 40%, transparent)");
+  });
+});
+
+describe("solarized built-ins", () => {
+  // The numbers the two blocks document, pinned against the registry mirror
+  // (which the verbatim-CSS test pins to the styles.css bytes).
+  const lum = (hex: string): number => {
+    const n = parseInt(hex.slice(1), 16);
+    const lin = [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff].map((v) => {
+      const x = v / 255;
+      return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * lin[0]! + 0.7152 * lin[1]! + 0.0722 * lin[2]!;
+  };
+  const cr = (a: string, b: string): number => {
+    const la = lum(a);
+    const lb = lum(b);
+    return la > lb ? (la + 0.05) / (lb + 0.05) : (lb + 0.05) / (la + 0.05);
+  };
+  const colors = (id: string): ThemeColors => THEME_REGISTRY.find((t) => t.id === id)!.colors;
+  const LADDER = [
+    "--bg-canvas",
+    "--bg-surface-1",
+    "--bg-surface-2",
+    "--bg-surface-3",
+    "--bg-surface-4",
+    "--bg-hover",
+    "--bg-active",
+  ] as const;
+
+  it("the surface ladders run monotonic and stop clear of the text inks", () => {
+    const dark = LADDER.map((t) => lum(colors("solarized-dark")[t]!));
+    expect(dark.every((v, i) => i === 0 || v > dark[i - 1]!)).toBe(true);
+    expect(dark[dark.length - 1]!).toBeLessThan(lum(colors("solarized-dark")["--text-muted"]!));
+    const light = LADDER.map((t) => lum(colors("solarized-light")[t]!));
+    expect(light.every((v, i) => i === 0 || v < light[i - 1]!)).toBe(true);
+    expect(light[light.length - 1]!).toBeGreaterThan(lum(colors("solarized-light")["--text-muted"]!));
+  });
+
+  it("the accent ink and accent-vs-surface pairs sit where documented", () => {
+    const d = colors("solarized-dark");
+    expect(cr(d["--accent-ink"]!, d["--accent"]!)).toBeCloseTo(4.08, 1);
+    expect(cr(d["--accent"]!, d["--bg-surface-1"]!)).toBeCloseTo(3.53, 1);
+    // Light went orange precisely because these AA floors must hold.
+    const l = colors("solarized-light");
+    expect(cr(l["--accent-ink"]!, l["--accent"]!)).toBeGreaterThanOrEqual(4.5);
+    expect(cr(l["--accent"]!, l["--bg-surface-1"]!)).toBeGreaterThanOrEqual(3);
+    expect(cr(l["--accent-ink"]!, l["--accent"]!)).toBeCloseTo(4.61, 1);
+    expect(cr(l["--accent"]!, l["--bg-surface-1"]!)).toBeCloseTo(3.76, 1);
+    // Primary text is comfortable prose on both canvases.
+    expect(cr(d["--text-primary"]!, d["--bg-canvas"]!)).toBeGreaterThanOrEqual(4.5);
+    expect(cr(l["--text-primary"]!, l["--bg-canvas"]!)).toBeGreaterThanOrEqual(4.5);
   });
 });

@@ -4781,7 +4781,7 @@ describe("header theme editor dialog", () => {
   it("the strip previews the shipped palettes; clicking a swatch applies it", async () => {
     openEditor();
     await tick();
-    expect(swatchLabels()).toEqual(["Hotdog", "Purple"]);
+    expect(swatchLabels()).toEqual(["Hotdog", "Purple", "Solarized Dark", "Solarized Light"]);
     const swatches = els("#theme-view .theme-swatch");
     expect(swatches[0]!.getAttribute("aria-pressed")).toBe("true");
     expect(swatches[1]!.getAttribute("aria-pressed")).toBe("false");
@@ -4845,10 +4845,10 @@ describe("header theme editor dialog", () => {
     expect(store.get(THEME_STORAGE_KEY)).toBe("midnight-blue");
     expect(root.getAttribute("data-theme")).toBe("midnight-blue");
     expect(rootStyle.getPropertyValue("--accent")).toBe("#e0a32e");
-    // A third swatch, marked active; the name entry collapsed with the save;
+    // A fifth swatch, marked active; the name entry collapsed with the save;
     // the clean draft drops the whole footer (stars included).
-    expect(swatchLabels()).toEqual(["Hotdog", "Purple", "Midnight Blue"]);
-    expect(els("#theme-view .theme-swatch")[2]!.getAttribute("aria-pressed")).toBe("true");
+    expect(swatchLabels()).toEqual(["Hotdog", "Purple", "Solarized Dark", "Solarized Light", "Midnight Blue"]);
+    expect(els("#theme-view .theme-swatch")[4]!.getAttribute("aria-pressed")).toBe("true");
     expect(view()!.querySelector(".theme-name")).toBeNull();
     expect(view()!.querySelector(".theme-editor-foot")).toBeNull();
     expect(els("#theme-view .theme-color-changed").length).toBe(0);
@@ -4861,7 +4861,7 @@ describe("header theme editor dialog", () => {
     els("#theme-view .theme-swatch")[0]!.click(); // back to hotdog
     await tick();
     expect(rootStyle.getPropertyValue("--bg-canvas")).toBe(""); // inline lifted
-    els("#theme-view .theme-swatch")[2]!.click(); // onto Midnight Blue
+    els("#theme-view .theme-swatch")[4]!.click(); // onto Midnight Blue
     await tick();
     expect(root.getAttribute("data-theme")).toBe("midnight-blue");
     expect(rootStyle.getPropertyValue("--bg-canvas")).toBe("#001122"); // rewritten inline
@@ -4886,7 +4886,7 @@ describe("header theme editor dialog", () => {
     expect(rootStyle.getPropertyValue("--bg-canvas")).toBe("");
     // Custom base: Update writes the draft onto the SAME theme, riding
     // alongside the Save-as-new entry.
-    els("#theme-view .theme-swatch")[2]!.click(); // onto Midnight Blue
+    els("#theme-view .theme-swatch")[4]!.click(); // onto Midnight Blue
     await tick();
     expect(view()!.querySelector(".theme-update")).toBeNull(); // clean on adopt
     pickColor("--text-primary", "#39ff14");
@@ -4950,7 +4950,7 @@ describe("header theme editor dialog", () => {
     expect(store.get(THEME_STORAGE_KEY)).toBe("hotdog");
     expect(root.getAttribute("data-theme")).toBeNull();
     expect(rootStyle.getPropertyValue("--bg-canvas")).toBe("");
-    expect(swatchLabels()).toEqual(["Hotdog", "Purple"]);
+    expect(swatchLabels()).toEqual(["Hotdog", "Purple", "Solarized Dark", "Solarized Light"]);
     expect(btn().getAttribute("title")).toContain("Hotdog");
     // The swatch button itself is gone (re-render unmounted the wrap).
     expect(els("#theme-view .theme-swatch-del").length).toBe(0);
@@ -4986,7 +4986,7 @@ describe("header theme editor dialog", () => {
   it("Enter in the name field saves the new theme (no click needed)", async () => {
     openEditor();
     await tick();
-    expect(swatchLabels()).toEqual(["Hotdog", "Purple"]);
+    expect(swatchLabels()).toEqual(["Hotdog", "Purple", "Solarized Dark", "Solarized Light"]);
     pickColor("--accent", "#39ff14");
     await tick();
     // The name field exists only while the save-as-new entry is open.
@@ -5004,7 +5004,7 @@ describe("header theme editor dialog", () => {
     expect(customs[0].id).toBe("sunbeam");
     expect(store.get(THEME_STORAGE_KEY)).toBe("sunbeam");
     expect(rootStyle.getPropertyValue("--accent")).toBe("#39ff14");
-    expect(swatchLabels()).toEqual(["Hotdog", "Purple", "Sunbeam"]);
+    expect(swatchLabels()).toEqual(["Hotdog", "Purple", "Solarized Dark", "Solarized Light", "Sunbeam"]);
     // The entry collapsed with the save: a clean draft carries no footer.
     expect(view()!.querySelector(".theme-name")).toBeNull();
     expect(view()!.querySelector(".theme-editor-foot")).toBeNull();
@@ -5049,7 +5049,7 @@ describe("header theme editor dialog", () => {
       expect(() => btn().click()).not.toThrow();
       await tick();
       expect(view()).toBeTruthy();
-      expect(swatchLabels()).toEqual(["Hotdog", "Purple"]); // customs read empty
+      expect(swatchLabels()).toEqual(["Hotdog", "Purple", "Solarized Dark", "Solarized Light"]); // customs read empty
       expect(() => pickColor("--bg-canvas", "#001122")).not.toThrow();
       await tick();
       expect(rootStyle.getPropertyValue("--bg-canvas")).toBe("#001122"); // preview still live

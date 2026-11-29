@@ -37,6 +37,11 @@ const REGISTRY: Record<string, unknown> = {
     inputModalities: ["text", "image"],
     outputModalities: ["image"],
   },
+  "picgen/nvidia/draw-2:free": {
+    name: "picgen/nvidia/draw-2:free",
+    inputModalities: ["text"],
+    outputModalities: ["image"],
+  },
   "chat/chatty": {
     name: "chat/chatty",
     inputModalities: ["text"],
@@ -293,6 +298,34 @@ describe("generateImage", () => {
         model: "draw-1",
         prompt: "A kitten falling into a puddle",
         size: "1024x768",
+        response_format: "b64_json",
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("strips only the provider prefix from a multi-slash image model key", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "show-me-"));
+    try {
+      const captured: Captured = {};
+      const client = makeFakeClient(imagePayload(), captured);
+
+      await generateImage({
+        client,
+        modelRegistry: REGISTRY,
+        imageModel: "picgen/nvidia/draw-2:free",
+        contextLimit: 4096,
+        prompt: "a fox",
+        size: "1024x1024",
+        outputPath: join(dir, "fox.png"),
+        emit: () => {},
+      });
+
+      expect(captured.requests![0]).toEqual({
+        model: "nvidia/draw-2:free",
+        prompt: "a fox",
+        size: "1024x1024",
         response_format: "b64_json",
       });
     } finally {

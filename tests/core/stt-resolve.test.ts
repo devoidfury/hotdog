@@ -54,6 +54,15 @@ describe("resolveSttTarget", () => {
     });
   });
 
+  it("strips only the provider prefix from a multi-slash model name", () => {
+    const entry = { name: "openrouter/nvidia/asr:free", inputModalities: ["audio"], outputModalities: ["text"] };
+    const target = resolveSttTarget(
+      { sttModel: "nvidia/asr:free", modelRegistry: { "openrouter/nvidia/asr:free": entry } },
+      client("http://prov", "KEY"),
+    );
+    expect(target!.model).toBe("nvidia/asr:free");
+  });
+
   it("refuses a pinned model that does not declare audio input", () => {
     expect(resolveSttTarget({ sttModel: "chat-model", modelRegistry: { "prov/asr": AUDIO_ENTRY, "prov/chat": TEXT_ENTRY } }, client("http://prov", null))).toBeNull();
   });

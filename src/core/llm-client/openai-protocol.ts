@@ -15,6 +15,7 @@ import type { StreamEvent } from "./client.ts";
 import { parseSse } from "@utils/sse-parser.ts";
 import { serializeMessages } from "./serialize.ts";
 import { LlmError } from "../error.ts";
+import { wireModelName } from "../config/providers.ts";
 
 import pkg from "@package.json" with { type: "json" };
 
@@ -22,7 +23,7 @@ export const openaiProtocol: LlmProtocol = {
   id: "openai",
 
   buildRequest(messages, modelConfig, toolDefs, stream, ctx) {
-    const modelName = modelConfig.name.split("/").pop() || modelConfig.name;
+    const modelName = wireModelName(modelConfig.name);
     const wireMessages = serializeMessages(messages, ctx.mangler, ctx.wireFormat, ctx.roleMapping);
 
     const body: Record<string, unknown> = {

@@ -1,6 +1,7 @@
 // Tests for openaiProtocol.parseStream() — SSE and non-SSE response parsing,
 // mangler unescaping, and the invalid-response error paths.
-// buildRequest coverage lives in wire-format.test.ts and protocol-path.test.ts;
+// buildRequest coverage lives in wire-format.test.ts and protocol-path.test.ts,
+// except the wire model-name derivation, pinned here;
 // buildHeaders is tested at the bottom of this file.
 
 import { describe, it, expect } from "bun:test";
@@ -8,6 +9,7 @@ import { openaiProtocol } from "@core/llm-client/openai-protocol.ts";
 import { StreamProcessor } from "@core/llm-client/stream-processor.ts";
 import { MarkerMangler } from "@core/marker-mangler.ts";
 import type { ProtocolContext } from "@core/llm-client/protocol.ts";
+import type { ModelConfig } from "@core/config/providers.ts";
 import type { StreamEvent } from "@core/llm-client/client.ts";
 
 function ctx(mangler: MarkerMangler | null = null): ProtocolContext {
@@ -243,6 +245,28 @@ describe("openaiProtocol.parseStream", () => {
       { type: "finish", reason: "tool_calls" },
       { type: "usage", data: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 } },
     ]);
+  });
+});
+
+describe("openaiProtocol.buildRequest wire model name", () => {
+  // Registry keys are `${provider}/${model}` and the model segment may itself
+  // carry slashes (OpenRouter ids), so exactly one leading segment is stripped.
+  function wireModel(name: string): unknown {
+    const modelConfig = { name, temperature: null, contextLimit: 128_000, tags: [] } as ModelConfig;
+    const { body } = openaiProtocol.buildRequest([], modelConfig, null, false, ctx());
+    return (body as Record<string, unknown>).model;
+  }
+
+  it("strips only the provider prefix from a multi-slash OpenRouter-style key", () => {
+    expect(wireModel("openrouter/nvidia/model:free")).toBe("nvidia/model:free");
+  });
+
+  it("strips the provider prefix from a single-slash key", () => {
+    expect(wireModel("anthropic/claude-x")).toBe("claude-x");
+  });
+
+  it("passes a bare model name through unchanged", () => {
+    expect(wireModel("gpt-4o")).toBe("gpt-4o");
   });
 });
 

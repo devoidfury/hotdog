@@ -20,7 +20,12 @@ import { HOOKS } from "@core/hooks.ts";
 import { ACTIONS } from "@core/commands.ts";
 import { ToolError, formatError } from "@core/error.ts";
 import { Workspace } from "@utils/workspace.ts";
-import { findModelEntry, resolveModelConfig, type ModelConfig } from "@core/config/providers.ts";
+import {
+  findModelEntry,
+  resolveModelConfig,
+  wireModelName,
+  type ModelConfig,
+} from "@core/config/providers.ts";
 import {
   param,
   parseToolInput,
@@ -327,7 +332,7 @@ export async function generateImage(p: GenerateImageParams): Promise<string> {
     p.client,
     modelConfig,
     {
-      model: modelConfig.name.split("/").pop() || modelConfig.name,
+      model: wireModelName(modelConfig.name),
       prompt: p.prompt,
       size: p.size,
       response_format: "b64_json",

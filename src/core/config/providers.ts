@@ -514,6 +514,16 @@ export function findModelKey<T>(
   return found;
 }
 
+/**
+ * The wire model name: the registry key minus its provider prefix. The remainder
+ * keeps any further slashes (OpenRouter-style ids: "openrouter/nvidia/model:free"
+ * -> "nvidia/model:free"). A slash-less name passes through unchanged.
+ */
+export function wireModelName(name: string): string {
+  const i = name.indexOf("/");
+  return i === -1 ? name : name.slice(i + 1);
+}
+
 /** Entry form of findModelKey (bare names and remote-fetched models resolve through the suffix match). */
 export function findModelEntry<T extends Partial<ModelConfig>>(
   modelName: string,

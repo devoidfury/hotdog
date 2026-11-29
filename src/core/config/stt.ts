@@ -9,7 +9,7 @@
 
 import { formatError } from "@core/error.ts";
 import { logger } from "@utils/logger.ts";
-import { findModelKey } from "./providers.ts";
+import { findModelKey, wireModelName } from "./providers.ts";
 
 export const TRANSCRIPTIONS_API_PATH = "/v1/audio/transcriptions";
 
@@ -97,7 +97,7 @@ export function resolveSttTarget(
   try {
     const { url, apiKey } = llmClient.resolveProviderSettings(key);
     // Wire model name: registry key minus its provider prefix.
-    const wireName = (entry?.name || key).split("/").pop() || key;
+    const wireName = wireModelName(entry?.name || key);
     return {
       url: `${url.replace(/\/+$/, "")}${TRANSCRIPTIONS_API_PATH}`,
       model: wireName,

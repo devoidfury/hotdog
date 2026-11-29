@@ -20,6 +20,8 @@ import { ToolContext } from "@core/extensions/tool-context.ts";
 import { formatError, ToolError } from "@core/error.ts";
 import type { Tool } from "@core/extensions/tool-registry.ts";
 import {
+  capWireError,
+  capWireResult,
   encodeFrame,
   LineDecoder,
   serializeToolResult,
@@ -165,9 +167,10 @@ function writeFrame(frame: unknown): void {
 
 /**
  * One controller per in-flight invoke, aborted by a cancel frame. Honor is
- * the tool's business (`bash` kills its process group; `read`/`grep` run to
- * completion) and the supervisor never waits -- a cancel frame is
- * best-effort by design, not a protocol-level kill.
+ * the tool's business (`bash` kills its process group; the file tools run to
+ * completion -- their syscalls and spawned children are not interruptible)
+ * and the supervisor never waits -- a cancel frame is best-effort by design,
+ * not a protocol-level kill.
  */
 const inFlight = new Map<string, AbortController>();
 
@@ -199,9 +202,18 @@ async function handleInvoke(frame: InvokeFrame): Promise<void> {
     // below fails the call with it.
     const tool = factory(frame.ctx.toolConfig ?? {});
     const result = await tool.execute(frame.args, toolCtx);
-    writeFrame({ id: frame.id, ok: true, result: serializeToolResult(result) });
+    // The frame cap rides HERE, before the answer is written: a legal huge
+    // result (find/project_info's 10 MB child buffers, read's inlined
+    // images) would otherwise overflow the broker's decoder and kill this
+    // entry on every repeat of the call. The truncation is reported in the
+    // result itself -- never a silent cut.
+    writeFrame({
+      id: frame.id,
+      ok: true,
+      result: capWireResult(serializeToolResult(result), frame.id),
+    });
   } catch (e) {
-    writeFrame({ id: frame.id, ok: false, error: serializeWireError(e) });
+    writeFrame({ id: frame.id, ok: false, error: capWireError(serializeWireError(e), frame.id) });
   } finally {
     inFlight.delete(frame.id);
   }

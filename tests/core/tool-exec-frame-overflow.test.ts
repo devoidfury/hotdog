@@ -1,8 +1,10 @@
 // C-2 frame-bound tests: LineDecoder's MAX_FRAME_BYTES cap, its overflow
 // semantics, and the death mapping on BOTH wire hops (runner -> broker,
-// broker -> supervisor) plus the runner's own stdin consumer. Mirrors the
-// stubbing style of tool-exec-broker-worker.test.ts (in-process child-half
-// seams, real short-lived processes) and tool-exec-hardening.test.ts (real
+// broker -> supervisor) plus the runner's own stdin consumer -- and the
+// runner-side PRE-WRITE caps (capWireResult/capWireError) that keep a legal
+// huge answer from ever becoming decoder death. Mirrors the stubbing style
+// of tool-exec-broker-worker.test.ts (in-process child-half seams, real
+// short-lived processes) and tool-exec-hardening.test.ts (real
 // ToolExecBroker respawn/degrade assertions). The seam cap constructor is
 // used for the unit shapes; one test pins the real-constant boundary.
 
@@ -13,12 +15,17 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 import {
+  capWireError,
+  capWireResult,
   encodeFrame,
   FrameOverflowError,
   LineDecoder,
   MAX_FRAME_BYTES,
+  serializeToolResult,
   type WireToolCtx,
 } from "@core/tool-exec-protocol.ts";
+import { ToolResult } from "@core/extensions/tool-utils.ts";
+import { pathToFileURL } from "node:url";
 import { handleFrame, type BrokerState } from "@core/tool-exec-broker-main.ts";
 import { ToolExecBroker } from "@core/tool-exec-broker.ts";
 import { PROJECT_ROOT, RUNNER_ENTRY } from "@core/tool-exec-layout.ts";
@@ -327,4 +334,207 @@ describe("runner stdin frame overflow (third consumer)", () => {
     expect(out).toContain("frame overflow from broker");
     expect(code).toBe(0);
   });
+});
+
+// ── Runner-side result caps (capWireResult / capWireError) ──────────────────
+
+describe("runner result cap (seam)", () => {
+  const CAP = 1024;
+  const bytes = (r: unknown): number =>
+    Buffer.byteLength(encodeFrame({ id: "x", ok: true, result: r })) + 1;
+
+  it("leaves a result that fits byte-identical (same reference)", () => {
+    const wire = serializeToolResult(ToolResult.ok("small answer"));
+    expect(capWireResult(wire, "x", CAP)).toBe(wire);
+  });
+
+  it("truncates an oversized output to fit, keeping the head and saying so", () => {
+    const wire = serializeToolResult(
+      ToolResult.ok("abcdefghij".repeat(400)).withEntries({ wire_probe: "whole" }),
+    );
+    expect(bytes(wire)).toBeGreaterThan(CAP);
+    const capped = capWireResult(wire, "x", CAP);
+    expect(capped.kind).toBe("tool-result");
+    if (capped.kind !== "tool-result") return;
+    expect(bytes(capped)).toBeLessThanOrEqual(CAP);
+    expect(capped.success).toBe(true);
+    expect(capped.output.startsWith("abcdefghijabcdefghij")).toBe(true);
+    expect(capped.output).toContain("wire frame cap");
+    // The tool's own envelope survives the shave.
+    expect(capped.metadata).toContainEqual(["wire_probe", "whole"]);
+  });
+
+  it("caps on UTF-8 bytes, not UTF-16 units", () => {
+    const wire = serializeToolResult(ToolResult.ok("\u00e9".repeat(800))); // 1600 raw bytes
+    const capped = capWireResult(wire, "x", CAP);
+    if (capped.kind !== "tool-result") throw new Error("expected tool-result");
+    expect(Buffer.byteLength(encodeFrame({ id: "x", ok: true, result: capped }))).toBeLessThanOrEqual(
+      CAP,
+    );
+    expect(capped.output).toContain("wire frame cap");
+  });
+
+  it("drops oversized inline images (they cannot be truncated) and reports it", () => {
+    const result = ToolResult.ok("tiny output");
+    result.images = [{ type: "image", mimeType: "image/png", data: "A".repeat(2000) }];
+    const capped = capWireResult(serializeToolResult(result), "x", CAP);
+    if (capped.kind !== "tool-result") throw new Error("expected tool-result");
+    expect(capped.images).toBeNull();
+    expect(capped.output).toContain("images were dropped");
+    expect(bytes(capped)).toBeLessThanOrEqual(CAP);
+  });
+
+  it("shaves a huge returned error text too (the error field is the bulk there)", () => {
+    const wire = serializeToolResult(ToolResult.err("boom ".repeat(500)));
+    const capped = capWireResult(wire, "x", CAP);
+    if (capped.kind !== "tool-result") throw new Error("expected tool-result");
+    expect(capped.success).toBe(false);
+    expect(capped.error).toContain("boom ");
+    expect(capped.error).toContain("wire frame cap");
+    expect(bytes(capped)).toBeLessThanOrEqual(CAP);
+  });
+
+  it("drops a plain value whole with an honest failure instead of inventing a partial", () => {
+    const wire = serializeToolResult("v".repeat(4000));
+    const capped = capWireResult(wire, "x", CAP);
+    if (capped.kind !== "tool-result") throw new Error("expected a tool-result envelope");
+    expect(capped.success).toBe(false);
+    expect(capped.output).toContain("wire frame cap");
+    expect(capped.metadata).toContainEqual(["wire_overcap", "value-dropped"]);
+    expect(bytes(capped)).toBeLessThanOrEqual(CAP);
+  });
+
+  it("falls back to stripping metadata before giving up (belt: nothing silently overfits)", () => {
+    // output + notice alone cannot fit this seam: the shave walks the ladder.
+    const result = ToolResult.ok("x".repeat(900)).withEntries({ huge: "m".repeat(900) });
+    const capped = capWireResult(serializeToolResult(result), "x", CAP);
+    expect(bytes(capped)).toBeLessThanOrEqual(CAP);
+    if (capped.kind !== "tool-result") throw new Error("expected tool-result");
+    expect(capped.output).toContain("wire frame cap");
+  });
+});
+
+describe("runner error cap (seam)", () => {
+  const CAP = 512;
+  const bytes = (e: unknown): number =>
+    Buffer.byteLength(encodeFrame({ id: "x", ok: false, error: e })) + 1;
+
+  it("leaves a fail frame that fits untouched", () => {
+    const err = { message: "small", expected: true };
+    expect(capWireError(err, "x", CAP)).toBe(err);
+  });
+
+  it("drops the stack first (the classification fields survive)", () => {
+    const err = {
+      message: "bad thing",
+      expected: false,
+      name: "TypeError",
+      stack: "s".repeat(4000),
+    };
+    const capped = capWireError(err, "x", CAP);
+    expect(capped.stack).toBeUndefined();
+    expect(capped.message).toBe("bad thing");
+    expect(capped.name).toBe("TypeError");
+    expect(bytes(capped)).toBeLessThanOrEqual(CAP);
+  });
+
+  it("truncates a huge message with the cap marker", () => {
+    const err = { message: "m".repeat(4000), expected: true, hint: "h".repeat(4000) };
+    const capped = capWireError(err, "x", CAP);
+    expect(capped.message).toContain("wire frame cap");
+    expect(Buffer.byteLength(encodeFrame(capped.message))).toBeLessThanOrEqual(CAP);
+    expect(capped.expected).toBe(true);
+  });
+});
+
+// ── Consumer 4: the real runner caps its own answers before writing them ────
+
+describe("runner result overflow is capped, not fatal (real runner)", () => {
+  it("a legal multi-MB result comes back truncated; the entry survives for the next call", async () => {
+    const proc = spawn(process.execPath, [RUNNER_ENTRY], {
+      stdio: ["pipe", "pipe", "pipe"],
+      cwd: PROJECT_ROOT,
+    });
+    proc.stderr!.on("data", () => {});
+    proc.stdin!.on("error", () => {});
+    // Read stdout through a REAL decoder: if the runner ever wrote an
+    // oversized frame, push() would throw here (that IS the broker-side death).
+    const decoder = new LineDecoder();
+    const frames: any[] = [];
+    let decodeError: unknown = null;
+    proc.stdout!.setEncoding("utf8");
+    proc.stdout!.on("data", (chunk: string) => {
+      try {
+        for (const line of decoder.push(chunk)) frames.push(JSON.parse(line));
+      } catch (e) {
+        decodeError = e;
+      }
+    });
+
+    const moduleUrl = pathToFileURL(
+      join(import.meta.dir, "../fixtures/wire-overcap-factory.ts"),
+    ).href;
+    const ctx: WireToolCtx = {
+      session: "ovcap",
+      workspace: { roots: [tmpdir()], deny: [] },
+      toolConfig: {},
+    };
+    proc.stdin!.write(
+      encodeFrame({ op: "register", tools: [{ tool: "over", module: moduleUrl, factory: "WIRE_TOOL_FACTORIES" }] }) +
+        "\n",
+    );
+    // Well over MAX_FRAME_BYTES raw, plus escaping: the pre-cap frame would
+    // have burst the decoder and killed the entry on every repeat.
+    proc.stdin!.write(
+      encodeFrame({
+        id: "o1",
+        op: "invoke",
+        session: "ovcap",
+        tool: "over",
+        args: { bytes: MAX_FRAME_BYTES + 1_000_000 },
+        ctx,
+      }) + "\n",
+    );
+
+    const deadline = Date.now() + 30_000;
+    while (!frames.some((f) => f.id === "o1") && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(decodeError, `the runner wrote an oversized frame: ${String(decodeError)}`).toBeNull();
+    const frame = frames.find((f) => f.id === "o1");
+    expect(frame, "the capped answer frame never arrived").toBeTruthy();
+    expect(frame.ok).toBe(true);
+    expect(frame.result.kind).toBe("tool-result");
+    expect(frame.result.output).toContain("wire frame cap");
+    expect(frame.result.output).toContain("line 1 "); // the head is intact
+    expect(frame.result.metadata).toContainEqual(["wire_probe", "whole"]);
+
+    // The entry is ALIVE: a second normal call answers from the same runner.
+    proc.stdin!.write(
+      encodeFrame({
+        id: "o2",
+        op: "invoke",
+        session: "ovcap",
+        tool: "over",
+        args: { bytes: 64 },
+        ctx,
+      }) + "\n",
+    );
+    const deadline2 = Date.now() + 15_000;
+    while (!frames.some((f) => f.id === "o2") && Date.now() < deadline2) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const second = frames.find((f) => f.id === "o2");
+    expect(second, "the entry died behind the cap").toBeTruthy();
+    expect(second.ok).toBe(true);
+    expect(second.result.output).toContain("line 1 ");
+    expect(second.result.output).not.toContain("wire frame cap");
+    expect(frames.some((f) => f.op === "log" && String(f.msg).includes("frame overflow"))).toBe(
+      false,
+    );
+
+    proc.stdin!.end();
+    await new Promise((r) => setTimeout(r, 2600)); // let the EOF drain run
+    if (!proc.killed) proc.kill();
+  }, 45_000);
 });

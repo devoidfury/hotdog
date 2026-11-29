@@ -723,8 +723,10 @@ codepoint-safe prefix plus a trailing `--- [output truncated, N chars elided] --
 marker; images pass through untouched. This replaces the per-tool
 `maxToolOutputLines` knobs (bashTool/coreTools), which are retired: the tools keep
 their internal line shaping below the cap, and the char cap is the binding
-constraint on huge outputs. The ceiling is pinned below the tool-execution wire
-frame bound (4 MB) so a maxed knob can never trip the frame-overflow path; `0`
+constraint on huge outputs. The tool-execution wire frame bound (4 MB) is enforced
+independently at the runner: a legal-but-oversized pooled result comes back honestly
+truncated in the result itself, never as a dead pool entry — this seam cap then shapes
+what the model keeps. `0`
 disables the cap. A `maxToolOutputLines` key left in `defaults.json` is flagged by
 `hotdog rescue` with a pointer to this key.
 

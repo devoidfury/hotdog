@@ -284,12 +284,15 @@ export function encodeFrame(frame: unknown): string {
 }
 
 /**
- * Hard ceiling on one frame, in UTF-8 bytes. The layering: per-tool output
- * caps (~1 MB) < the planned central result seam < this wire cap, so a legal
- * result never trips it; frames are JSON and escaping inflates raw output.
- * Runner stdout is the defined adversary's channel, so the bound is enforced
- * on the accumulated pre-newline BUFFER BYTES, not characters and not the
- * parsed size -- the memory is the thing under attack.
+ * Hard ceiling on one frame, in UTF-8 bytes. No tool cap guarantees it:
+ * `find`/`project_info` spawn children with 10 MB maxBuffers, `read` inlines
+ * images up to `coreTools.maxImageSize`, and JSON escaping inflates raw
+ * output. So the runner caps every answer against this bound BEFORE it
+ * serializes the frame (`capWireResult`) -- an honest in-band truncation,
+ * never a pool-entry death that every later call would repeat. The decoder
+ * bound stands regardless: runner stdout is the defined adversary's channel,
+ * so it is enforced on the accumulated pre-newline BUFFER BYTES, not
+ * characters and not the parsed size -- the memory is the thing under attack.
  */
 export const MAX_FRAME_BYTES = 4_000_000;
 
@@ -468,4 +471,162 @@ function jsonSafe(v: unknown): unknown {
   } catch {
     return String(v);
   }
+}
+
+// ── Runner-side frame caps ───────────────────────────────────────────────────
+//
+// Tool output caps are LINE/RESULT ceilings, not frame ceilings, so a legal
+// result can still bust MAX_FRAME_BYTES (find/project_info shell out with
+// 10 MB maxBuffers; read inlines images up to maxImageSize; project_info's
+// git-status section has no cap at all). Overflowing the decoder KILLS the
+// pool entry, and the next call pays the respawn again with the same result.
+// So the runner caps the answer it is about to write: the frame always
+// arrives, the truncation is reported in the result itself, and the entry
+// survives. `maxBytes` is a private test seam (house precedent:
+// LineDecoder's cap, mcp-client's killGraceMs), never a config knob.
+
+export function capWireResult(
+  result: WireToolResult,
+  id: string,
+  maxBytes: number = MAX_FRAME_BYTES,
+): WireToolResult {
+  // The exact frame the runner writes (+ the newline the decoder counts).
+  const bytes = (r: WireToolResult): number =>
+    Buffer.byteLength(encodeFrame({ id, ok: true, result: r })) + 1;
+  if (bytes(result) <= maxBytes) return result;
+  const origBytes = bytes(result);
+
+  if (result.kind !== "tool-result") {
+    // A plain value has no honest partial shape: report the drop instead of
+    // inventing one (the pool today ships no plain-value tools; belt anyway).
+    return {
+      kind: "tool-result",
+      output:
+        `tool-exec: the tool returned ${origBytes} bytes, over the ${maxBytes}-byte wire ` +
+        `frame cap. A plain value that large has no honest partial shape and was dropped; ` +
+        `re-run the call narrowed.`,
+      error: null,
+      success: false,
+      hint: null,
+      metadata: [["wire_overcap", "value-dropped"]],
+      images: null,
+      stopLoop: false,
+    };
+  }
+
+  let base = result;
+  const droppedImages = !!base.images && base.images.length > 0;
+  if (droppedImages) base = { ...base, images: null };
+
+  // Shave until the frame fits: output first (the bulk field), then
+  // metadata, then the hint, then the error text. Every UTF-16 unit cut
+  // removes at least one encoded byte, so this converges; the notice rides
+  // every measurement, so what was last checked is what ships.
+  let keepOut = base.output.length;
+  let keepErr = base.error?.length ?? 0;
+  let stripMeta = false;
+  let dropHint = false;
+  // The notice rides the BULK field (the one the model reads for this
+  // shape of answer), so an error-shaped result reports its own truncation.
+  const errBulk = base.error !== null;
+  const build = (): WireToolResult => {
+    const cutOutput = keepOut < base.output.length;
+    const cutError = base.error !== null && keepErr < base.error.length;
+    const extras: string[] = [];
+    if (droppedImages) extras.push("oversized inline images were dropped (they cannot be truncated)");
+    if (stripMeta) extras.push("result metadata dropped");
+    if (dropHint) extras.push("the hint was dropped");
+    const notice =
+      `\n\n[tool-exec: the full answer is ${origBytes} bytes, over the ${maxBytes}-byte wire ` +
+      `frame cap${extras.length > 0 ? `; ${extras.join("; ")}` : ""}${
+        cutOutput || cutError
+          ? ". Text truncated here -- narrow the call (path scope, max_results, offset/limit) for the rest."
+          : "."
+      }]`;
+    return {
+      ...base,
+      output: base.output.slice(0, keepOut) + (errBulk ? "" : notice),
+      ...(base.error !== null ? { error: base.error.slice(0, keepErr) + notice } : {}),
+      metadata: stripMeta ? [] : base.metadata,
+      hint: dropHint ? null : base.hint,
+    };
+  };
+  let candidate = build();
+  while (bytes(candidate) > maxBytes) {
+    const over = bytes(candidate) - maxBytes;
+    if (keepOut > 0) keepOut = Math.max(0, keepOut - over);
+    else if (!stripMeta) stripMeta = true;
+    else if (base.hint && !dropHint) dropHint = true;
+    else if (keepErr > 0) keepErr = Math.max(0, keepErr - over);
+    else {
+      // Nothing left to shave (unreachable for any real frame): drop whole,
+      // honestly.
+      return {
+        kind: "tool-result",
+        output:
+          `tool-exec: the tool's ${origBytes}-byte answer could not be truncated into the ` +
+          `${maxBytes}-byte wire frame cap and was dropped; re-run the call narrowed.`,
+        error: null,
+        success: false,
+        hint: null,
+        metadata: [["wire_overcap", "result-dropped"]],
+        images: null,
+        stopLoop: false,
+      };
+    }
+    candidate = build();
+  }
+  return candidate;
+}
+
+/**
+ * The fail-frame twin: a huge stack is the likeliest oversized error frame,
+ * so it goes first; the message is then cut to fit. Classification fields
+ * (`expected`, `name`) survive, which is all the revive side branches on.
+ */
+export function capWireError(
+  err: WireError,
+  id: string,
+  maxBytes: number = MAX_FRAME_BYTES,
+): WireError {
+  const bytes = (e: WireError): number =>
+    Buffer.byteLength(encodeFrame({ id, ok: false, error: e })) + 1;
+  if (bytes(err) <= maxBytes) return err;
+  const shrunk: WireError = { ...err };
+  delete shrunk.stack;
+  if (bytes(shrunk) <= maxBytes) return shrunk; // the stack was the whole bulk
+  const marker = "\n[tool-exec: error text truncated to fit the wire frame cap]";
+  // The marker rides every measurement once a cut happens, so what was last
+  // checked is what ships; the longer field gets cut first (it IS the bulk),
+  // and cutting one UTF-16 unit removes at least one encoded byte, so this
+  // converges.
+  let msg = shrunk.message;
+  let hint = shrunk.hint ?? "";
+  let cutMsg = false;
+  let cutHint = false;
+  const build = (): WireError => {
+    const next: WireError = { ...shrunk, message: cutMsg ? msg + marker : msg };
+    if (shrunk.hint !== undefined) next.hint = cutHint ? hint + marker : shrunk.hint;
+    return next;
+  };
+  let candidate = build();
+  while (bytes(candidate) > maxBytes) {
+    const over = bytes(candidate) - maxBytes;
+    if (msg.length === 0 && hint.length === 0) break; // minimal already
+    if (hint.length > msg.length) {
+      hint = hint.slice(0, Math.max(0, hint.length - over));
+      cutHint = true;
+    } else {
+      msg = msg.slice(0, Math.max(0, msg.length - over));
+      cutMsg = true;
+    }
+    candidate = build();
+  }
+  if (bytes(candidate) <= maxBytes) return candidate;
+  // Even the markers will not fit (a pathological frame): one honest stub.
+  return {
+    message: `[tool-exec] the error frame itself exceeded the ${maxBytes}-byte wire cap; the message was dropped.`,
+    expected: shrunk.expected,
+    ...(shrunk.name ? { name: shrunk.name } : {}),
+  };
 }

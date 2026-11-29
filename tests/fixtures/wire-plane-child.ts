@@ -2,8 +2,8 @@
 // session gets a fully-loaded runner with ZERO hand-passed descriptors.
 //   discoverExtensions -> real ExtensionLoader (captures WIRE_TOOL_FACTORIES)
 //   -> real createAgentFactory (the shared broker's collection point) ->
-//   scripted LLM drives bash, read and grep -> real broker child -> real
-//   runner spawn (register frame first) -> result frames in the transcript.
+//   scripted LLM drives bash, read, grep, find and project_info -> broker child
+//   -> real runner spawn (register frame first) -> result frames in the transcript.
 // Scenario "siblings": two sessions on the boot-"probe" shared broker; one
 // runs the /fence toggle (dropSession) WHILE the other keeps invoking -- the
 // survivor loses neither tools nor its scratch dir.
@@ -105,8 +105,10 @@ const collected = loader
   .map((d) => `${d.tool}@${d.module.split("/").slice(-2).join("/")}`)
   .sort();
 step("load", {
-  registered: ["bash", "read", "grep"].every((n) => registeredNames.includes(n)),
-  workerTagged: ["bash", "read", "grep"].every(
+  registered: ["bash", "read", "grep", "find", "project_info"].every((n) =>
+    registeredNames.includes(n),
+  ),
+  workerTagged: ["bash", "read", "grep", "find", "project_info"].every(
     (n) => toolRegistry.get(n)?.metadata?.execution === "worker",
   ),
   collected,
@@ -180,11 +182,19 @@ if (scenario === "off") {
         toolCalls: [{ index: 0, name: "grep", arguments: `{"pattern":"wire-needle"}`, id: "c3" }],
         usage: { total_tokens: 5 },
       }),
-      buildStreamResponse({ content: "all-three-routed", usage: { total_tokens: 5 } }),
+      buildStreamResponse({
+        toolCalls: [{ index: 0, name: "find", arguments: `{"pattern":"*.txt"}`, id: "c4" }],
+        usage: { total_tokens: 5 },
+      }),
+      buildStreamResponse({
+        toolCalls: [{ index: 0, name: "project_info", arguments: `{"path":"."}`, id: "c5" }],
+        usage: { total_tokens: 5 },
+      }),
+      buildStreamResponse({ content: "all-five-routed", usage: { total_tokens: 5 } }),
     ],
   });
   const agent = await build({ sessionId: `wire-e2e-${tag}`, llmClient: mock as unknown as LlmClient });
-  const completion = await agent.run("drive the three pool tools");
+  const completion = await agent.run("drive the five pool tools");
   const finalText =
     completion && completion.type === "completion"
       ? String(completion.content ?? "")
@@ -201,6 +211,8 @@ if (scenario === "off") {
     bashOk: toolMsgs.some((t) => t.includes(`wire-bash-${tag}`)),
     readOk: toolMsgs.some((t) => t.includes("wire-needle content")),
     grepOk: toolMsgs.some((t) => t.includes("wire-e2e.txt") && t.includes("wire-needle")),
+    findOk: toolMsgs.some((t) => t.includes("wire-e2e.txt")),
+    pinfoOk: toolMsgs.some((t) => t.includes("=== Project Info ===")),
     notRegisteredSeen: allText.includes("not registered in the runner"),
     replacedOrCrashed:
       allText.includes("[tool-exec replaced]") || allText.includes("[tool-exec crashed]"),

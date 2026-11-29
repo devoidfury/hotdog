@@ -12,7 +12,9 @@ import type { WireToolDescriptor } from "../../src/core/tool-exec-protocol.ts";
 
 const SRC = join(import.meta.dir, "../../src/extensions");
 
-/** The three pool-eligible pilots (execution: "worker") of the built-ins. */
+/** A pool-eligible subset (execution: "worker") of the built-ins: enough for
+ *  the direct-broker suites that only drive bash/read. The FULL collected set
+ *  is pinned loader-side in tests/core/tool-exec-wire-plane.test.ts. */
 export function poolWireDescriptors(): WireToolDescriptor[] {
   const bash = pathToFileURL(join(SRC, "bash-tool/index.ts")).href;
   const core = pathToFileURL(join(SRC, "core-tools/index.ts")).href;

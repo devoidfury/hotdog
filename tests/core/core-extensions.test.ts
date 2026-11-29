@@ -378,14 +378,25 @@ describe('ExtensionLoader wire tool descriptors', () => {
   it('collects the real alias entries as per-tool descriptors and clears them on unload', async () => {
     await loader.load('core-tools', '@extensions/core-tools/index.ts');
     const coreDescs = loader.wireToolDescriptors();
-    expect(coreDescs.map((d) => d.tool).sort()).toEqual(['grep', 'read']);
+    expect(coreDescs.map((d) => d.tool).sort()).toEqual([
+      'find',
+      'grep',
+      'project_info',
+      'read',
+    ]);
     for (const d of coreDescs) {
       expect(d.factory).toBe(WIRE_FACTORIES_EXPORT);
       expect(d.module).toBe(pathToFileURL(join(resolveExtensionPath('@extensions'), 'core-tools/index.ts')).href);
     }
 
     await loader.load('bash-tool', '@extensions/bash-tool/index.ts');
-    expect(loader.wireToolDescriptors().map((d) => d.tool).sort()).toEqual(['bash', 'grep', 'read']);
+    expect(loader.wireToolDescriptors().map((d) => d.tool).sort()).toEqual([
+      'bash',
+      'find',
+      'grep',
+      'project_info',
+      'read',
+    ]);
 
     await loader.unload('core-tools');
     const left = loader.wireToolDescriptors();

@@ -46,15 +46,32 @@ const PROBE_OK = bwrapAvailable(true);
 /**
  * Tree home, fence-safe: the plan binds scratch over /tmp AFTER the rw roots,
  * so a tree under host /tmp is shadowed in-jail (the header's trap).
- * os.homedir() trusts $HOME, and some containers run with HOME=/tmp; walk the
- * candidates and keep the first outside /tmp that accepts a mkdir. Null = no
- * usable placement; the file skips through the same gate as a failed probe
- * (running it here could only produce false failures, never pinned posture).
+ * os.homedir() AND os.userInfo() trust $HOME, and some containers run with
+ * HOME=/tmp while the passwd entry names a real home; walk the candidates
+ * ($HOME, the passwd home, /var/tmp) and keep the first outside /tmp that
+ * accepts a mkdir. Null = no usable placement; the file skips through the
+ * same gate as a failed probe (running it here could only produce false
+ * failures, never pinned posture).
  */
+function passwdHome(): string | null {
+  // Linux-container fallback (on macOS os.homedir() is the truth and wins
+  // as the first candidate). Read the line for the current uid.
+  try {
+    const uid = String(process.getuid?.() ?? -1);
+    for (const line of fs.readFileSync("/etc/passwd", "utf-8").split("\n")) {
+      const parts = line.split(":");
+      if (parts[2] === uid && parts[5] && uid !== "-1") return parts[5];
+    }
+  } catch {
+    // no readable passwd file; $HOME is all we have
+  }
+  return null;
+}
+
 const FENCE_HOME = (() => {
   if (!PROBE_OK) return null;
-  for (const cand of [os.homedir(), "/var/tmp"]) {
-    if (cand === "/tmp" || cand.startsWith("/tmp/")) continue;
+  for (const cand of [os.homedir(), passwdHome(), "/var/tmp"]) {
+    if (!cand || cand === "/tmp" || cand.startsWith("/tmp/")) continue;
     try {
       const d = fs.mkdtempSync(join(cand, ".hotdog-fence-probe-"));
       fs.rmSync(d, { recursive: true, force: true });
@@ -321,5 +338,51 @@ describe.skipIf(!HAS_FENCE)(
     const hostPids = parse(outside.out);
     expect(hostPids).toContain(process.pid);
     expect(hostPids.length).toBeGreaterThan(pids.length);
+  });
+
+  it("(g) the binaries the tagged plane tools shell out to (fd/find/du/git) survive a plane plan", () => {
+    // The live proof behind tagging find and project_info: both spawn child
+    // processes, and the whole tagging argument is that fd/find/du/git live
+    // under the plan's ro system binds and operate on the rw root. A leg
+    // failing here means the tag ships a tool that only works unfenced.
+    const binDir = join(wsA, "bins");
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.writeFileSync(join(binDir, "bin.txt"), "x");
+    fs.mkdirSync(join(binDir, "repo"), { recursive: true });
+    fs.writeFileSync(join(binDir, "repo", "untracked.txt"), "y");
+    // fd is not installed everywhere; the tool itself falls back to find on
+    // an ENOENT spawn, so the leg reports ABSENT (and the pairing below
+    // treats that as the host's fact, never as a fence failure).
+    const hostHasFd = (() => {
+      try {
+        return Bun.spawnSync(["/bin/sh", "-c", "command -v fd"]).exitCode === 0;
+      } catch {
+        return false;
+      }
+    })();
+    const script =
+      `if command -v fd >/dev/null 2>&1; then ` +
+      `cd ${binDir} && fd --hidden --no-require-git --glob '*.txt' . | grep -q bin.txt && echo FD_OK || echo FD_FAIL; ` +
+      `else echo FD_ABSENT; fi; ` +
+      `find ${binDir} -maxdepth 1 -name bin.txt | grep -q bin.txt && echo FIND_OK || echo FIND_FAIL; ` +
+      `du -d 1 -h ${binDir} | grep -q . && echo DU_OK || echo DU_FAIL; ` +
+      `git init -q ${join(binDir, "repo")} 2>/dev/null && ` +
+      `git -C ${join(binDir, "repo")} status --short | grep -q untracked.txt && echo GIT_OK || echo GIT_FAIL`;
+
+    const inside = runFenced([wsA], script, "plane binaries confined");
+    expect(inside.out).toContain(hostHasFd ? "FD_OK" : "FD_ABSENT");
+    expect(inside.out).toContain("FIND_OK");
+    expect(inside.out).toContain("DU_OK");
+    expect(inside.out).toContain("GIT_OK");
+    // The in-jail writes landed host-side: the rw bind is the real tree.
+    expect(fs.existsSync(join(binDir, "repo", ".git"))).toBe(true);
+
+    // Control: the same script unfenced answers identically (a leg failing
+    // HERE is the script, not the fence; the inside assertions above would
+    // have caught the fence).
+    const outside = runPlain(script, "plane binaries control");
+    expect(outside.out).toContain("FIND_OK");
+    expect(outside.out).toContain("DU_OK");
+    expect(outside.out).toContain("GIT_OK");
   });
 });

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **tool exec plane - `find` and `project_info` joined the tagged tools.** Their spawned children (`fd`/`find`, `git`/`du`) now run behind the same session fence as `bash`/`read`/`grep`; live confinement tests pin all four binaries inside a real plane plan. The runner also caps every pooled answer against the wire frame bound BEFORE writing it: a legal-but-huge result (a wide `find`, a `project_info` over a giant repo, an inlined image) used to overflow the decoder and kill its pool entry on every repeat; now it comes back honestly truncated inside the result. The write tools and `explore` stay in-process by choice, with the reasons (unbounded write args; sub-agents needing provider keys) documented in SECURITY.md.
+
 - **interactive CLI - multi-line composer.** Alt+Enter (and Ctrl+J; the set is `uiInteractiveCli.newLineKeys`) inserts a newline in the prompt instead of submitting, so composing a multi-line message no longer needs a paste. Enter still submits; a multi-line submit echoes as padded transcript rows, and kill/yank work per logical line. Legacy renderer keeps readline's old keys.
 
 - **llm - quieter requests, bounded retries.** OpenRouter's attribution headers (`HTTP-Referer`, `X-Title`, categories) now go only to openrouter.ai; no retry ever waits more than 60s; `maxRetries` accepts up to 50; endpoint URLs in error output strip `user:pass@` as well as query strings.

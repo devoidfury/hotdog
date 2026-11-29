@@ -7,8 +7,9 @@ Until we hit v1.x.x, only the latest minor version is supported.
 ## Execution Boundary (tool exec plane)
 
 By default (`toolExec: "worker"`, `docs/config-reference.md`) the tools tagged
-for the execution plane -- today `bash`, `read`, `grep` -- run in pooled
-out-of-process executors, not inside the agent process:
+for the execution plane -- today `bash`, `read`, `grep`, `find`,
+`project_info` -- run in pooled out-of-process executors, not inside the
+agent process:
 
 - Tool crashes are events, not process deaths.
 - Provider keys and websocket auth secrets never enter the tool plane (env is
@@ -44,6 +45,21 @@ out-of-process executors, not inside the agent process:
   naming the UNFENCED consequence.
 - Per-session jails: cross-workspace reads via `bash` are structurally
   impossible for tagged tools when the fence is up.
+
+The tagged set is deliberate, and the untagged remainder is not an
+oversight. `overwrite`, `append`, and `edit` carry full file content in their
+call arguments, and wire frames are byte-capped in BOTH directions: a
+legitimate multi-megabyte write has no honest partial shape (a truncated
+write is data loss), so routing them would turn today's legal call into a
+dead pool entry; they keep running in-process under the same workspace/deny
+checks. `explore` boots a second agent session that needs provider keys and
+the harness's own services, so it cannot live in the scrubbed plane at all;
+its sub-agent spawn is host-side child-exec, unfenced like every untagged
+call. On the outbound side the runner caps every pooled answer against the
+frame bound BEFORE writing it: a legal-but-huge result (a wide `find`, a
+`project_info` over a giant tree, an inlined image) comes back honestly
+truncated inside the result, instead of overflowing the wire decoder and
+killing its pool entry on every repeat of the call.
 
 What the plane does NOT buy:
 

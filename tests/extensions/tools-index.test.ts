@@ -5,8 +5,9 @@ import {
   CORE_TOOL_NAMES,
   createToolFactory,
   create as createCoreToolsExtension,
+  WIRE_TOOL_FACTORIES,
 } from "@extensions/core-tools/index.ts";
-import { ToolRegistry } from "@core/extensions/tool-registry.ts";
+import { ToolRegistry, type ToolDef } from "@core/extensions/tool-registry.ts";
 import type { ConfigStore } from "@core/config/store.ts";
 import { bootLiveStore, publishLive, registerWithLiveStore } from "../mocks/config-live.ts";
 import { resultStr, tmpDir, toolCtx, cleanupDir } from "../helpers.ts";
@@ -239,6 +240,37 @@ describe("core tool domain tags (ToolMetadata.tags)", () => {
       const tool = factory.createTool(name, [name]);
       expect(tool!.metadata.tags, `${name} tags`).toEqual(["files"]);
     }
+  });
+});
+
+// ── WIRE_TOOL_FACTORIES (the pooled runner's build side) ─────────────────────
+//
+// The set is pinned against the tagged tools: a tag without a factory (or the
+// reverse) is exactly the drift the runner would surface at runtime as
+// "not registered", so it must not exist at boot.
+
+describe("WIRE_TOOL_FACTORIES", () => {
+  it("covers exactly the core-tools worker set: read, grep, find, project_info", () => {
+    expect(Object.keys(WIRE_TOOL_FACTORIES).sort()).toEqual([
+      "find",
+      "grep",
+      "project_info",
+      "read",
+    ]);
+  });
+
+  it("builds find/project_info from the frame scalars (E1: missing numeric is a ConfigError, never a second default)", () => {
+    const full = { coreTools: { ...config, maxToolOutputLines: 600 } };
+    const findDef = WIRE_TOOL_FACTORIES.find!(full).toToolDef() as ToolDef;
+    expect(findDef.function.name).toBe("find");
+    const infoDef = WIRE_TOOL_FACTORIES.project_info!(full).toToolDef() as ToolDef;
+    expect(infoDef.function.name).toBe("project_info");
+    expect(() =>
+      WIRE_TOOL_FACTORIES.find!({ coreTools: { ...config } }), // no maxToolOutputLines
+    ).toThrow(/maxToolOutputLines/);
+    expect(() =>
+      WIRE_TOOL_FACTORIES.project_info!({ coreTools: { maxImageSize: 1 } }), // no grepMaxResults
+    ).toThrow(/grepMaxResults/);
   });
 });
 

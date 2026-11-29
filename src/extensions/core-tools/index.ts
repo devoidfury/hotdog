@@ -92,6 +92,16 @@ function makeGrepTool(knobs: {
   return new GrepTool(knobs);
 }
 
+// Shared by `create()` and `WIRE_TOOL_FACTORIES` (no display parts to add,
+// but one constructor site each keeps the runner from drifting inline).
+function makeFindTool(knobs: { maxResults: ConfigKnob<number>; maxOutputLines: number }): Tool {
+  return new FindTool(knobs);
+}
+
+function makeProjectInfoTool(knobs: { maxFiles: ConfigKnob<number> }): Tool {
+  return new ProjectInfoTool(knobs);
+}
+
 const TOOL_FACTORIES: Record<string, (config: CoreToolConfig) => Tool> = {
   overwrite: () => new OverwriteTool(),
   append: () => new AppendTool(),
@@ -125,14 +135,14 @@ const TOOL_FACTORIES: Record<string, (config: CoreToolConfig) => Tool> = {
       maxOutputLines: INTERNAL_MAX_OUTPUT_LINES,
     }),
   find: (config) =>
-    new FindTool({
+    makeFindTool({
       maxResults: config.findMaxResults,
       maxOutputLines: INTERNAL_MAX_OUTPUT_LINES,
     }),
   explore: () => new ExploreTool(),
   // project_info's file-listing ceiling reuses grepMaxResults (it was the
   // shared grep cap constant; the schema-owned value plumbs through now).
-  project_info: (config) => new ProjectInfoTool({ maxFiles: config.grepMaxResults }),
+  project_info: (config) => makeProjectInfoTool({ maxFiles: config.grepMaxResults }),
 };
 
 interface ToolFactory {
@@ -235,7 +245,20 @@ export function create(core: CoreContext): ExtensionInstance {
  * The factories the POOLED RUNNER builds these tools from: the descriptor
  * arrives in the runner's register frame and the runner calls
  * `WIRE_TOOL_FACTORIES.<name>(ctx.toolConfig)` per invoke. Only this
- * extension's `execution: "worker"` tools (read, grep) belong here.
+ * extension's `execution: "worker"` tools (read, grep, find, project_info)
+ * belong here; adding a tag without an entry (or vice versa) is the drift
+ * the wire-plane e2e's exact `collected` list pins.
+ *
+ * What stays inline and why (the deliberate asymmetry):
+ * - overwrite/append/edit: their ARGS carry the full file content, and the
+ *   wire caps INVOKE frames at the same MAX_FRAME_BYTES the runner caps
+ *   answers against. A legitimate multi-MB overwrite has no honest partial
+ *   shape -- truncating a write is data loss -- so the wire would turn today's
+ *   legal call into a dead pool entry. The fence buys them OS-enforcement of
+ *   the same resolveSafe checks they already run; not worth breaking writes.
+ * - explore: it spawns a full sub-agent that needs provider keys and the
+ *   harness's own services; nothing of that survives the plane's scrubbed
+ *   env. Its spawn is host-side child-exec (documented in SECURITY.md).
  *
  * Shaping is shared with create() through makeReadTool/makeGrepTool; only
  * knob provenance differs (E1: create() live readers, the wire frame-pinned
@@ -255,6 +278,21 @@ export const WIRE_TOOL_FACTORIES: Record<string, (cfg: WireToolConfig) => Tool> 
     return makeGrepTool({
       maxResults: reqWireNum(c.grepMaxResults, "coreTools.grepMaxResults"),
       maxOutputLines: reqWireNum(c.maxToolOutputLines, "coreTools.maxToolOutputLines"),
+    });
+  },
+  find: (cfg) => {
+    const c = cfg.coreTools ?? {};
+    return makeFindTool({
+      maxResults: reqWireNum(c.findMaxResults, "coreTools.findMaxResults"),
+      maxOutputLines: reqWireNum(c.maxToolOutputLines, "coreTools.maxToolOutputLines"),
+    });
+  },
+  // The file-listing ceiling reuses grepMaxResults, exactly as the inline
+  // factory does (the schema-owned value, not a second default).
+  project_info: (cfg) => {
+    const c = cfg.coreTools ?? {};
+    return makeProjectInfoTool({
+      maxFiles: reqWireNum(c.grepMaxResults, "coreTools.grepMaxResults"),
     });
   },
 };

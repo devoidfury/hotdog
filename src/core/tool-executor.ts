@@ -554,9 +554,9 @@ export class ToolExecutor {
    * Cancellation: the call id is minted here because a cancel frame names it.
    * When the call's signal (run-scoped, merged with a nested call's own) is
    * cancelled, the frame goes out and the call settles immediately -- the
-   * runner's answer is never awaited, because `read` and `grep` cannot be
-   * interrupted and a cancelled run must not wait on a syscall. The late
-   * reply (or rejection) is dropped by the link.
+   * runner's answer is never awaited, because the file tools cannot be
+   * interrupted mid-syscall and a cancelled run must not wait on one. The
+   * late reply (or rejection) is dropped by the link.
    */
   async #executeViaPlane(
     plane: { link: ToolExecLink; config: WireToolConfig },

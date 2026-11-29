@@ -45,6 +45,12 @@ import { TMP_PARENT } from "../helpers.ts";
 import { BashTool } from "@extensions/bash-tool/index.ts";
 import { ReadTool } from "@extensions/core-tools/read.ts";
 import { GrepTool } from "@extensions/core-tools/grep.ts";
+import { FindTool } from "@extensions/core-tools/find.ts";
+import { ProjectInfoTool } from "@extensions/core-tools/project-info.ts";
+import { OverwriteTool } from "@extensions/core-tools/overwrite.ts";
+import { AppendTool } from "@extensions/core-tools/append.ts";
+import { EditTool } from "@extensions/core-tools/edit.ts";
+import { ExploreTool } from "@extensions/core-tools/explore.ts";
 import { toolContentText } from "@utils/tool-content.ts";
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
@@ -275,16 +281,32 @@ describe("toolExecPlaneSettings", () => {
   });
 });
 
-// ── Pilot taxonomy ─────────────────────────────────────────────────
+// ── Plane taxonomy ─────────────────────────────────────────────────
 
-describe("pilot tool tags", () => {
-  it("tags only the increment-1 pilots: bash, read, grep", () => {
+describe("plane tool tags", () => {
+  it("tags the exec-plane set: bash, read, grep, find, project_info", () => {
     const read = new ReadTool({ readLimit: 10, maxImageSize: 10485760 });
     const grep = new GrepTool({ maxResults: 10, maxOutputLines: 10 });
     const bash = new BashTool({ timeoutMs: 1000, maxOutputLines: 10 });
+    const find = new FindTool({ maxResults: 10, maxOutputLines: 10 });
+    const projectInfo = new ProjectInfoTool({ maxFiles: 10 });
     expect(bash.metadata.execution).toBe("worker");
     expect(read.metadata.execution).toBe("worker");
     expect(grep.metadata.execution).toBe("worker");
+    expect(find.metadata.execution).toBe("worker");
+    expect(projectInfo.metadata.execution).toBe("worker");
+  });
+
+  it("keeps the deliberate inline set untagged: writes carry unbounded args, explore needs the harness", () => {
+    // overwrite/append: `content` has no size cap, and a truncated inbound
+    // write is data loss -- the frame-capped invoke lane cannot host them.
+    // edit: same write family; tagged with its siblings only when the wire
+    // grows an honest large-args path. explore: spawns a full sub-agent
+    // needing provider keys and harness services (scrubbed plane, no).
+    expect(new OverwriteTool().metadata.execution).toBeUndefined();
+    expect(new AppendTool().metadata.execution).toBeUndefined();
+    expect(new EditTool({ maxEditInputSize: 1000 }).metadata.execution).toBeUndefined();
+    expect(new ExploreTool().metadata.execution).toBeUndefined();
   });
 });
 

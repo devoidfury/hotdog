@@ -130,7 +130,10 @@ async function runFindFallback(pattern: string, fileType: string | null, cwd: st
 
 export class FindTool {
   static readonly TOOL_NAME = "find";
-  metadata: ToolMetadata = { sideEffects: false, difficulty: 1, tags: ["files"] };
+  // Worker-tagged: it spawns fd/find, and the plane is where spawned
+  // children get the fence. Its result is capped against the wire frame
+  // bound by the runner (capWireResult), not by a tool-side byte claim.
+  metadata: ToolMetadata = { sideEffects: false, difficulty: 1, execution: "worker", tags: ["files"] };
 
   #maxResults: ConfigKnob<number>;
   private readonly maxOutputLines: number;

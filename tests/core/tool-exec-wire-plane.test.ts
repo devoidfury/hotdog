@@ -1,8 +1,8 @@
 // The end-to-end pin of the wire plane: real extension discovery -> real
 // ExtensionLoader -> real createAgentFactory -> real broker child -> real
-// runner, a scripted LLM driving bash, read and grep, with ZERO hand-passed
-// descriptors anywhere (neither this file nor its child fixture names
-// `toolDescriptors` or builds a `WireToolDescriptor`).
+// runner, a scripted LLM driving bash, read, grep, find and project_info,
+// with ZERO hand-passed descriptors anywhere (neither this file nor its
+// child fixture names `toolDescriptors` or builds a `WireToolDescriptor`).
 //
 // The child runs as its own process (the shared broker is process-global
 // state). Content asserts live in the boot-"off" child; the boot-"probe"
@@ -41,28 +41,32 @@ async function runChild(scenario: "off" | "siblings"): Promise<ChildRun> {
 }
 
 describe("wire plane e2e (zero hand-passed descriptors)", () => {
-  it("a real agent session reaches bash, read and grep through collected descriptors", async () => {
+  it("a real agent session reaches bash, read, grep, find and project_info through collected descriptors", async () => {
     const { steps, code, err } = await runChild("off");
     expect(code, `wire-plane-child(off) exited ${code}; child stderr:\n${err}`).toBe(0);
 
-    // Loader-collected descriptors: one per tool, real module files.
+    // Loader-collected descriptors: one per tagged tool, real module files.
     const load = steps.get("load")!;
     expect(load.registered).toBe(true);
     expect(load.workerTagged).toBe(true);
     expect(load.collected).toEqual([
       "bash@bash-tool/index.ts",
+      "find@core-tools/index.ts",
       "grep@core-tools/index.ts",
+      "project_info@core-tools/index.ts",
       "read@core-tools/index.ts",
     ]);
 
-    // The scripted-LLM agent run: three tool calls, three result frames from
+    // The scripted-LLM agent run: five tool calls, five result frames from
     // the pooled runner, real outputs, and neither of the two death shapes.
     const run = steps.get("agent-run")!;
-    expect(run.final).toBe("all-three-routed");
-    expect(run.toolCount).toBe(3);
+    expect(run.final).toBe("all-five-routed");
+    expect(run.toolCount).toBe(5);
     expect(run.bashOk, "bash ran in the pooled runner (register frame -> dynamic import)").toBe(true);
     expect(run.readOk, "read ran in the pooled runner").toBe(true);
     expect(run.grepOk, "grep ran in the pooled runner").toBe(true);
+    expect(run.findOk, "find ran in the pooled runner (fd/find spawned there)").toBe(true);
+    expect(run.pinfoOk, "project_info ran in the pooled runner (git/du spawned there)").toBe(true);
     expect(run.notRegisteredSeen).toBe(false);
     expect(run.replacedOrCrashed).toBe(false);
   }, 120_000);

@@ -26,7 +26,10 @@ function pushDirSection(lines: string[], dirSizes: [string, string][]): void {
 
 export class ProjectInfoTool {
   static readonly TOOL_NAME = "project_info";
-  metadata: ToolMetadata = { sideEffects: false, difficulty: 1, tags: ["files"] };
+  // Worker-tagged: it spawns git/du, and the plane is where spawned
+  // children get the fence. Its (potentially large: file lists, git status,
+  // du trees) result is capped by the runner against the wire frame bound.
+  metadata: ToolMetadata = { sideEffects: false, difficulty: 1, execution: "worker", tags: ["files"] };
 
   /** File-listing ceiling, plumbed from coreTools.grepMaxResults.
    *  Scalar-or-reader; live per execute through the getter. */

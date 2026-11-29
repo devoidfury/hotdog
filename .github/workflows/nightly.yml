@@ -1,0 +1,109 @@
+name: Nightly
+
+# Moving-target probes on a schedule. Nightly workflows are never
+# branch-protection required checks, so a red here travels by failure
+# notification, not by blocked merge.
+on:
+  schedule:
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  canary:
+    name: "bun test (canary, non-blocking signal)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # Same deterministic config target as test.yml.
+      HOTDOG_CONFIG_DIR: "./examples/minimal-config/config"
+    steps:
+      # Bootstrap checkout, inline for the same reason as test.yml (a local
+      # action cannot fetch the repo it lives in; the workspace starts empty).
+      - name: "Checkout"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config --global advice.defaultBranchName false
+          git init
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          echo "::add-mask::${GITHUB_TOKEN}"
+          CRED=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)
+          echo "::add-mask::${CRED}"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${CRED}" \
+            fetch --depth 1 --no-tags origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+
+      # Bun canary, bun-install.sh posture: own installer, same release host
+      # (github.com/oven-sh/bun), direct asset URL, no setup action. The
+      # `canary` release tag is the moving part -- that is the point.
+      # https://github.com/oven-sh/bun/releases/tag/canary
+      - name: "Install bun (canary)"
+        run: |
+          ARCH="linux-x64$([[ "$(grep -c avx2 /proc/cpuinfo)" -eq 0 ]] && echo "-baseline" || true)"
+          curl -fsSL -o /tmp/bun.zip \
+            "https://github.com/oven-sh/bun/releases/download/canary/bun-${ARCH}.zip"
+          mkdir -p "$HOME/.local/bin"
+          unzip -q -j -o /tmp/bun.zip "bun-${ARCH}/bun" -d "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          bun --version
+
+      # Hard-fail on purpose, NO continue-on-error: a canary break should be
+      # a loud honest red, not a green-with-asterisk. "Non-blocking" holds
+      # only in the structural sense -- this is a schedule, never a required
+      # check -- so main keeps merging through a canary regression while the
+      # red still shows up in the actions tab and the failure email.
+      - name: "Run tests on canary"
+        run: bun run loud-test
+
+  tsc:
+    name: "tsc cross-check (TypeScript 7.0.2)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BUN_VERSION: "1.4.4"
+    steps:
+      # Same bootstrap checkout as the canary job above (see note there).
+      - name: "Checkout"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config --global advice.defaultBranchName false
+          git init
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          echo "::add-mask::${GITHUB_TOKEN}"
+          CRED=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)
+          echo "::add-mask::${CRED}"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${CRED}" \
+            fetch --depth 1 --no-tags origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+
+      # Released bun (not canary): this job checks the compiler, not the
+      # runtime, so it runs on the same bun the push CI pins.
+      - name: "Install bun"
+        run: examples/docker/bun-install.sh "$BUN_VERSION"
+
+      # Real tsc against the real tsconfig, the cross-check `bun run check`
+      # (Bun's built-in gate) cannot give: whether the @core/*-style paths
+      # aliases and the `with { type: "json" }` import attributes resolve
+      # under Microsoft's compiler. If a future bump rejects any of that,
+      # the red IS the finding; leave it red and record it, don't pre-neuter
+      # the config. `bun i --no-save` first so tsconfig's "types": ["bun"]
+      # resolves (same as test.yml's check step).
+      # Bump trail: 7.0.2 (latest stable 2026-11-29, the native compiler).
+      # Local trial against 0c435c74 with node_modules/@types/bun present:
+      # clean, exit 0, ~2.6s, 1210 files incl. the aliases. Keep the version
+      # here and in the job name in sync on a bump.
+      - name: "tsc --noEmit"
+        run: |
+          bun i --no-save
+          # --package is load-bearing: bare `bun x typescript@7.0.2 tsc --noEmit`
+          # hands "tsc" to the compiler as an input file, and TS 7 refuses
+          # with TS5112 (config + files on the command line).
+          bun x --package typescript@7.0.2 tsc --noEmit

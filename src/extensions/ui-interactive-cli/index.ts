@@ -1102,6 +1102,13 @@ export async function runInteractiveSession(
       // view's default as-is insertion.
       bridge.editor.pasteHandler = editorPasteHandler;
     }
+    if (bridge.editor && Array.isArray(uiCli.newLineKeys)) {
+      // Default ["alt-enter", "ctrl-j"] from the extension schema; a user set
+      // replaces it wholesale (Enter itself is never rebindable here).
+      bridge.editor.newLineKeys = new Set(
+        (uiCli.newLineKeys as string[]).map((k) => String(k).trim().toLowerCase()).filter((k) => k !== ""),
+      );
+    }
 
     // ── Status line + queue chip ─────────────────────────────────────────
     // Tap the session's event fan-out (the same seam Channel uses; N

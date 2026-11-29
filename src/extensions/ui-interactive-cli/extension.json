@@ -22,6 +22,12 @@
           "default": 400,
           "description": "Minimum length (characters) for a single-line paste to be shown as a [Paste #N] marker; shorter single-line pastes (with any surrounding newlines trimmed) are inserted into the line as-is. Set to 0 to always use the marker."
         },
+        "newLineKeys": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["alt-enter", "ctrl-j"],
+          "description": "Key chords that insert a newline instead of submitting, on the split-renderer editor (plain Enter always submits). Names use the editor's spellings: alt-enter, ctrl-j, ctrl-enter, alt-ctrl-enter. Set [] to keep the buffer single-keystroke-single-line; the legacy readline path always submits on ctrl-j."
+        },
         "renderer": {
           "type": "string",
           "enum": ["legacy", "split"],

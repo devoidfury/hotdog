@@ -65,7 +65,7 @@ describe("StdinBuffer -- plain decoding", () => {
     ]);
   });
 
-  it("LF is ctrl-j (raw-mode Enter is CR; the editor submits on both)", () => {
+  it("LF is ctrl-j (raw-mode Enter is CR; the editor maps ctrl-j to a newline by default)", () => {
     const h = harness();
     h.source.push("\n");
     expect(h.out()).toEqual(["key:ctrl-j"]);

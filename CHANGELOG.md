@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **interactive CLI - multi-line composer.** Alt+Enter (and Ctrl+J; the set is `uiInteractiveCli.newLineKeys`) inserts a newline in the prompt instead of submitting, so composing a multi-line message no longer needs a paste. Enter still submits; a multi-line submit echoes as padded transcript rows, and kill/yank work per logical line. Legacy renderer keeps readline's old keys.
+
 - **llm - quieter requests, bounded retries.** OpenRouter's attribution headers (`HTTP-Referer`, `X-Title`, categories) now go only to openrouter.ai; no retry ever waits more than 60s; `maxRetries` accepts up to 50; endpoint URLs in error output strip `user:pass@` as well as query strings.
 
 - **webui - the file viewer shows images.** A tab opened on an image extension (png, jpg, jpeg, gif, webp, avif, bmp, ico, svg) renders the bitmap centered in the pane; the bytes stream straight from the download route's new `?inline=1` mode (same auth, same workspace gate, real Content-Type, and only for that allow-list).

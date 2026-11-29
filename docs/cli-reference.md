@@ -311,6 +311,11 @@ stdin+stdout, TERM not `dumb`):
 - **Esc / Ctrl-C interrupt**, never steer: the turn is cancelled, pending
   steering is untouched, the question/approval prompt (if any) releases the
   input. Ctrl-D on an empty buffer quits.
+- **Alt+Enter and Ctrl+J insert newlines** (the set is
+  `uiInteractiveCli.newLineKeys`; plain Enter always submits). A multi-line
+  buffer stays in the frame across wrapped rows, kill ops work per logical
+  line, and the submitted echo lands as padded scrollback rows. Multi-line
+  bracketed pastes keep collapsing to `[Paste #N]` markers regardless.
 - **Status line** (top frame row) mirrors the webui footer, with every
   segment gated on what the session has actually attested (no number is
   ever invented). The row paints as a full-width bar (palette `status_bar`:
@@ -342,5 +347,5 @@ stdin+stdout, TERM not `dumb`):
   commits; tool output and previously committed rows are unaffected.
 
 On the legacy renderer (`renderer: "legacy"`, the kill-switch) mid-run
-submissions queue and no status/chip rows appear; the key bindings are the
-same.
+submissions queue and no status/chip rows appear; the bindings are readline's
+own (Enter and Ctrl-J both submit; `newLineKeys` is split-only).

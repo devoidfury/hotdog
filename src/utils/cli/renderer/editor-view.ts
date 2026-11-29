@@ -5,7 +5,10 @@
 // the events below.
 //
 // Binding map (surviving readline defaults, documented choices):
-//   enter/ctrl-j   SUBMIT (popup open -> accept instead)
+//   enter          SUBMIT (popup open -> accept instead)
+//   alt-enter, ctrl-j  INSERT a newline into the buffer (the set is
+//                  configurable -- newLineKeys; legacy readline keeps its own
+//                  ctrl-j=submit; popup open -> the edit closes it)
 //   esc            popup open -> close; else INTERRUPT (stash buffer to draft)
 //   interrupt      always INTERRUPT (Decisions 2: mirrors Esc, never quits)
 //   eof            buffer empty -> QUIT; else delete-forward (readline default)
@@ -68,6 +71,13 @@ export class EditorView {
    * transcripts keep calling insertText directly and are never re-filtered.
    */
   pasteHandler: ((text: string) => void) | null = null;
+
+  /**
+   * Key names that insert a literal newline; Enter alone still submits.
+   * Assign lower-cased KeyNames. Config: uiInteractiveCli.newLineKeys
+   * (split renderer only).
+   */
+  newLineKeys = new Set<string>(["alt-enter", "ctrl-j"]);
 
   /**
    * Input overlay (the session browser mounts one): while set, EVERY key
@@ -209,9 +219,16 @@ export class EditorView {
 
   private handleKey(rawName: string): void {
     const name = rawName.toLowerCase();
+    if (this.newLineKeys.has(name)) {
+      // A newline is an edit, not an accept: with the popup open it closes.
+      this.closePopup("edit");
+      this.editor.insert("\n");
+      this.lastOpWasKill = false;
+      this.emit({ type: "change" });
+      return;
+    }
     switch (name) {
       case "enter":
-      case "ctrl-j":
         if (this.popup.isOpen) this.acceptPopup();
         else this.submit();
         return;

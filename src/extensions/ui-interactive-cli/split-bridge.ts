@@ -759,9 +759,11 @@ export class OutputBridge {
     this.#questionLabel = text;
   }
 
-  /** Answer echo shape: `<label> > <answer>`, or the bare line with no label. */
-  #answerEcho(answer: string): string {
-    return this.#questionLabel === "" ? answer : `${this.#questionLabel} > ${answer}`;
+  /** Echo prefix before a submitted line: the answer shape `<label> > `, or
+   * the bare prompt outside question mode ("" answer echo has no label). */
+  #echoPrefix(): string {
+    if (!this.#questionMode) return this.#promptText;
+    return this.#questionLabel === "" ? "" : `${this.#questionLabel} > `;
   }
 
   /**
@@ -1106,10 +1108,18 @@ export class OutputBridge {
    * becomes a committed transcript row, then the frame resets to empty. In
    * question mode the row is the answer echo (`<question> > <answer>`),
    * not the main prompt's shape -- the answer names its question forever.
+   * A multi-line buffer (alt-enter/ctrl-j newlines) echoes as real rows --
+   * a literal \n inside a committed row would corrupt the per-row scrollback
+   * protocol -- with continuations padded under the first message column.
    */
   lineSubmitted(line: string): void {
     this.flushPending();
-    this.#commitLines([this.#questionMode ? this.#answerEcho(line) : this.#promptText + line]);
+    const prefix = this.#echoPrefix();
+    const pad = " ".repeat(visibleWidth(prefix));
+    const rows = (prefix + line).split("\n");
+    if (rows.length > 1 && rows[rows.length - 1] === "") rows.pop(); // trailing newline, not a blank message line
+    for (let i = 1; i < rows.length; i++) rows[i] = pad + rows[i]!;
+    this.#commitLines(rows);
     if (this.#editor) this.#repaint(); // view buffer already cleared by submit
     else this.capture.reset();
   }

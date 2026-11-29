@@ -177,6 +177,17 @@ describe("transcript commit", () => {
     expect(bridge.capture.frameRows().join("")).not.toContain("do a thing");
   });
 
+  it("a multi-line submission echoes as padded rows; no literal \\n rides a row", () => {
+    const { bridge, clock } = makeBridge();
+    bridge.mount();
+    bridge.setPrompt("(m)> ");
+    bridge.lineSubmitted("first\nsecond\n");
+    clock.runAll();
+    // Continuations pad under the first message column; the trailing newline
+    // is the submit keystroke's, not a blank message line.
+    expect(bridge.transcriptLog).toEqual(["(m)> first", "     second"]);
+  });
+
   it("flushEcho pins a mid-typed echo line permanently (interrupt path)", () => {
     const { bridge, term, clock } = makeBridge();
     bridge.mount();

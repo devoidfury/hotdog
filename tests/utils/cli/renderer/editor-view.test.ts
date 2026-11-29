@@ -70,10 +70,49 @@ describe("EditorView -- submit + interrupt + quit", () => {
     expect(h.view.history.list()).toEqual(["hello world"]);
   });
 
-  it("LF (ctrl-j) submits too -- raw Enter is CR but LF submits per the map", () => {
+  it("LF (ctrl-j) inserts a newline; Enter submits the whole multi-line buffer", () => {
     const h = make();
+    h.feed("go\nmore\r");
+    expect(h.view.text).toBe(""); // submitted, buffer reset
+    expect(h.submitTexts()).toEqual(["go\nmore"]);
+  });
+
+  it("alt-enter (ESC CR) inserts a newline; history records the multi-line entry whole", () => {
+    const h = make();
+    h.feed("line1\x1b\rline2");
+    expect(h.view.text).toBe("line1\nline2");
+    h.feed("\r");
+    expect(h.submitTexts()).toEqual(["line1\nline2"]);
+    expect(h.view.history.list()).toEqual(["line1\nline2"]);
+  });
+
+  it("newLineKeys is replaceable: ctrl-j is a newline only while bound", () => {
+    const h = make();
+    h.view.newLineKeys = new Set(["ctrl-enter"]);
     h.feed("go\n");
-    expect(h.submitTexts()).toEqual(["go"]);
+    expect(h.submitTexts()).toEqual([]); // unbound ctrl-j falls to unhandled
+    expect(h.view.text).toBe("go");
+    expect(h.types()).toContain("unhandled");
+  });
+
+  it("newline with the popup open closes it (an edit, not an accept)", () => {
+    const h = make();
+    h.feed("he");
+    h.view.openPopup([{ label: "hello" }, { label: "help" }]);
+    expect(h.view.popupOpen).toBe(true);
+    h.feed("\x1b\r");
+    expect(h.view.popupOpen).toBe(false);
+    expect(h.view.text).toBe("he\n");
+    expect(h.submitTexts()).toEqual([]);
+    expect(h.events.some((e) => e.type === "popup" && e.phase === "close" && e.reason === "edit")).toBe(true);
+  });
+
+  it("newline bytes submit as-is; the bridge's trim check decides blank", () => {
+    const h = make();
+    h.feed("\n");
+    h.feed("\r");
+    // The view ships raw bytes; blankness (trim) is bridge policy, not view policy.
+    expect(h.submitTexts()).toEqual(["\n"]);
   });
 
   it("0x03 mid-buffer: INTERRUPT emitted, text not submitted, survives to draft)", () => {

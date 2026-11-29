@@ -18,7 +18,9 @@ import {
 } from "./icons.tsx";
 import { reactiveState, effect, shortId, copyText, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH, LOGS_DEFAULT_HEIGHT, LOGS_MIN_HEIGHT, LOGS_MAX_HEIGHT, LOGS_VIEWPORT_RESERVE, WORKBENCH_MIN_WIDTH, WORKBENCH_MAX_WIDTH, WORKBENCH_DEFAULT_WIDTH, WORKBENCH_TREE_PIN_MIN_WIDTH, WORKBENCH_VIEWER_MIN_WIDTH, CHAT_DOCK_MIN_WIDTH, EDITOR_DOCK_DEFAULT_WIDTH, EDITOR_DOCK_MIN_WIDTH, EDITOR_DOCK_MAX_WIDTH, TREE_COL_MIN_WIDTH, TREE_COL_MAX_WIDTH, TREE_COL_DEFAULT_WIDTH } from "./utils.ts";
 import { createPanelResize, decodeCollapsed, encodeCollapsed } from "./panel-resize.ts";
-import { createChat, composerForView, ATTACHED_VIEW, normalizeLogListCursor, type ChatController, type CompletionItem, type LogsListWindowMeta } from "./chat.ts";
+import { createChat, type ChatController } from "./chat.ts";
+import { composerForView, ATTACHED_VIEW } from "./chat-view-state.ts";
+import { normalizeLogListCursor, type CompletionItem, type LogsListWindowMeta } from "./chat-messages.ts";
 import {
   LoginScreen,
   focusLoginInput,
@@ -58,13 +60,18 @@ import {
 import { loadAttachments, saveAttachments, type PendingAttachment } from "./attachment-store.ts";
 import { Sidebar, ContextMenu, clampMenuAnchor, scrollHitIntoView, logsListNearBottom, type ContextMenuItem, type ContextMenuState, type SessionInfo, type LogInfo, type SearchState } from "./sessions.tsx";
 import { Combobox, ComboboxPopup, comboboxAtom } from "./combobox.tsx";
-import type { SearchHitWire, ConfigSnapshotResultWire, SetConfigKeyResultWire, ListDirResultWire, ReadFileResultWire, FileOpResultWire } from "./chat.ts";
 import {
   compareLogRowsDesc,
   imageInlineMime,
   type ConfigKeyEditWire,
+  type ConfigSnapshotResultWire,
   type EditConfigListResultWire,
+  type FileOpResultWire,
+  type ListDirResultWire,
   type LogListCursorWire,
+  type ReadFileResultWire,
+  type SearchHitWire,
+  type SetConfigKeyResultWire,
   type TaskInfoWire,
   type TaskControlWire,
 } from "@extensions/websocket/protocol.ts";

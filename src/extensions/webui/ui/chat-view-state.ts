@@ -1,0 +1,83 @@
+// The named pane-view state (attached / peeking / observing) and the pure
+// composer rule derived from it. No DOM, no socket.
+// ── Session view state (the one named view-vs-attach surface) ──────────────
+// The root confusion is "what is on screen vs what would I be writing to".
+// One named state ends the ad-hoc pairing of flags:
+// attached is the socket's live session (the default), peeking is a
+// read-only view of ANOTHER live session's history opened from a search hit
+// (the socket never moved), observing is a durable-log read (cold row,
+// settled subagent, cold search hit). The composer capability is a PURE
+// function of it -- unit-testable with no DOM, and the only source the
+// chrome may read to decide enabled/placeholder/actions.
+export type SessionViewMode = "attached" | "peeking" | "observing";
+
+export interface SessionViewState {
+  mode: SessionViewMode;
+  /** The socket's attached session (what a send would target); null = none. */
+  attachedId: string | null;
+  /** peeking/observing: the session or log on screen; null when attached. */
+  subjectId: string | null;
+  /** The attached session is a subagent worker row (the composer steers). */
+  workerView: boolean;
+  /** Honest note for the current view (e.g. a search match that turned out
+   *  to be past the reachable history). Null when there is nothing to say. */
+  note: string | null;
+}
+
+/** The idle/no-socket view: attached to nothing, composer honest-empty. */
+export const ATTACHED_VIEW: SessionViewState = {
+  mode: "attached",
+  attachedId: null,
+  subjectId: null,
+  workerView: false,
+  note: null,
+};
+
+export interface ComposerCapability {
+  enabled: boolean;
+  placeholder: string;
+  actions: {
+    send: boolean;
+    stop: boolean;
+    attach: boolean;
+    takeover: boolean;
+  };
+}
+
+/** The ONE composer rule: attached writes -- interactive sends, worker
+ *  rows steer the task; peeking and observing never write, and only
+ *  peeking offers the explicit take-over. Pure: view state in, capability
+ *  out. */
+export function composerForView(view: SessionViewState): ComposerCapability {
+  if (view.mode === "peeking") {
+    return {
+      enabled: false,
+      placeholder: "Read-only peek -- Take over to write",
+      actions: { send: false, stop: false, attach: false, takeover: true },
+    };
+  }
+  if (view.mode === "observing") {
+    return {
+      enabled: false,
+      placeholder: "Read-only log view",
+      actions: { send: false, stop: false, attach: false, takeover: false },
+    };
+  }
+  return view.workerView
+    ? {
+        enabled: true,
+        placeholder: "Steer the subagent...",
+        actions: { send: true, stop: true, attach: false, takeover: false },
+      }
+    : {
+        enabled: true,
+        placeholder: "Type a message...",
+        actions: { send: true, stop: true, attach: true, takeover: false },
+      };
+}
+
+/** The note a peek/observe view carries when a search seek walked the whole
+ *  reachable history and never landed the match (the bytes are below the
+ *  epoch view, or in a lane the corpus reads but the window never ships --
+ *  the peek says so instead of quietly showing the head). */
+export const MATCH_UNREACHABLE_NOTE = "search match not in reachable history";

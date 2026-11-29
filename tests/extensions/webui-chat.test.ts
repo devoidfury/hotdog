@@ -4,15 +4,10 @@
 // The rest of chat.ts is browser-only by project convention.
 
 import { describe, it, expect, afterEach, spyOn } from "bun:test";
-import {
-  createChat,
-  composerForView,
-  ATTACHED_VIEW,
-  MATCH_UNREACHABLE_NOTE,
-  type ChatController,
-  type CompletionItem,
-  type TaskInfoWire,
-} from "@extensions/webui/ui/chat.ts";
+import { createChat, type ChatController } from "@extensions/webui/ui/chat.ts";
+import { composerForView, ATTACHED_VIEW, MATCH_UNREACHABLE_NOTE } from "@extensions/webui/ui/chat-view-state.ts";
+import { type CompletionItem } from "@extensions/webui/ui/chat-messages.ts";
+import { type TaskInfoWire } from "@extensions/websocket/protocol.ts";
 
 function makeContainer(): { events: string[]; removed: string[]; innerHTML: string } & Record<string, unknown> {
   const events: string[] = [];

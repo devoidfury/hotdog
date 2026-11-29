@@ -33,12 +33,8 @@ import { describe, it, expect } from "bun:test";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import {
-  stripJsonc,
-  findJsonError,
-  diagnoseConfigFile,
-  runRescue,
-} from "@core/config/rescue.ts";
+import { diagnoseConfigFile, runRescue } from "@core/config/rescue.ts";
+import { findJsonError, stripJsonc } from "@utils/jsonc.ts";
 import { makeRng, type Rng } from "../fuzz/prng.ts";
 import { captureConsole } from "../test-helpers.ts";
 

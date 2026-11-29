@@ -1,6 +1,7 @@
 // Tests for `hotdog rescue`: the pre-config diagnostic path.
-// Unit tests for the JSON scanner/repair helpers and the config-dir chain,
-// plus main()-level integration through a temp config dir.
+// Unit tests for the report/repair stages and the config-dir chain (the
+// JSONC lexical helpers live in tests/utils/jsonc.test.ts) plus main()-level
+// integration through a temp config dir.
 
 import { describe, it, expect } from "bun:test";
 import fs from "node:fs/promises";
@@ -10,10 +11,6 @@ import path from "node:path";
 import { main, peekConfigFlags } from "@core/main.ts";
 import { resetLoggerForTesting } from "@utils/logger.ts";
 import {
-  stripJsonc,
-  findJsonError,
-  scanTopLevelKeys,
-  lineColAt,
   diagnoseConfigFile,
   findEnumViolations,
   applyEnumRepairs,
@@ -25,122 +22,7 @@ import { resolveConfigDirChain, resolveConfigDir } from "@core/config/defaults.t
 import { ConfigError } from "@core/error.ts";
 import { captureConsole } from "../test-helpers.ts";
 
-// ── stripJsonc ───────────────────────────────────────────────────────────────
-
-describe("stripJsonc", () => {
-  it("removes line and block comments with line numbers", () => {
-    const src = '{\n// hey\n"a": 1 /* x */\n/* multi\nline */\n}\n';
-    const { text, issues } = stripJsonc(src);
-    expect(JSON.parse(text)).toEqual({ a: 1 });
-    expect(text.split("\n").length).toBe(src.split("\n").length);
-    expect(issues).toEqual([
-      { kind: "comment", line: 2 },
-      { kind: "comment", line: 3 },
-      { kind: "comment", line: 4 },
-    ]);
-  });
-
-  it("leaves // inside strings untouched", () => {
-    const src = '{"url": "http://example.com//path"} // trailing\n';
-    const { text, issues } = stripJsonc(src);
-    expect(JSON.parse(text)).toEqual({ url: "http://example.com//path" });
-    expect(issues).toEqual([{ kind: "comment", line: 1 }]);
-  });
-
-  it("removes trailing commas before } and ] but keeps separators", () => {
-    const src = '{"a": [1, 2,], "b": {"c": 1,},}';
-    const { text, issues } = stripJsonc(src);
-    expect(JSON.parse(text)).toEqual({ a: [1, 2], b: { c: 1 } });
-    expect(issues.map((i) => i.kind)).toEqual([
-      "trailing-comma",
-      "trailing-comma",
-      "trailing-comma",
-    ]);
-  });
-
-  it("flags a BOM", () => {
-    const { text, issues } = stripJsonc('\uFEFF{"a": 1}');
-    expect(JSON.parse(text)).toEqual({ a: 1 });
-    expect(issues).toEqual([{ kind: "bom", line: 1 }]);
-  });
-});
-
-// ── findJsonError ────────────────────────────────────────────────────────────
-
-describe("findJsonError", () => {
-  it("accepts valid JSON incl. escapes and number formats", () => {
-    const ok =
-      '{"a":"\\/\\u0041\\n","b":-0.5e+3,"c":[1,2,{"d":null}],"e":true,"f":false}';
-    expect(findJsonError(ok)).toBeNull();
-  });
-
-  it("rejects trailing garbage after a complete value", () => {
-    expect(findJsonError('{"a": 1} x')).toBe(9);
-  });
-
-  it("points at the token after a missing separator", () => {
-    const src = "[1 2]";
-    const idx = findJsonError(src);
-    expect(idx).toBe(3); // the "2" where a comma/']' was expected
-  });
-
-  it("flags leading zeros, unterminated strings, and missing colons", () => {
-    expect(findJsonError("01")).not.toBeNull();
-    expect(findJsonError('{"a": "x')).not.toBeNull();
-    expect(findJsonError('{"a" 1}')).not.toBeNull();
-  });
-
-  it("agrees with JSON.parse on a fuzz set", () => {
-    const samples = [
-      "",
-      "{}",
-      "[]",
-      "nul",
-      '{"a":}',
-      '{"a":1,}',
-      '[,1]',
-      '"unterminated',
-      '{"a": 1} ',
-      '{"a":"\\"ok"}',
-      "1e",
-      "-",
-      '{"":""}',
-    ];
-    for (const s of samples) {
-      let parseOk = true;
-      try {
-        JSON.parse(s);
-      } catch {
-        parseOk = false;
-      }
-      const scanOk = findJsonError(s) === null;
-      expect([s, scanOk]).toEqual([s, parseOk]);
-    }
-  });
-});
-
-// ── scanTopLevelKeys ─────────────────────────────────────────────────────────
-
-describe("scanTopLevelKeys", () => {
-  it("reports only depth-1 keys and ignores braces inside strings", () => {
-    const src =
-      '{\n  "a": 1,\n  "s": "has { and \\" and [",\n  "o": {"b": {"c": 2}},\n  "arr": [{"d": 3}]\n}\n';
-    const keys = scanTopLevelKeys(src);
-    expect(keys.map((k) => k.key)).toEqual(["a", "s", "o", "arr"]);
-    expect(keys[1]!.line).toBe(3);
-  });
-});
-
-// ── lineColAt / diagnoseConfigFile ──────────────────────────────────────────
-
-describe("lineColAt", () => {
-  it("counts lines and columns", () => {
-    const t = "ab\ncde\nx";
-    expect(lineColAt(t, 0)).toEqual({ line: 1, column: 1 });
-    expect(lineColAt(t, 3)).toEqual({ line: 2, column: 1 });
-    expect(lineColAt(t, 7)).toEqual({ line: 3, column: 1 });
-  });
-});
+// ── diagnoseConfigFile ───────────────────────────────────────────────────────
 
 describe("diagnoseConfigFile", () => {
   it("classifies missing, ok, and fixable-broken files", async () => {

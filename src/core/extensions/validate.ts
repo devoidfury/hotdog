@@ -38,7 +38,7 @@ import {
   type DiscoveredExtension,
   type LoaderCore,
 } from "./extensions.ts";
-import { errorExcerpt, findJsonError, lineColAt } from "../config/rescue.ts";
+import { errorExcerpt, findJsonError, lineColAt } from "@utils/jsonc.ts";
 import { parseVersionRange, rangeMatches } from "@utils/version.ts";
 import { formatError } from "../error.ts";
 import { classifyExtensionSpec, extensionsInstallRoot, installedExtensionDir } from "./install.ts";

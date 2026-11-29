@@ -27,15 +27,15 @@ import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { TMP_PARENT } from "../mocks/io.ts";
-import { stripJsonc } from "@core/config/rescue.ts";
+import { stripJsonc } from "@utils/jsonc.ts";
 import { routeMessage } from "@extensions/websocket/message-routing.ts";
 import {
   handleConfigKeySet,
   applyConfigKeyEdit,
   buildConfigSnapshot,
-  parseKeyPath,
   type ConfigEditDeps,
 } from "@extensions/websocket/handlers-config.ts";
+import { parseKeyPath } from "@core/config/key-path.ts";
 import { C2S, S2C, isSecretConfigPath } from "@extensions/websocket/protocol.ts";
 import type { CoreContext } from "@core/extensions/types.ts";
 import type { AuthMiddleware } from "@extensions/websocket/auth.ts";

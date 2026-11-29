@@ -4,7 +4,7 @@
  * silence cannot get a page of stderr first. This is a deliberately dumb
  * single-file read: the same path logic loadConfig uses (the early -f/--config
  * flag wins; else the config-dir chain + defaults.json), JSONC-tolerant via
- * rescue's stripJsonc, extracting exactly the two keys. Every failure
+ * utils/jsonc stripJsonc, extracting exactly the two keys. Every failure
  * (absent, unparsable, unreadable) yields an empty posture: config-load
  * diagnostics belong to the logger that starts right after this, and a broken
  * file must never become an unhandled throw before the logger exists.
@@ -22,7 +22,7 @@ import path from "node:path";
 import { camelCase } from "@utils/strings.ts";
 import { logger } from "@utils/logger.ts";
 import { formatError } from "@core/error.ts";
-import { stripJsonc } from "./rescue.ts";
+import { stripJsonc } from "@utils/jsonc.ts";
 import { resolveConfigDir, DEFAULT_CONFIG_FILENAME } from "./defaults.ts";
 
 /** Raw top-level entries from the in-use config file (camelCase-normalized

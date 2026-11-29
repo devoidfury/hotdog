@@ -14,7 +14,7 @@ import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from "n
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { TMP_PARENT } from "../mocks/io.ts";
-import { stripJsonc } from "@core/config/rescue.ts";
+import { stripJsonc } from "@utils/jsonc.ts";
 import { handleConfigListEdit, applyConfigListEdit, type ConfigEditDeps } from "@extensions/websocket/handlers-config.ts";
 import { C2S, S2C } from "@extensions/websocket/protocol.ts";
 import type { CoreContext } from "@core/extensions/types.ts";

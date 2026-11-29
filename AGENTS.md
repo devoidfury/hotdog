@@ -56,6 +56,18 @@ resolves by self-reference in the clone, by `bun link` for external bundles, and
 projects. Surface policy: additive within a major, breaking at majors. Pinned by
 `tests/lints/package-exports.test.ts` and `tests/core/package-entry.test.ts`.
 
+### Session-log write ordering
+Hook handlers and helpers that append to the session log must reach their queue
+call (`queuedAppend`/`queuedFsyncAppend`, directly or through a local append
+helper) before their first suspending `await`: dispatch order equals handler-entry
+order and the per-path write queue maps enqueue order to file order, so an append
+delayed past an await lands below a later dispatch's records. Exemptions the rule
+relies on: terminating guards (`if (...) { await ...; return; }`) never reach the
+continuation, and an `await` ON an enqueue call does not suspend before enqueuing.
+Pinned by `tests/lints/hook-append-order.test.ts`; the runtime canary
+(dispatch stamps from the hook bus compared in `record-count.ts`) warns loudly if
+a violation ever ships anyway.
+
 ### Centralized Defaults
 The source of truth for all configurable values in core is `src/core/core.config.json`.
 Defaults are exported from `src/core/config/defaults.ts` for use by the config resolution layer (`getDefaultConfig()`).

@@ -220,6 +220,7 @@ export class HookSystem {
     data: H extends keyof HookPayloads ? HookPayloads[H] : unknown,
   ): Promise<void> {
     const handlers = this.#hooks.get(hookName) || [];
+    if (handlers.length > 0) stampDispatch(data);
     const settled: Array<Promise<void>> = [];
 
     for (let i = 0; i < handlers.length; i++) {
@@ -259,6 +260,7 @@ export class HookSystem {
     opts: HookPipelineOptions = {},
   ): Promise<HookPipelineResult<R, typeof data>> {
     const handlers = this.#hooks.get(hookName) || [];
+    if (handlers.length > 0) stampDispatch(data);
     const results: Array<{ result: R; source: string | null }> = [];
     let stopped = false;
 
@@ -474,4 +476,43 @@ export const EXTENSION_PROVIDES = {
 
 export function createHooks(): HookSystem {
   return new HookSystem();
+}
+
+/**
+ * Write-order canary stamp. Every dispatch stamps its payload with a
+ * process-monotonic id; a durable writer (session-log's write queue) carries
+ * the id from the handler into the queue, so an append that arrives after a
+ * LATER dispatch's append -- a logging handler that delayed its enqueue past
+ * an await, breaking file order = dispatch order -- is visible in the log
+ * instead of silent. The house rule this canaries is pinned statically by
+ * tests/lints/hook-append-order.test.ts.
+ */
+const HOOK_DISPATCH_SEQ = Symbol("hotdog.hookDispatchSeq");
+let dispatchCounter = 0;
+
+/** Best-effort: frozen/odd payloads stay unstamped (the canary skips both sides).
+ *  NON-ENUMERABLE on purpose: payload-equality tests (`toEqual` compares
+ *  symbol-keyed own properties), spreads, and Object.keys must not see the
+ *  stamp -- handlers read it off the payload object itself. */
+function stampDispatch(data: unknown): void {
+  if (typeof data !== "object" || data === null) return;
+  try {
+    Object.defineProperty(data, HOOK_DISPATCH_SEQ, {
+      value: ++dispatchCounter,
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+  } catch {
+    // non-extensible payload: nothing to do, the lint stays the guard
+  }
+}
+
+/** The dispatch id a stamped payload carries; undefined when unstamped.
+ *  Logging handlers MUST capture this at handler entry (synchronously): a
+ *  payload read after an await sees a later dispatch's overwrite if the
+ *  caller ever reuses a payload object. */
+export function hookDispatchSeq(data: unknown): number | undefined {
+  const v = (data as Record<symbol, unknown> | null | undefined)?.[HOOK_DISPATCH_SEQ];
+  return typeof v === "number" ? v : undefined;
 }

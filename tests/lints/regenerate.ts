@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { saveBaseline } from "./harness.ts";
 import { scanFormatErrors } from "./scanners/format-error.ts";
 import { scanCentralizedDefaults } from "./scanners/centralized-defaults.ts";
+import { scanHookAppendOrder } from "./scanners/hook-append-order.ts";
 import { scanModuleImports } from "./scanners/module-imports.ts";
 import { scanMockModule } from "./scanners/mock-module.ts";
 import { scanZeroDeps } from "./scanners/zero-deps.ts";
@@ -20,6 +21,7 @@ const REPO = join(import.meta.dir, "../..");
 const rules: Array<[string, (root: string) => ReturnType<typeof scanZeroDeps>]> = [
   ["format-error", scanFormatErrors],
   ["centralized-defaults", scanCentralizedDefaults],
+  ["hook-append-order", scanHookAppendOrder],
   ["module-imports", scanModuleImports],
   ["mock-module", scanMockModule],
   ["zero-deps", scanZeroDeps],

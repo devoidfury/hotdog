@@ -39,6 +39,33 @@ const writeQueues = new Map<string, Promise<void>>();
 // session's log (seeded at registration, then bumped per landed append).
 const recordCounts = new Map<string, number>();
 
+// Newest hook-dispatch stamp enqueued per log path (write-order canary).
+const lastEnqueueSeq = new Map<string, number>();
+
+/**
+ * Compare one append's dispatch stamp (hooks.ts `hookDispatchSeq`) against
+ * the newest stamp already enqueued for the path. Returns a warning message
+ * on inversion -- an EARLIER dispatch's append arriving after a LATER one's
+ * means a logging handler awaited before its enqueue, so file order no
+ * longer matches dispatch order -- or null. Unstamped appends (non-hook
+ * writers) skip the check and never reset the baseline; seqs are process-
+ * monotonic, so a re-registered path cannot false-fire against its own past.
+ * Pure over the maps; the callers log what this returns.
+ */
+export function noteEnqueueSeq(logPath: string, dispatchSeq?: number): string | null {
+  if (typeof dispatchSeq !== "number") return null;
+  const prev = lastEnqueueSeq.get(logPath);
+  if (prev !== undefined && dispatchSeq < prev) {
+    return (
+      `[session-log] write-order canary: append (dispatch #${dispatchSeq}) enqueued after ` +
+      `dispatch #${prev}'s for ${logPath} -- a logging handler awaited before its enqueue; ` +
+      `file order no longer matches dispatch order`
+    );
+  }
+  lastEnqueueSeq.set(logPath, prev === undefined ? dispatchSeq : Math.max(prev, dispatchSeq));
+  return null;
+}
+
 // Sessions whose registration seed could not read an existing log. Their
 // count is unknowable (a blind append tally would fabricate a base the file
 // may not have), so getRecordCount refuses to report one; landed appends
@@ -60,13 +87,17 @@ const countCommitted = (sessionId: string, source: string): void => {
  * fsynced so the record and everything appended before it survive
  * kill -9 / power loss. Only for records whose presence on disk carries
  * meaning: tool_started, question_asked.
+ * `dispatchSeq` is the hook payload's stamp (see noteEnqueueSeq).
  */
 export const queuedFsyncAppend = (
   sessionId: string,
   logPath: string,
   line: string,
   source: string,
+  dispatchSeq?: number,
 ): Promise<void> => {
+  const inversion = noteEnqueueSeq(logPath, dispatchSeq);
+  if (inversion) logger.warn(inversion);
   const prev = writeQueues.get(logPath) ?? Promise.resolve();
   const write = async () => {
     const fh = await open(logPath, "a");
@@ -90,7 +121,10 @@ export const queuedAppend = (
   logPath: string,
   line: string,
   source: string,
+  dispatchSeq?: number,
 ): Promise<void> => {
+  const inversion = noteEnqueueSeq(logPath, dispatchSeq);
+  if (inversion) logger.warn(inversion);
   const prev = writeQueues.get(logPath) ?? Promise.resolve();
   const write = async () => {
     await appendFile(logPath, line);
@@ -117,6 +151,7 @@ export async function drainWrites(logPath: string): Promise<void> {
  *  dropped; the next append re-chains). */
 export function dropWrites(logPath: string): void {
   writeQueues.delete(logPath);
+  lastEnqueueSeq.delete(logPath);
 }
 
 /**

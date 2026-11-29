@@ -1651,3 +1651,78 @@ describe("nested_tool_result records and parented question events", () => {
     }
   });
 });
+
+// ── Write-order canary (d7 belt) ─────────────────────────────────────────
+//
+// The lint (tests/lints/hook-append-order) is the static pin; this is the
+// runtime one: the queue compares each append's hook-dispatch stamp against
+// the newest stamp already enqueued for the path. An inversion means a
+// logging handler delayed its enqueue past an await -- file order no longer
+// matches dispatch order -- and the queue says so instead of corrupting
+// silently.
+
+import {
+  noteEnqueueSeq,
+  dropWrites,
+  queuedAppend,
+  queuedFsyncAppend,
+} from "@extensions/session-log/record-count.ts";
+import { logger } from "@utils/logger.ts";
+
+describe("write-order canary (noteEnqueueSeq)", () => {
+  it("in-order stamps pass silently; the newest stamp is the baseline", () => {
+    const p = "/tmp/hotdog-canary-inorder.jsonl";
+    expect(noteEnqueueSeq(p, 10)).toBeNull();
+    expect(noteEnqueueSeq(p, 11)).toBeNull();
+    expect(noteEnqueueSeq(p, 11)).toBeNull(); // same dispatch, second record
+    dropWrites(p);
+  });
+
+  it("an earlier dispatch enqueued after a later one warns, naming both stamps", () => {
+    const p = "/tmp/hotdog-canary-inv.jsonl";
+    expect(noteEnqueueSeq(p, 50)).toBeNull();
+    const msg = noteEnqueueSeq(p, 42);
+    expect(msg).toContain("write-order canary");
+    expect(msg).toContain("#42");
+    expect(msg).toContain("#50");
+    expect(msg).toContain(p);
+    dropWrites(p);
+  });
+
+  it("unstamped appends are skipped on both sides (non-hook writers)", () => {
+    const p = "/tmp/hotdog-canary-unstamped.jsonl";
+    expect(noteEnqueueSeq(p)).toBeNull();
+    expect(noteEnqueueSeq(p, 7)).toBeNull();
+    expect(noteEnqueueSeq(p)).toBeNull();
+    // The unstamped append did not lower the baseline: a stamped 6 still
+    // inverts against 7, not against "nothing".
+    expect(noteEnqueueSeq(p, 6)).toContain("canary");
+    dropWrites(p);
+  });
+
+  it("dropWrites clears the baseline: a re-registered path never inverts against its past", () => {
+    const p = "/tmp/hotdog-canary-drop.jsonl";
+    expect(noteEnqueueSeq(p, 9_999_999)).toBeNull();
+    dropWrites(p);
+    expect(noteEnqueueSeq(p, 1)).toBeNull();
+    dropWrites(p);
+  });
+
+  it("queued appends carry stamps through to the canary (end-to-end, real file)", async () => {
+    const warnSpy = spyOn(logger, "warn").mockImplementation(() => {});
+    const dir = mkdtempSync(join(TMP_PARENT, "hotdog-canary-e2e-"));
+    const p = join(dir, "log.jsonl");
+    try {
+      await queuedAppend("s1", p, "a\n", "input", 100);
+      await queuedFsyncAppend("s1", p, "b\n", "tool_started", 99); // late earlier-dispatch
+      const warns = warnSpy.mock.calls.map((c) => String(c[0]));
+      expect(warns.some((w) => w.includes("write-order canary") && w.includes("#99") && w.includes("#100"))).toBe(true);
+      const content = readFileSync(p, "utf8");
+      expect(content).toBe("a\nb\n"); // warn, never drop: both records land
+    } finally {
+      warnSpy.mockRestore();
+      dropWrites(p);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

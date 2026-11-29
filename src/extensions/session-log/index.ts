@@ -2,7 +2,7 @@
 // Append-only JSONL audit trail for observability.
 
 import { readFile, access, mkdir } from "node:fs/promises";
-import { HOOKS, type GateAction } from "@core/hooks.ts";
+import { HOOKS, hookDispatchSeq, type GateAction } from "@core/hooks.ts";
 import { stripNulls } from "@utils/objects.ts";
 import { CoreContext, ExtensionInstance } from "@core/extensions/types.ts";
 import { isWrapperPart, isToolResultPart } from "@core/context/wrappers.ts";
@@ -245,11 +245,13 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
     }
   };
 
-  /** Append one message to the agent's session log (validated path). */
+  /** Append one message to the agent's session log (validated path).
+   *  `dispatchSeq` is the hook payload's stamp captured at handler entry. */
   const appendMessageEntry = async (
     agent: { sessionId?: string },
     message: SessionLogMessage,
     fsync = false, // durability class for tail records (see queuedFsyncAppend)
+    dispatchSeq?: number,
   ): Promise<void> => {
     const sessionId = agent.sessionId || "unknown";
     const logPath = resolveLogPath(sessionId);
@@ -270,8 +272,8 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
       source,
     );
     await (fsync
-      ? queuedFsyncAppend(sessionId, logPath, JSON.stringify(entry) + "\n", source)
-      : queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", source));
+      ? queuedFsyncAppend(sessionId, logPath, JSON.stringify(entry) + "\n", source, dispatchSeq)
+      : queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", source, dispatchSeq));
   };
 
   /**
@@ -286,7 +288,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
   const recordSystemPrompt = (agent: {
     sessionId?: string;
     context?: { getSystemPrompt?: () => string | null };
-  }): Promise<void> | undefined => {
+  }, dispatchSeq?: number): Promise<void> | undefined => {
     const prompt = agent.context?.getSystemPrompt?.();
     if (typeof prompt !== "string" || prompt === "") return;
     const sessionId = agent.sessionId || "unknown";
@@ -303,18 +305,17 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
       v: LOG_VERSION,
       content: prompt,
     });
-    return queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.SYSTEM_PROMPT);
+    return queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.SYSTEM_PROMPT, dispatchSeq);
   };
 
   return {
     hooks: {
-      [HOOKS.SESSION_CREATE]: async ({
-        sessionId,
-        config,
-      }: {
+      [HOOKS.SESSION_CREATE]: async (payload: {
         sessionId: string;
         config: Record<string, unknown>;
       }) => {
+        const { sessionId, config } = payload;
+        const seq = hookDispatchSeq(payload);
         const logPath = resolveLogPath(sessionId);
         if (!logPath) return;
         const entry = stripNulls({
@@ -326,7 +327,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
           model: (config.model as string) || null,
           profile: (config.profileName as string) || null,
         });
-        await queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.SESSION_START);
+        await queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.SESSION_START, seq);
       },
 
       [HOOKS.SESSION_RESTORE_ACTIVE]: ({
@@ -375,21 +376,20 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
        * Uses the agent's sessionId from the hook context to determine the log file.
        * Maps message roles to the correct log source types for proper replay.
        */
-      [HOOKS.CONTEXT_MESSAGE]: async ({
-        message,
-        agent,
-      }: {
+      [HOOKS.CONTEXT_MESSAGE]: async (payload: {
         message: SessionLogMessage;
         agent: { sessionId?: string; context?: { getSystemPrompt?: () => string | null } };
       }) => {
+        const { message, agent } = payload;
+        const seq = hookDispatchSeq(payload);
         // Skip logging this session's replayed entries (never another
         // session's: the suppression set is keyed per session).
         if (agent?.sessionId && restoringSessions.has(agent.sessionId)) return;
         // Both records enter the write queue synchronously (prompt first);
         // awaiting before the message enqueue would break dispatch-order
         // serialization for floating dispatches.
-        const promptWrite = recordSystemPrompt(agent);
-        await appendMessageEntry(agent, message);
+        const promptWrite = recordSystemPrompt(agent, seq);
+        await appendMessageEntry(agent, message, false, seq);
         if (promptWrite) await promptWrite;
         // A tool_result closes its mirrored durability call (and can clear
         // awaiting_question). Index-only: no new log record here.
@@ -407,13 +407,12 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
        *
        * System-role messages are skipped: the system prompt is regenerated on replay, so writing it would resurface it as a user message.
        */
-      [HOOKS.CONTEXT_REWOUND]: async ({
-        agent,
-        newContext,
-      }: {
+      [HOOKS.CONTEXT_REWOUND]: async (payload: {
         agent: { sessionId?: string };
         newContext: SessionLogMessage[];
       }) => {
+        const { agent, newContext } = payload;
+        const seq = hookDispatchSeq(payload);
         if (agent.sessionId && restoringSessions.has(agent.sessionId)) return;
 
         const sessionId = agent.sessionId || "unknown";
@@ -450,13 +449,13 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
         // Tail determination: marker if re-emitted, else last kept message,
         // else the reset entry alone.
         if (keptMessages.length === 0 && openKind === undefined) {
-          done = queuedFsyncAppend(sessionId, logPath, JSON.stringify(resetEntry) + "\n", LOG_SOURCE.RESET);
+          done = queuedFsyncAppend(sessionId, logPath, JSON.stringify(resetEntry) + "\n", LOG_SOURCE.RESET, seq);
         } else {
-          done = queuedAppend(sessionId, logPath, JSON.stringify(resetEntry) + "\n", LOG_SOURCE.RESET);
+          done = queuedAppend(sessionId, logPath, JSON.stringify(resetEntry) + "\n", LOG_SOURCE.RESET, seq);
           for (let i = 0; i < keptMessages.length; i++) {
             // appendMessageEntry queues synchronously before its first await.
             const isTail = openKind === undefined && i === keptMessages.length - 1;
-            done = appendMessageEntry(agent, keptMessages[i]!, isTail);
+            done = appendMessageEntry(agent, keptMessages[i]!, isTail, seq);
           }
         }
         // A mid-turn checkpoint truncates the epoch view: the original
@@ -471,7 +470,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
             v: LOG_VERSION,
             content: { kind: openKind },
           });
-          done = queuedFsyncAppend(sessionId, logPath, JSON.stringify(marker) + "\n", LOG_SOURCE.TURN_STARTED);
+          done = queuedFsyncAppend(sessionId, logPath, JSON.stringify(marker) + "\n", LOG_SOURCE.TURN_STARTED, seq);
         }
         await done;
         // The reset moved the replay window and wiped all durability facts:
@@ -485,17 +484,14 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
        * before any side effect runs. Classification semantics: see
        * LOG_SOURCE.TOOL_STARTED.
        */
-      [HOOKS.TOOL_BEFORE_EXECUTE]: async ({
-        toolCallId,
-        toolName,
-        input,
-        agent,
-      }: {
+      [HOOKS.TOOL_BEFORE_EXECUTE]: async (payload: {
         toolCallId?: string;
         toolName: string;
         input: string;
         agent: { sessionId?: string; profileName?: string; model?: string };
       }) => {
+        const { toolCallId, toolName, input, agent } = payload;
+        const seq = hookDispatchSeq(payload);
         if (!toolCallId) return; // no id to tie the record (and any replay) to
         const sessionId = agent.sessionId || "unknown";
         const logPath = resolveLogPath(sessionId);
@@ -513,7 +509,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
         // handler errors): catch, remember it against the call id, and let
         // the TOOL_CALL gate refuse it.
         try {
-          await queuedFsyncAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.TOOL_STARTED);
+          await queuedFsyncAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.TOOL_STARTED, seq);
           barrierFailures.delete(toolCallId);
         } catch (err) {
           const why = formatError(err);
@@ -562,19 +558,17 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
        * record lands before the turn's first LLM call: a crash mid-turn
        * leaves an open turn the auto-resume can continue.
        */
-      [HOOKS.TURN_START]: async ({
-        turnIndex,
-        agent,
-        kind,
-      }: {
+      [HOOKS.TURN_START]: async (payload: {
         turnIndex: number;
         agent: { sessionId?: string; context?: { getSystemPrompt?: () => string | null } };
         kind?: "input" | "continuation";
       }) => {
+        const { turnIndex, agent, kind } = payload;
+        const seq = hookDispatchSeq(payload);
         // Fires per iteration: catches prompt rebuilds (model switch) and
         // continuation turns, where no CONTEXT_MESSAGE may ever arrive.
         // The enqueue is synchronous; the turn_started fsync chains after it.
-        const promptWrite = recordSystemPrompt(agent);
+        const promptWrite = recordSystemPrompt(agent, seq);
         if (turnIndex !== 1) {
           if (promptWrite) await promptWrite;
           return;
@@ -592,7 +586,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
           v: LOG_VERSION,
           content: { kind: kind ?? "input" },
         });
-        const turnRecord = queuedFsyncAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.TURN_STARTED);
+        const turnRecord = queuedFsyncAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.TURN_STARTED, seq);
         if (promptWrite) await promptWrite;
         await turnRecord;
         openTurns.set(sessionId, kind ?? "input");
@@ -610,17 +604,14 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
        * the pair still closes. A crash strictly between the two writes
        * reports a false open turn (one spurious continuation, bounded).
        */
-      [HOOKS.TURN_END]: async ({
-        stopped,
-        reason,
-        cancelled,
-        agent,
-      }: {
+      [HOOKS.TURN_END]: async (payload: {
         stopped: boolean;
         reason?: string;
         cancelled?: boolean;
         agent: { sessionId?: string };
       }) => {
+        const { stopped, reason, cancelled, agent } = payload;
+        const seq = hookDispatchSeq(payload);
         if (!stopped) return;
         // cancelled outranks reason: a late cancel still carries reason
         // "completion" ("cancelled" is only the mid-LLM abort path).
@@ -640,7 +631,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
           v: LOG_VERSION,
           content: { status },
         });
-        await queuedFsyncAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.TURN_END);
+        await queuedFsyncAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.TURN_END, seq);
         openTurns.delete(sessionId);
       },
 
@@ -651,15 +642,13 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
        * cap. `content` carries the origin (only "auto" resumes count);
        * pre-cap logs carry no origin and derive as manual.
        */
-      [HOOKS.SESSION_RESUME_ATTEMPT]: async ({
-        sessionId,
-        origin,
-        consecutiveAutoResumes,
-      }: {
+      [HOOKS.SESSION_RESUME_ATTEMPT]: async (payload: {
         sessionId: string;
         origin?: string;
         consecutiveAutoResumes?: number;
       }) => {
+        const { sessionId, origin, consecutiveAutoResumes } = payload;
+        const seq = hookDispatchSeq(payload);
         const logPath = resolveLogPath(sessionId);
         if (!logPath) return;
         const entry = stripNulls({
@@ -669,21 +658,19 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
           v: LOG_VERSION,
           content: { origin: origin === "auto" ? "auto" : "manual" },
         });
-        await queuedFsyncAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.RESUME_ATTEMPT);
+        await queuedFsyncAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.RESUME_ATTEMPT, seq);
         await safeIndex("resume_attempt", () =>
           indexResumeAttempt(sessionId, (consecutiveAutoResumes ?? 0) >= MAX_CONSECUTIVE_AUTO_RESUMES),
         );
       },
 
-      [HOOKS.PROFILE_SWITCH]: async ({
-        agent,
-        fromProfile,
-        toProfile,
-      }: {
+      [HOOKS.PROFILE_SWITCH]: async (payload: {
         agent: { sessionId?: string };
         fromProfile?: string;
         toProfile: string;
       }) => {
+        const { agent, fromProfile, toProfile } = payload;
+        const seq = hookDispatchSeq(payload);
         const sessionId = agent.sessionId || "unknown";
         const logPath = resolveLogPath(sessionId);
         if (!logPath) return;
@@ -696,7 +683,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
           from_profile: fromProfile || null,
           profile: toProfile,
         });
-        await queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.PROFILE_SWITCH);
+        await queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.PROFILE_SWITCH, seq);
         await safeIndex("profile_switch", () => indexSessionProfile(sessionId, toProfile));
       },
 
@@ -707,13 +694,12 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
        * revert a switched session to its session_start model on the next
        * rebuild. Never replayed as a message.
        */
-      [HOOKS.MODEL_CHANGE]: async ({
-        agent,
-        newModel,
-      }: {
+      [HOOKS.MODEL_CHANGE]: async (payload: {
         agent: { sessionId?: string };
         newModel?: string;
       }) => {
+        const { agent, newModel } = payload;
+        const seq = hookDispatchSeq(payload);
         if (!newModel) return;
         const sessionId = agent.sessionId || "unknown";
         const logPath = resolveLogPath(sessionId);
@@ -726,11 +712,13 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
           content: "",
           model: newModel,
         });
-        await queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.MODEL_CHANGE);
+        await queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.MODEL_CHANGE, seq);
         await safeIndex("model_change", () => indexSessionModel(sessionId, newModel));
       },
 
-      [HOOKS.OUTPUT_EVENT]: async ({ type, data, agent }) => {
+      [HOOKS.OUTPUT_EVENT]: async (payload) => {
+        const { type, data, agent } = payload;
+        const seq = hookDispatchSeq(payload);
         // QUESTION durability: fsynced but fire-and-forget (handlers aren't awaited).
         if (type === "question") {
           const d = data as { toolCallId?: unknown; questions?: unknown; parentToolCallId?: unknown };
@@ -761,7 +749,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
             content: questions,
             tool_call_id: toolCallId,
           });
-          await queuedFsyncAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.QUESTION_ASKED);
+          await queuedFsyncAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.QUESTION_ASKED, seq);
           // Commit point: awaiting_question is honest the moment the record
           // lands -- alive or dead, the session IS waiting on a human now.
           await safeIndex("question_asked", () => indexQuestionAsked(sessionId, toolCallId));
@@ -800,7 +788,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
             parent_tool_call_id: parentToolCallId,
             tool_name: typeof d.toolName === "string" ? d.toolName : null,
           });
-          await queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.NESTED_TOOL_RESULT);
+          await queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.NESTED_TOOL_RESULT, seq);
           // The inner tool_started mirror row closes here, exactly like a
           // tool_result closes a model-issued one.
           await safeIndex("nested_tool_result", () => indexToolResult(sessionId, toolCallId));
@@ -862,7 +850,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
               ? { durationMs: d.durationMs }
               : {}),
           });
-          await queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.TOKEN_USAGE);
+          await queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.TOKEN_USAGE, seq);
           // Mirror the sidebar's ctx numbers into the index so cold-log rows
           // carry them without a log scan (absolute values: idempotent).
           // used = max(reported, image-aware estimate): the honest floor when
@@ -965,7 +953,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
                   )
               : null;
           if (!snapshot) {
-            await queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.COMPACTION);
+            await queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.COMPACTION, seq);
             return;
           }
           const checkpointEntry = { ...entry, checkpoint: true };
@@ -975,6 +963,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
               logPath,
               JSON.stringify(checkpointEntry) + "\n",
               LOG_SOURCE.COMPACTION,
+              seq,
             );
             return;
           }
@@ -989,10 +978,11 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
             logPath,
             JSON.stringify(checkpointEntry) + "\n",
             LOG_SOURCE.COMPACTION,
+            seq,
           );
           for (let i = 0; i < snapshot.length; i++) {
             // appendMessageEntry queues synchronously before its first await.
-            done = appendMessageEntry(agent, snapshot[i]!, i === snapshot.length - 1);
+            done = appendMessageEntry(agent, snapshot[i]!, i === snapshot.length - 1, seq);
           }
           await done;
         }

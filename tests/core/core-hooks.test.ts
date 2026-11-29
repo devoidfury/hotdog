@@ -3,6 +3,7 @@
 import {
   HookSystem,
   createHooks,
+  hookDispatchSeq,
   HOOKS,
 } from "@core/hooks.ts";
 import { initializeLogger, resetLoggerForTesting } from "@utils/logger.ts";
@@ -713,5 +714,64 @@ describe("HookSystem.on() — unknown hook name warning", () => {
     hooks.on("my-ext:custom", (data) => calls.push(data));
     hooks.notifyHooks("my-ext:custom", { x: 1 });
     expect(calls).toEqual([{ x: 1 }]);
+  });
+});
+
+describe("dispatch stamps (write-order canary)", () => {
+  it("notifyHooks stamps the payload; readers get a number, handlers in one dispatch share it", async () => {
+    const hooks = createHooks();
+    const seqs: Array<number | undefined> = [];
+    hooks.on("stamp:a", (data) => {
+      seqs.push(hookDispatchSeq(data));
+    });
+    hooks.on("stamp:a", (data) => {
+      seqs.push(hookDispatchSeq(data));
+    });
+    const payload = { v: 1 };
+    await hooks.notifyHooks("stamp:a", payload);
+    expect(seqs).toHaveLength(2);
+    expect(typeof seqs[0]).toBe("number");
+    expect(seqs[0]).toBe(seqs[1]); // one dispatch, one stamp
+    const fresh: Record<string, unknown> = { v: 2 };
+    await hooks.notifyHooks("stamp:a", fresh);
+    expect(hookDispatchSeq(fresh)!).toBeGreaterThan(seqs[0]!); // monotonic across dispatches
+    expect(hookDispatchSeq(payload)).toBe(seqs[0]); // payloads keep their own stamp
+  });
+
+  it("runHookPipeline stamps too", async () => {
+    const hooks = createHooks();
+    let seen: number | undefined;
+    hooks.on("stamp:p", (data) => {
+      seen = hookDispatchSeq(data);
+      return undefined;
+    });
+    const payload = { list: [] as string[] };
+    await hooks.runHookPipeline("stamp:p", payload);
+    expect(typeof seen).toBe("number");
+  });
+
+  it("the stamp is invisible: non-enumerable, JSON- and spread-free", async () => {
+    const hooks = createHooks();
+    hooks.on("stamp:e", () => undefined);
+    const payload: Record<string, unknown> = { v: 1 };
+    await hooks.notifyHooks("stamp:e", payload);
+    expect(Object.keys(payload)).toEqual(["v"]);
+    expect(JSON.stringify(payload)).toBe('{"v":1}');
+    expect({ ...payload }).toEqual({ v: 1 }); // toEqual compares symbol-keyed own props only when enumerable
+    expect(hookDispatchSeq(payload)).toBeTypeOf("number");
+  });
+
+  it("unfired dispatches and odd payloads stay unstamped; readers never throw", async () => {
+    const hooks = createHooks();
+    const payload = { v: 1 };
+    await hooks.notifyHooks("stamp:none", payload); // no handlers: no stamp
+    expect(hookDispatchSeq(payload)).toBeUndefined();
+    expect(hookDispatchSeq(undefined)).toBeUndefined();
+    expect(hookDispatchSeq(null)).toBeUndefined();
+    expect(hookDispatchSeq("str")).toBeUndefined();
+    const frozen = Object.freeze({ v: 1 });
+    hooks.on("stamp:f", () => undefined);
+    await hooks.notifyHooks("stamp:f", frozen); // frozen payload: best-effort, no throw
+    expect(hookDispatchSeq(frozen)).toBeUndefined();
   });
 });

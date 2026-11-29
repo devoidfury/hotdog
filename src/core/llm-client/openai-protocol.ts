@@ -55,16 +55,20 @@ export const openaiProtocol: LlmProtocol = {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       "User-Agent": `hotdog/${pkg.version}`,
-      'HTTP-Referer': 'https://github.com/devoidfury/hotdog',
-      'X-OpenRouter-Categories': "cli-agent",
-      'X-Title': 'hotdog'
     };
+    // OpenRouter attribution hints (optional ranking signals): OpenRouter
+    // hosts only. No Connection header: hop-by-hop, and the transport
+    // keeps the socket warm on its own.
+    if (isOpenRouterHost(ctx.baseUrl)) {
+      headers["HTTP-Referer"] = "https://github.com/devoidfury/hotdog";
+      headers["X-OpenRouter-Categories"] = "cli-agent";
+      headers["X-Title"] = "hotdog";
+    }
     if (ctx.apiKey) headers["Authorization"] = `Bearer ${ctx.apiKey}`;
     if (ctx.sessionId) {
       headers["x-session-affinity"] = ctx.sessionId;
       headers["x-session-id"] = ctx.sessionId;
     }
-    headers["Connection"] = "keep-alive";
     return headers;
   },
 
@@ -95,6 +99,16 @@ export const openaiProtocol: LlmProtocol = {
     }
   },
 };
+
+/** True for OpenRouter's own hosts (bare or subdomain); lookalikes do not qualify. */
+function isOpenRouterHost(baseUrl: string): boolean {
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    return host === "openrouter.ai" || host.endsWith(".openrouter.ai");
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Emits RAW wire content: no mangler unescaping here. A mangler alias

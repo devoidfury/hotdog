@@ -353,7 +353,8 @@
   "maxRetries": {
     "type": "number",
     "minimum": 0,
-    "description": "Retries after the initial attempt (total attempts = 1 + this) for both LLM request errors and transient tool failures; 0 disables retrying. Resolved at boot, so an edit lands on the next start.",
+    "maximum": 50,
+    "description": "Retries after the initial attempt (total attempts = 1 + this) for both LLM request errors and transient tool failures; 0 disables retrying. Bound at 50: each retry waits up to 60s, so more means hours of sleeping. Resolved at boot, so an edit lands on the next start.",
     "layers": [
       { "source": "config", "key": "maxRetries", "cast": "number" },
       { "default": 5 }

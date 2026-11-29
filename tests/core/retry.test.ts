@@ -125,6 +125,14 @@ describe("resolveRetryDelayMs", () => {
     const err = LlmError.Api("HTTP 429 (body: go)", 429, 0);
     expect(resolveRetryDelayMs(err, 1000)).toBe(0);
   });
+
+  it("caps both inputs: an unbounded ladder step or a hand-built hint cannot hang the loop", () => {
+    expect(resolveRetryDelayMs(new Error("raw"), 120_000)).toBe(MAX_RETRY_AFTER_MS);
+    // retryAfterMs set directly on an error bypasses parseRetryAfterMs's clamp.
+    expect(resolveRetryDelayMs(LlmError.Api("HTTP 429 (body: forever)", 429, 86_400_000), 1000)).toBe(
+      MAX_RETRY_AFTER_MS,
+    );
+  });
 });
 
 describe("isRetryableHttpStatus", () => {

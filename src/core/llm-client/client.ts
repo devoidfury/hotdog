@@ -424,8 +424,8 @@ export class LlmClient {
           );
         } catch (e: unknown) {
           if (!shouldRetryLlmError(e, attempt, this.maxRetries)) throw e;
-          // Server Retry-After wins over the backoff when present; the
-          // exponential ladder keeps advancing regardless.
+          // Server Retry-After wins over the backoff when present; the ladder
+          // keeps advancing (the sleep is capped in resolveRetryDelayMs).
           const waitMs = resolveRetryDelayMs(e, delayMs);
           // The notice lands before the sleep: a backoff that prints nothing reads as a
           // hang. No reset here -- a request-phase failure streamed nothing, so there is
@@ -510,11 +510,11 @@ export class LlmClient {
    * outrank `--ai-url`, so a bare "Unable to connect." isn't a dead end.
    */
   /**
-   * URL for error text: the query is dropped so a credential carried in the
-   * query string never lands in console output or session logs.
+   * URL for error text: query dropped, userinfo stripped, so a credential in
+   * either place never lands in console output or session logs.
    */
   static redactEndpoint(url: string): string {
-    return url.replace(/[?#].*$/, "");
+    return url.replace(/[?#].*$/, "").replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, "$1");
   }
 
   static classifyStreamError(

@@ -666,13 +666,15 @@ Maximum number of tool calls allowed per LLM turn.
 
 ### `maxRetries`
 
-- **Type:** `number` (minimum `0`)
+- **Type:** `number` (minimum `0`, maximum `50`)
 - **Default:** `5`
 - **Resolution:** config > default
 
 Retries after the initial attempt (total attempts = `1 + maxRetries`) for both
-LLM request errors and transient tool failures; `0` disables retrying. Resolved
-at boot, so an edit lands on the next start.
+LLM request errors and transient tool failures; `0` disables retrying. Each
+retry waits at most 60s, from the backoff ladder or a server `Retry-After`
+hint alike; out-of-range values fall through to the default. Resolved at boot,
+so an edit lands on the next start.
 
 ```json
 { "maxRetries": 3 }

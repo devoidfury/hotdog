@@ -1,7 +1,7 @@
 // Tests for openaiProtocol.parseStream() — SSE and non-SSE response parsing,
 // mangler unescaping, and the invalid-response error paths.
-// buildRequest/buildHeaders coverage lives in wire-format.test.ts and
-// protocol-path.test.ts.
+// buildRequest coverage lives in wire-format.test.ts and protocol-path.test.ts;
+// buildHeaders is tested at the bottom of this file.
 
 import { describe, it, expect } from "bun:test";
 import { openaiProtocol } from "@core/llm-client/openai-protocol.ts";
@@ -243,5 +243,38 @@ describe("openaiProtocol.parseStream", () => {
       { type: "finish", reason: "tool_calls" },
       { type: "usage", data: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 } },
     ]);
+  });
+});
+
+describe("openaiProtocol.buildHeaders", () => {
+  const OPENROUTER_HINTS = ["HTTP-Referer", "X-OpenRouter-Categories", "X-Title"];
+
+  function headersFor(baseUrl: string): Record<string, string> {
+    return openaiProtocol.buildHeaders({ ...ctx(), baseUrl });
+  }
+
+  it("sends the OpenRouter attribution hints only to OpenRouter hosts", () => {
+    for (const base of ["https://openrouter.ai/api", "https://www.openrouter.ai/api"]) {
+      const headers = headersFor(base);
+      expect(headers["HTTP-Referer"]).toBe("https://github.com/devoidfury/hotdog");
+      expect(headers["X-OpenRouter-Categories"]).toBe("cli-agent");
+      expect(headers["X-Title"]).toBe("hotdog");
+    }
+    // Self-hosted, lookalike, scheme-less, and unparseable bases get nothing.
+    for (const base of ["http://p.example", "https://openrouter.ai.example.com", "openrouter.ai", "not a url"]) {
+      const headers = headersFor(base);
+      for (const hint of OPENROUTER_HINTS) expect(headers[hint]).toBeUndefined();
+    }
+  });
+
+  it("keeps auth and session headers on every host and never sends Connection", () => {
+    for (const base of ["https://openrouter.ai/api", "http://p.example"]) {
+      const headers = headersFor(base); // ctx() carries apiKey "k", sessionId "s1"
+      expect(headers["Content-Type"]).toBe("application/json");
+      expect(headers["Authorization"]).toBe("Bearer k");
+      expect(headers["x-session-id"]).toBe("s1");
+      expect(headers["x-session-affinity"]).toBe("s1");
+      expect(headers["Connection"]).toBeUndefined();
+    }
   });
 });

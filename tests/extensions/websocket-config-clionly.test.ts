@@ -166,7 +166,7 @@ describe("configSnapshot: config-file-unreachable leaves ship no row", () => {
       expect(row, `"${key}" ships a row now`).toBeDefined();
       expect(row.edit, `"${key}" is writable from the file`).toBeDefined();
     }
-    expect(rowIn(payload, "maxRetries")!.edit).toEqual({ type: "number", minimum: 0 });
+    expect(rowIn(payload, "maxRetries")!.edit).toEqual({ type: "number", minimum: 0, maximum: 50 });
     expect(rowIn(payload, "toolRetryDelay")!.edit).toEqual({ type: "number", minimum: 0 });
     expect(rowIn(payload, "taskProfile")!.edit).toEqual({ type: "string" });
     // The retired keys are off the schema; a file WITHOUT them renders nothing.

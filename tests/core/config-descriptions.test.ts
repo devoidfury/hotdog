@@ -29,7 +29,9 @@ const schema = JSON.parse(readFileSync(SCHEMA_PATH, "utf8")) as Record<string, a
 // temperature/prompt keys were RETIRED (REMOVED_KEYS tombstones in rescue.ts).
 // 216e65a9... = recomputed for the thinker retirement: the thinkerFormat node
 // (cliFlag + layers included) is gone; both spellings are REMOVED_KEYS tombstones.
-const SHAPE_PIN = "216e65a91012cdfc801df25b5c5c8257ed25e048f6b87673b7cc0172924efef4";
+// 8f7edd13... = recomputed for the maxRetries maximum:50 bound (the settings
+// panel ships and writes it; see tests/extensions/websocket-config-clionly).
+const SHAPE_PIN = "8f7edd13a204d3a1507d61c46829e8a2b98a85417ccfe63e72d92adbc5e845cc";
 
 /** Every schema node with its keyPath: each top-level entry, each nested
  *  properties child, and each items.properties child, recursively. */

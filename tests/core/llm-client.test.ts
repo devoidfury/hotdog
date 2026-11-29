@@ -339,6 +339,16 @@ describe("LlmClient.classifyStreamError", () => {
     );
   });
 
+  it("strips userinfo so user:pass@ never survives into error lines", () => {
+    expect(LlmClient.redactEndpoint("http://user:pass@gw.com/v1/chat/completions")).toBe(
+      "http://gw.com/v1/chat/completions",
+    );
+    expect(LlmClient.redactEndpoint("https://user@gw.com/v1?x=1")).toBe("https://gw.com/v1");
+    // An @ after the path starts is not userinfo.
+    expect(LlmClient.redactEndpoint("https://gw.com/a@b/c")).toBe("https://gw.com/a@b/c");
+    expect(LlmClient.redactEndpoint("gw.com/v1")).toBe("gw.com/v1");
+  });
+
   it("leaves the message unchanged when no endpoint is given", () => {
     const err = LlmClient.classifyStreamError(new Error("connection reset"), null, null);
     expect(err.message).toBe("connection reset");
@@ -429,7 +439,10 @@ describe("LlmClient._doRequest", () => {
     expect((capturedOptions!.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
     expect((capturedOptions!.headers as Record<string, string>)["Authorization"]).toBe("Bearer test-key");
     expect((capturedOptions!.headers as Record<string, string>)["User-Agent"]).toMatch(/^hotdog\//);
-    expect((capturedOptions!.headers as Record<string, string>)["Connection"]).toBe("keep-alive");
+    expect((capturedOptions!.headers as Record<string, string>)["Connection"]).toBeUndefined();
+    // OpenRouter hints stay home on non-OpenRouter endpoints.
+    expect((capturedOptions!.headers as Record<string, string>)["HTTP-Referer"]).toBeUndefined();
+    expect((capturedOptions!.headers as Record<string, string>)["X-Title"]).toBeUndefined();
   });
 
   it("includes session affinity header when sessionId provided", async () => {

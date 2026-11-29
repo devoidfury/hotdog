@@ -603,6 +603,7 @@ describe("maxRetries / toolRetryDelay / taskProfile resolve from the config file
     ]);
     expect(typeof CONFIG_KEYS.maxRetries!.layers?.[0]?.cast).toBe("function");
     expect(CONFIG_KEYS.maxRetries!.minimum).toBe(0);
+    expect(CONFIG_KEYS.maxRetries!.maximum).toBe(50);
     expect(CONFIG_KEYS.toolRetryDelay!.layers!.map((l) => [l.source ?? "default", l.key])).toEqual([
       ["config", "toolRetryDelay"],
       ["default", undefined],
@@ -645,6 +646,14 @@ describe("maxRetries / toolRetryDelay / taskProfile resolve from the config file
     cfg = await loadConfig(cfgWith('{\n  "maxRetries": -1,\n  "toolRetryDelay": -0.5\n}\n')) as never;
     expect(resolveKey("maxRetries", CONFIG_KEYS.maxRetries, context(cfg))).toBe(5);
     expect(resolveKey("toolRetryDelay", CONFIG_KEYS.toolRetryDelay, context(cfg))).toBe(1);
+  });
+
+  it("maxRetries past the maximum:50 bound falls through to the default; the boundary passes", async () => {
+    // Bound failure skips the layer; the trusted default speaks (schema-loader).
+    let cfg = await loadConfig(cfgWith('{\n  "maxRetries": 1000\n}\n')) as never;
+    expect(resolveKey("maxRetries", CONFIG_KEYS.maxRetries, context(cfg))).toBe(5);
+    cfg = await loadConfig(cfgWith('{\n  "maxRetries": 50\n}\n')) as never;
+    expect(resolveKey("maxRetries", CONFIG_KEYS.maxRetries, context(cfg))).toBe(50);
   });
 
   it("EXPLICIT ZERO resolves as zero (bounds keep 0 legitimate; the consumers' ?? doctrine preserves it)", async () => {

@@ -145,9 +145,11 @@ export function parseRetryAfterMs(value: string | null | undefined): number | nu
 
 /**
  * Delay before the next retry: the server's Retry-After hint when the error
- * carries one, otherwise the caller's exponential backoff value.
+ * carries one, otherwise the caller's exponential backoff value. Both inputs
+ * share one ceiling (MAX_RETRY_AFTER_MS): the ladder doubles unbounded, so
+ * without the cap a large maxRetries schedules a multi-day final sleep.
  */
 export function resolveRetryDelayMs(e: unknown, fallbackMs: number): number {
-  if (e instanceof LlmError && e.retryAfterMs != null) return e.retryAfterMs;
-  return fallbackMs;
+  const hint = e instanceof LlmError ? e.retryAfterMs : null;
+  return Math.min(hint ?? fallbackMs, MAX_RETRY_AFTER_MS);
 }

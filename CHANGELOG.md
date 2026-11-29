@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **llm - quieter requests, bounded retries.** OpenRouter's attribution headers (`HTTP-Referer`, `X-Title`, categories) now go only to openrouter.ai; no retry ever waits more than 60s; `maxRetries` accepts up to 50; endpoint URLs in error output strip `user:pass@` as well as query strings.
+
 - **webui - the file viewer shows images.** A tab opened on an image extension (png, jpg, jpeg, gif, webp, avif, bmp, ico, svg) renders the bitmap centered in the pane; the bytes stream straight from the download route's new `?inline=1` mode (same auth, same workspace gate, real Content-Type, and only for that allow-list).
 
 - **interactive CLI - `/sessions` is a session browser now.** On the split renderer it opens an interactive picker over live sessions and stored logs; every other surface keeps the plain-text `/sessions` list.

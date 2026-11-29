@@ -247,6 +247,9 @@ export function createWsServer(
     // (mock cores, embedders without a webui section) falls to the schema
     // default via resolveStreamBatchMs.
     streamBatchMs: () => resolveStreamBatchMs(core.config),
+    // TOKEN_USAGE cost lines: a reader over the live config's opt-in bag;
+    // a panel edit lands without a restart, like streamBatchMs.
+    modelPricing: () => core.config?.modelPricing,
     // Posture strip source: a READER over the live resolved plane, consulted
     // per payload -- the strip follows store.current() instead of holding the
     // boot bag reference.
@@ -373,6 +376,10 @@ export function createWsServer(
           argDisplay: (toolName) => metaOf(toolName)?.argDisplay,
           headerKeys: (toolName) => metaOf(toolName)?.headerKeys,
           display: (toolName) => metaOf(toolName)?.display,
+          costSource: () => ({
+            pricing: registry.modelPricing(),
+            model: (rowAgent as { model?: string } | null)?.model,
+          }),
           // No streamToolCalls posture: the tail fans ONE mapped frame out to
           // a watcher set with mixed capabilities, so the worker-row preview
           // stays cumulative (the client renders either shape by field).

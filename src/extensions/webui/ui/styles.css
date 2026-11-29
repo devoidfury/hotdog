@@ -1500,6 +1500,14 @@ body.logs-resizing .sidebar-header-resize {
     display: inline-block;
 }
 
+/* Session cost stamp (renders only when the daemon priced the session). */
+.session-cost-strip {
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 0.875rem;
+    white-space: nowrap;
+}
+
 .log-view-label,
 .peek-view-label {
     color: var(--warning);
@@ -3359,6 +3367,59 @@ body.logs-resizing .sidebar-header-resize {
 .completion-item.active {
     background: var(--bg-active);
     color: var(--accent);
+}
+
+/* Ctrl+K command palette: same anchor as the Tab-completion popup above it,
+   its own higher layer. Rows reuse the .completion-item/.active grammar. */
+.command-palette {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 0;
+    right: 0;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-surface-4);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-lg);
+    overflow: hidden;
+}
+
+.command-palette-input {
+    border: none;
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+    background: transparent;
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 0.975rem;
+    padding: 6px 12px;
+    outline: none;
+}
+
+.command-palette-input:focus {
+    border-bottom-color: var(--accent);
+}
+
+.command-palette-list {
+    max-height: 220px;
+    overflow-y: auto;
+}
+
+/* Rows carry the command name plus its description riding to the right in
+   dim ink; the description takes the overflow ellipsis, never the name. */
+.command-palette-list .completion-item {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+}
+
+.command-item-description {
+    color: var(--text-muted);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .composer-actions {

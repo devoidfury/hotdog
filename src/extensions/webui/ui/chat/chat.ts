@@ -71,6 +71,12 @@ const sttEnabledAtom = reactiveState<boolean>(false);
 // degraded marker. Empty until the first attach.
 const toolExecAtom = reactiveState<string>("");
 
+// Session cost strip (the chat header): the costUsd of the LAST routed
+// TOKEN_USAGE frame, server-attested and present only when the daemon's
+// modelPricing prices the session's model. Session totals, so the newest
+// frame is the running truth and a replay's last usage frame restores it.
+export const sessionCostAtom = reactiveState<string | null>(null);
+
 // ── Subagent ticker (sidebar rows; see ./subagents.tsx) ───────────────────
 // Broadcast feed (S2C taskList/taskUpdate), deliberately kept outside the
 // App tree: tasksAtom alone feeds the sidebar rows. The transcript is a
@@ -1313,6 +1319,9 @@ export function createChat({
         list.handleTaskProgress(data);
         break;
       case "tokenUsage":
+        // Absent costUsd (no pricing, an unpriced model, a legacy frame)
+        // puts the strip dark.
+        sessionCostAtom(typeof data.costUsd === "string" && data.costUsd !== "" ? data.costUsd : null);
         list.handleTokenUsage(data);
         break;
       case "compactionResult":
@@ -1419,6 +1428,9 @@ export function createChat({
     // The next handshake re-attests the skew; a banner must not ride a
     // socket that has not spoken to this daemon yet.
     versionSkewAtom(false);
+    // A reconnect can land on a differently-priced daemon; the replay
+    // burst re-attests the cost line.
+    sessionCostAtom(null);
 
     try {
       ws = new WebSocket(connectUrl());
@@ -1700,6 +1712,8 @@ export function createChat({
     pendingSubagentAttach = opts?.subagent === true ? sessionId : null;
     send({ type: "switchSession", sessionId });
     sessionIdAtom(sessionId);
+    // Per-session truth: the new session's frames re-attest the cost line.
+    sessionCostAtom(null);
     messageList?.clear();
     workingAtom(sessionWorkingMap.get(sessionId) ?? false);
     listSessions(); // Refresh sidebar highlight
@@ -1810,6 +1824,7 @@ export function createChat({
     // in the posture the named view says, not in "no affordances".
     refreshEditAffordances();
     sessionIdAtom(sessionId);
+    sessionCostAtom(null); // same per-session rule as switchSession
     // A delta replay only sends the tail the transcript does not already
     // hold (it ends exactly at the attach cursor): clearing would lose the
     // prefix. Full replays always clear first.

@@ -922,3 +922,97 @@ describe("replayLogSlice user-input images", () => {
     expect(out[0]!.content).toBe("look at this");
   });
 });
+
+// Cost lines on replayed TOKEN_USAGE frames: the same additive costUsd the
+// live channel emits, billed at the model the log ATTESTS (session_start /
+// model_change) at each usage record. No pricing bag = today's bytes.
+describe("replayLogSlice session cost (modelPricing)", () => {
+  const entry = (over: Record<string, unknown>) =>
+    ({
+      ts: "2026-10-20T00:00:00.000Z",
+      session_id: "s",
+      source: LOG_SOURCE.INPUT,
+      content: "",
+      ...over,
+    }) as unknown as LogEntry;
+
+  const usage = (prompt: number, cached: number, completion: number) =>
+    entry({
+      source: LOG_SOURCE.TOKEN_USAGE,
+      sessionPromptTokens: prompt,
+      sessionCachedTokens: cached,
+      sessionCompletionTokens: completion,
+      sessionTotalTokens: prompt + cached + completion,
+      promptTokens: prompt,
+      cachedTokens: cached,
+      completionTokens: completion,
+      totalTokens: prompt + cached + completion,
+    });
+
+  const pricing = {
+    "m-a": { input: 1, cachedInput: 0, output: 2 },
+    "m-b": { input: 10, output: 20 },
+  };
+
+  const run = (entries: LogEntry[], startIdx: number, costPricing?: unknown) => {
+    const ws = createWsMockWs();
+    replayLogSlice(ws, "s1", entries, startIdx, undefined, costPricing);
+    return received(ws).filter((m) => m.type === S2C.TOKEN_USAGE);
+  };
+
+  it("no pricing bag: the replayed usage frames stay today's bytes", () => {
+    const out = run(
+      [entry({ source: LOG_SOURCE.SESSION_START, model: "m-a" }), usage(1000, 0, 1000)],
+      0,
+    );
+    expect(out).toHaveLength(1);
+    expect("costUsd" in out[0]!).toBe(false);
+  });
+
+  it("bills the model attested at each usage record, session totals included", () => {
+    const out = run(
+      [
+        entry({ source: LOG_SOURCE.SESSION_START, model: "m-a" }),
+        usage(1000, 0, 1000), // 1000*1 + 1000*2 per M = $0.003
+        entry({ source: LOG_SOURCE.MODEL_CHANGE, model: "m-b" }),
+        usage(3000, 0, 3000), // session totals on m-b: 3000*10 + 3000*20 = $0.09
+      ],
+      0,
+      pricing,
+    );
+    expect(out.map((m) => m.costUsd)).toEqual(["$0.0030", "$0.09"]);
+  });
+
+  it("a model the table does not map silences the line from there on", () => {
+    const out = run(
+      [
+        entry({ source: LOG_SOURCE.SESSION_START, model: "m-a" }),
+        usage(1000, 0, 1000),
+        entry({ source: LOG_SOURCE.MODEL_CHANGE, model: "m-gone" }),
+        usage(2000, 0, 2000),
+      ],
+      0,
+      pricing,
+    );
+    expect(out[0]!.costUsd).toBe("$0.0030");
+    expect("costUsd" in out[1]!).toBe(false);
+  });
+
+  it("a DELTA slice bills the pre-slice attestation, not none", () => {
+    const entries = [
+      entry({ source: LOG_SOURCE.SESSION_START, model: "m-b" }),
+      usage(500, 0, 500),
+      entry({ source: LOG_SOURCE.INPUT, content: "next" }),
+      usage(1500, 0, 1500),
+    ];
+    // The replayed frame must still know the session runs on m-b.
+    const out = run(entries, 2, pricing);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.costUsd).toBe("$0.04"); // 1500*10 + 1500*20 per M
+  });
+
+  it("a log that attests no model rides no cost line", () => {
+    const out = run([usage(1000, 0, 1000)], 0, pricing);
+    expect("costUsd" in out[0]!).toBe(false);
+  });
+});

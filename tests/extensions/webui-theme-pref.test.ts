@@ -11,6 +11,7 @@ import { join } from "node:path";
 import {
   DEFAULT_THEME_ID,
   EDITABLE_TOKENS,
+  LIGHT_SCHEME_THEME_ID,
   THEME_CUSTOM_STORAGE_KEY,
   THEME_REGISTRY,
   THEME_STORAGE_KEY,
@@ -28,6 +29,7 @@ import {
   resolveTheme,
   saveCustomThemes,
   saveThemeId,
+  schemeThemeId,
   themeChoices,
   writeInlineTheme,
   type ThemeColors,
@@ -91,9 +93,56 @@ function customColors(over: ThemeColors = {}): ThemeColors {
 
 const CUSTOM_KEY = THEME_CUSTOM_STORAGE_KEY;
 
+/** Stub matchMedia on the global AND the dom-helper window shim (in a real
+ *  browser window.matchMedia IS the global binding), run the body, restore. */
+function withMatchMedia(impl: ((q: string) => { matches: boolean }) | undefined, fn: () => void): void {
+  const g = globalThis as Record<string, unknown>;
+  const win = window as unknown as Record<string, unknown>;
+  const prev = { g: g.matchMedia, w: win.matchMedia };
+  try {
+    g.matchMedia = impl;
+    win.matchMedia = impl;
+    fn();
+  } finally {
+    g.matchMedia = prev.g;
+    win.matchMedia = prev.w;
+  }
+}
+
 describe("loadThemeId", () => {
-  it("no stored key means the default palette", () => {
+  it("no stored key + no matchMedia means the default palette", () => {
+    // The test host ships no matchMedia: pin the degrade (never a throw).
     expect(loadThemeId(new FakeStorage())).toBe(DEFAULT_THEME_ID);
+  });
+
+  it("no stored key + prefers-color-scheme: light gets the light palette", () => {
+    withMatchMedia((q) => ({ matches: q === "(prefers-color-scheme: light)" }), () => {
+      expect(schemeThemeId()).toBe(LIGHT_SCHEME_THEME_ID);
+      expect(loadThemeId(new FakeStorage())).toBe(LIGHT_SCHEME_THEME_ID);
+    });
+  });
+
+  it("no stored key + dark scheme (or a throwing matchMedia) stays the default", () => {
+    withMatchMedia(() => ({ matches: false }), () => {
+      expect(loadThemeId(new FakeStorage())).toBe(DEFAULT_THEME_ID);
+    });
+    withMatchMedia(() => {
+      throw new Error("nope");
+    }, () => {
+      expect(loadThemeId(new FakeStorage())).toBe(DEFAULT_THEME_ID);
+    });
+  });
+
+  it("a stored key ALWAYS wins over the scheme; garbage stays the default", () => {
+    withMatchMedia(() => ({ matches: true }), () => {
+      const s = new FakeStorage();
+      saveThemeId("purple", s);
+      expect(loadThemeId(s)).toBe("purple");
+      // Garbage resolves to the DEFAULT, not to the scheme: the scheme only
+      // speaks when there is no key at all.
+      s.map.set(THEME_STORAGE_KEY, "beige");
+      expect(loadThemeId(s)).toBe(DEFAULT_THEME_ID);
+    });
   });
 
   it("round-trips the stored id under the house key", () => {
@@ -124,6 +173,10 @@ describe("loadThemeId", () => {
 
   it("a throwing storage degrades to the default and never propagates", () => {
     expect(loadThemeId(new ThrowingStorage())).toBe(DEFAULT_THEME_ID);
+    // Unreadable storage counts as no key: the scheme speaks for it too.
+    withMatchMedia(() => ({ matches: true }), () => {
+      expect(loadThemeId(new ThrowingStorage())).toBe(LIGHT_SCHEME_THEME_ID);
+    });
     expect(() => saveThemeId("hotdog", new ThrowingStorage())).not.toThrow();
     expect(loadCustomThemes(new ThrowingStorage())).toEqual([]);
     expect(() => saveCustomThemes([], new ThrowingStorage())).not.toThrow();
@@ -407,6 +460,14 @@ describe("applyThemeId / applyStoredTheme", () => {
     expect(applyStoredTheme(s, root)).toBe(DEFAULT_THEME_ID);
     expect(root.attrs.has("data-theme")).toBe(false);
   });
+
+  it("a boot with no pref under a light scheme lands the light palette", () => {
+    withMatchMedia(() => ({ matches: true }), () => {
+      const root = new FakeRoot();
+      expect(applyStoredTheme(new FakeStorage(), root)).toBe(LIGHT_SCHEME_THEME_ID);
+      expect(root.attrs.get("data-theme")).toBe("solarized-light");
+    });
+  });
 });
 
 describe("index.html pre-paint theme script (zero-flash)", () => {
@@ -427,6 +488,9 @@ describe("index.html pre-paint theme script (zero-flash)", () => {
     // Custom palettes land inline before first paint, names/values re-checked.
     expect(html).toContain("setProperty");
     expect(html).toContain("--accent-hover");
+    // The no-key scheme fallback mirrors schemeThemeId: same query, same id.
+    expect(html).toContain("prefers-color-scheme: light");
+    expect(html).toContain(`"${LIGHT_SCHEME_THEME_ID}"`);
   });
 
   it("the script sits in the head, before any body content", () => {

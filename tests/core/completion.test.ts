@@ -320,3 +320,36 @@ describe("completionPrefix", () => {
     expect(completionPrefix("  /mod", 6)).toBe("/mod");
   });
 });
+
+// ── registerSlashCommandNameCompletion ─────────────────────────────────────
+
+import { registerSlashCommandNameCompletion } from "@core/completion.ts";
+
+describe("registerSlashCommandNameCompletion", () => {
+  it("lists command names carrying their registry descriptions", async () => {
+    const svc = createCompletionService();
+    registerSlashCommandNameCompletion(svc);
+    const registry = {
+      match: () => null,
+      names: () => ["help", "model"],
+      get: (name: string) =>
+        name === "model" ? { description: "Switch to a different model" } : {},
+    };
+    const ctx = makeCtx({
+      line: "/",
+      cursorPos: 1,
+      agent: { ...mockAgent, commandRegistry: registry },
+    });
+    expect(await svc.request(ctx)).toEqual([
+      { value: "/help" },
+      { value: "/model", description: "Switch to a different model" },
+    ]);
+  });
+
+  it("still lists names when the registry carries none", async () => {
+    const svc = createCompletionService();
+    registerSlashCommandNameCompletion(svc);
+    const ctx = makeCtx({ line: "/mo", cursorPos: 3, agent: mockAgent });
+    expect(await svc.request(ctx)).toEqual([]);
+  });
+});

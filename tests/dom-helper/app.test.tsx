@@ -216,6 +216,7 @@ const wsBase = FakeWebSocket.instances.length;
 // composer/composer.ts directly.
 await import("@extensions/webui/ui/app.tsx");
 const composerModule = await import("@extensions/webui/ui/composer/composer.ts");
+const paletteModule = await import("@extensions/webui/ui/composer/palette.tsx");
 await tick();
 const ws = FakeWebSocket.instances[wsBase]!;
 
@@ -9847,5 +9848,112 @@ describe("composer caret restore seam (no-steal matrix)", () => {
     restoreComposerCaret(el("#chat-input"), { start: 4, end: 2, focused: false });
     expect(composer().selectionStart).toBe(4);
     expect(composer().selectionEnd).toBe(4);
+  });
+});
+
+// ── Ctrl+K command-palette chord (app wiring) ───────────────────────────────
+// palette.test.ts drives the palette seam directly (no App boot); these pins
+// cover the CHORD: the app's one document keydown handler that owns both
+// Ctrl+Shift+L and Ctrl+K.
+
+describe("Ctrl+K command-palette chord (app wiring)", () => {
+  const loginHidden = () => el("#login-screen").getAttribute("class")?.includes("hidden") ?? false;
+  const palette = () => document.querySelector("#command-palette");
+  let prevented = 0;
+  function chord(over: Record<string, unknown> = {}): void {
+    prevented = 0;
+    document.dispatchEvent({
+      type: "keydown", ctrlKey: true, key: "k",
+      preventDefault: () => { prevented++; },
+      ...over,
+    } as unknown as Event);
+  }
+  let fresh: FakeWebSocket;
+  const completeFrames = () =>
+    fresh.sent.map((s) => JSON.parse(s) as Record<string, unknown>).filter((m) => m.type === "complete");
+
+  it("Ctrl+K is inert on the login screen (no composer to swap with)", async () => {
+    chord();
+    await tick();
+    expect(palette()).toBeNull();
+    // Pin the atom too: the refusal is the chord's, the render gate's is
+    // only DOM absence.
+    expect(paletteModule.paletteAtom()).toBeNull();
+    expect(loginHidden()).toBe(false);
+  });
+
+  it("re-logged in, Ctrl+K opens the aria-modal dialog over the composer", async () => {
+    // The auth lifecycle's route: re-login opens a NEW socket; the palette's
+    // names ride it.
+    const input = el("#api-key-input");
+    (input as unknown as { value: string }).value = "palette-key";
+    el("#login-form").dispatchEvent(new Event("submit"));
+    await tick();
+    expect(loginHidden()).toBe(true);
+    fresh = FakeWebSocket.instances[FakeWebSocket.instances.length - 1]!;
+    fresh.fireOpen();
+    fresh.fireMessage({ type: "authOk" });
+    fresh.fireMessage({
+      type: "sessionCreated", sessionId: "s-palette", profile: "manager",
+      title: null, currentModel: "m1", models: ["m1"],
+    });
+    await tick();
+
+    chord();
+    await tick();
+    const overlay = palette();
+    expect(overlay).not.toBeNull();
+    expect(overlay!.getAttribute("role")).toBe("dialog");
+    expect(overlay!.getAttribute("aria-modal")).toBe("true");
+    expect(prevented).toBe(1); // the browser's own Ctrl+K is killed
+    // The names ride the C2S complete the composer's Tab popup already uses.
+    const reqs = completeFrames();
+    expect(reqs).toHaveLength(1);
+    expect(reqs[0]!.line).toBe("/");
+    expect(reqs[0]!.sessionId).toBe("s-palette");
+  });
+
+  it("the same chord closes; a repeat keydown while closed stays closed", async () => {
+    chord(); // toggle: the one chord closes what it opened
+    await tick();
+    expect(palette()).toBeNull();
+    // e.repeat must not flip-flop the overlay open.
+    chord({ repeat: true });
+    await tick();
+    expect(palette()).toBeNull();
+  });
+
+  it("a completion reply that lands under the open palette renders nothing", async () => {
+    chord();
+    await tick();
+    expect(palette()).not.toBeNull();
+    // The composer asks on Tab; the reply lands while the palette owns the
+    // overlay: dropped at the callback, backed up by the render gate.
+    setComposer("/mod");
+    const box = el("#chat-input");
+    (box as unknown as { selectionStart: number | null }).selectionStart = 4;
+    key(box, "Tab");
+    await tick();
+    const req = completeFrames().at(-1)!;
+    expect(req.line).toBe("/mod");
+    fresh.fireMessage({
+      type: "completions", requestId: req.requestId, prefix: "/mod",
+      options: [{ value: "/model" }],
+    });
+    await tick();
+    expect(document.querySelector("#completion-menu")).toBeNull();
+    expect(palette()).not.toBeNull();
+  });
+
+  it("Ctrl+Shift+L logs out with the palette open (both chords, one boot)", async () => {
+    expect(palette()).not.toBeNull(); // left open above
+    document.dispatchEvent({ type: "keydown", ctrlKey: true, shiftKey: true, key: "L", preventDefault: () => {} } as unknown as Event);
+    await tick();
+    expect(loginHidden()).toBe(false);
+    expect(store.has("hotdog-webui-token")).toBe(false);
+    // The chat-scoped teardown closes the palette with the search panel:
+    // no overlay rides onto the login screen.
+    expect(paletteModule.paletteAtom()).toBeNull();
+    expect(palette()).toBeNull();
   });
 });

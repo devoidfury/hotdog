@@ -16,6 +16,7 @@ import {
 import { S2C, type ToolDisplayWire } from "@extensions/websocket/protocol.ts";
 import { ToolRegistry } from "@core/extensions/tool-registry.ts";
 import { OUTPUT_EVENT, type TokenUsageEvent } from "@core/context/output.ts";
+import { computeTokenCost, formatUsd } from "@core/token-pricing.ts";
 
 describe("s2cAssistantMessage per-call meta", () => {
   it("sends callMs as a distinct field beside the turn durationMs", () => {
@@ -364,5 +365,82 @@ describe("commandResult run-error marker (additive)", () => {
       content: "provider exploded",
       isRunError: true,
     });
+  });
+});
+
+// Session cost on the TOKEN_USAGE frame: a preformatted costUsd that EXISTS
+// ONLY when the opt-in modelPricing bag resolves for the call's model (no
+// key / unmapped model = today's bytes). The arithmetic is the /tokens one,
+// imported here rather than re-derived.
+describe("s2cTokenUsage session cost", () => {
+  const totals = {
+    sessionPromptTokens: 1000,
+    sessionCachedTokens: 500,
+    sessionCompletionTokens: 2000,
+    sessionTotalTokens: 3500,
+    promptTokens: 100,
+    completionTokens: 200,
+    totalTokens: 300,
+    cachedTokens: 50,
+  };
+  const price = { input: 3, cachedInput: 0.3, output: 15 };
+  const pricing = { "m-one": price };
+
+  it("no cost context, no pricing bag, or an unmapped model: today's bytes", () => {
+    expect("costUsd" in s2cTokenUsage("s1", totals)).toBe(false);
+    expect("costUsd" in s2cTokenUsage("s1", totals, { pricing: undefined })).toBe(false);
+    expect("costUsd" in s2cTokenUsage("s1", totals, { pricing: null })).toBe(false);
+    expect("costUsd" in s2cTokenUsage("s1", totals, { pricing, model: "m-other" })).toBe(false);
+    expect("costUsd" in s2cTokenUsage("s1", totals, { pricing, model: undefined })).toBe(false);
+    // A malformed entry reads unmapped (the pricing helper's rule).
+    expect(
+      "costUsd" in s2cTokenUsage("s1", totals, { pricing: { "m-one": { input: 3 } }, model: "m-one" }),
+    ).toBe(false);
+  });
+
+  it("the billed session cost rides as a preformatted string when the model resolves", () => {
+    const msg = s2cTokenUsage("s1", totals, { pricing, model: "m-one" });
+    // Session totals, never the per-call numbers.
+    expect(msg.costUsd).toBe(formatUsd(computeTokenCost(
+      { promptTokens: 1000, cachedTokens: 500, completionTokens: 2000 },
+      price,
+    ).total));
+    expect(msg.costUsd).toBe("$0.03");
+  });
+
+  it("an omitted cachedInput rate bills cache hits free (house model)", () => {
+    const msg = s2cTokenUsage("s1", totals, {
+      pricing: { "m-one": { input: 3, output: 15 } },
+      model: "m-one",
+    });
+    expect(msg.costUsd).toBe("$0.03");
+  });
+
+  it("zero totals still price: a priced session says $0.0000-era truth, not absence", () => {
+    const msg = s2cTokenUsage(
+      "s1",
+      { sessionPromptTokens: 0, sessionCachedTokens: 0, sessionCompletionTokens: 0 },
+      { pricing, model: "m-one" },
+    );
+    expect(msg.costUsd).toBe("$0.0000");
+  });
+
+  it("toS2CMessage reads the cost source PER FRAME (model switches mid-session)", () => {
+    const event = {
+      type: OUTPUT_EVENT.TOKEN_USAGE,
+      sessionPromptTokens: 1000,
+      sessionCachedTokens: 0,
+      sessionCompletionTokens: 1000,
+      promptTokens: 10,
+      completionTokens: 10,
+      totalTokens: 20,
+      turns: 1,
+      contextWindow: 100,
+    } as TokenUsageEvent;
+    let model = "m-one";
+    const opts = { costSource: () => ({ pricing, model }) };
+    expect(toS2CMessage(event, "s1", opts)?.costUsd).toBe("$0.02");
+    model = "m-two"; // /model mid-session: the next frame is unmapped
+    expect("costUsd" in (toS2CMessage(event, "s1", opts) ?? {})).toBe(false);
   });
 });

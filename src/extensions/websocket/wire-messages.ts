@@ -6,6 +6,7 @@
 
 import { OUTPUT_EVENT, type FileAttachmentView, type OutputEvent } from "@core/context/output.ts";
 import { summarizeHeaderArgs, summarizeToolArgs } from "@core/extensions/tool-utils.ts";
+import { computeTokenCost, findModelPrice, formatUsd } from "@core/token-pricing.ts";
 import type { ArgDisplay, ToolDisplaySpec } from "@core/extensions/tool-registry.ts";
 import { toolContentMeta, toolContentMetaAll, toolContentText } from "@utils/tool-content.ts";
 import type { CtxUsage } from "@utils/session-turns.ts";
@@ -144,6 +145,9 @@ export interface WireMapOptions {
    * channel's per-index cap bookkeeping for the delta posture.
    */
   streamToolCalls?: { deltas: () => boolean; emitted: Map<number, StreamingToolCapIndex> };
+  /** Live TOKEN_USAGE cost inputs, read PER FRAME (the pricing panel can be
+   *  edited and the model switched mid-session; omitted = no cost line). */
+  costSource?: () => UsageCostContext | undefined;
 }
 
 /** Per-slot cap bookkeeping for the delta posture: preview chars emitted so
@@ -420,6 +424,7 @@ export function s2cStreamingToolCall(
 /** Loose source for TOKEN_USAGE: live events and raw log entries both fit. */
 export interface TokenUsageWireSource {
   sessionPromptTokens?: number;
+  sessionCachedTokens?: number;
   sessionCompletionTokens?: number;
   sessionTotalTokens?: number;
   promptTokens?: number;
@@ -453,9 +458,41 @@ export function ctxFromUsage(u: TokenUsageWireSource): Pick<CtxUsage, "used" | "
   return total !== undefined ? { used, total } : { used };
 }
 
+/** Session cost inputs for the TOKEN_USAGE frame: the daemon's `modelPricing`
+ *  bag (opt-in; absent = no cost line) and the model the call ran on. */
+export interface UsageCostContext {
+  pricing: unknown;
+  model?: string | null;
+}
+
+/**
+ * Session-total cost, preformatted ("$1.23"): the string EXISTS ONLY when
+ * the pricing table resolves for the call's model. Billed on the tracker's
+ * session totals (prompt net of cached, the cached bucket separate) at this
+ * call's model, so the strip and /tokens agree. After a mid-session model
+ * switch the running totals re-price OLD tokens at the new model: the
+ * /tokens number, not a ledger.
+ */
+export function sessionCostUsd(u: TokenUsageWireSource, cost: UsageCostContext | undefined): string | undefined {
+  if (!cost) return undefined;
+  const price = findModelPrice(cost.pricing, cost.model);
+  if (!price) return undefined;
+  return formatUsd(
+    computeTokenCost(
+      {
+        promptTokens: u.sessionPromptTokens || 0,
+        cachedTokens: u.sessionCachedTokens || 0,
+        completionTokens: u.sessionCompletionTokens || 0,
+      },
+      price,
+    ).total,
+  );
+}
+
 export function s2cTokenUsage(
   sessionId: string,
   u: TokenUsageWireSource,
+  cost?: UsageCostContext,
 ): Record<string, unknown> {
   const ctx = ctxFromUsage(u);
   const msg: Record<string, unknown> = {
@@ -481,6 +518,9 @@ export function s2cTokenUsage(
   // (0/NaN) leaves the denominator off rather than rendering "126k/0".
   if (ctx) msg.ctxUsed = ctx.used;
   if (ctx?.total !== undefined) msg.ctxTotal = ctx.total;
+  // Additive: rides only when priced, else today's exact bytes.
+  const costUsd = sessionCostUsd(u, cost);
+  if (costUsd !== undefined) msg.costUsd = costUsd;
   return msg;
 }
 
@@ -567,7 +607,7 @@ export function toS2CMessage(
         ...(event.message !== undefined ? { message: event.message } : {}),
       };
     case OUTPUT_EVENT.TOKEN_USAGE:
-      return s2cTokenUsage(sessionId, event);
+      return s2cTokenUsage(sessionId, event, opts?.costSource?.());
     case OUTPUT_EVENT.COMPACTION_RESULT:
       return {
         type: S2C.COMPACTION_RESULT,

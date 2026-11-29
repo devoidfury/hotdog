@@ -30,7 +30,7 @@ import {
   restoreSubagentsCollapsed,
   onToggleSubagents,
 } from "./layout-chrome.ts";
-import { createChat } from "./chat/chat.ts";
+import { createChat, sessionCostAtom } from "./chat/chat.ts";
 import { getChat, setChat, getToken, setToken } from "./session.ts";
 import { domRef, chatInputEl, messageListRef, inputAreaRef, messageListEl, inputAreaEl } from "./dom-refs.ts";
 import { composerForView, ATTACHED_VIEW } from "./chat/chat-view-state.ts";
@@ -206,6 +206,7 @@ import {
   onCancelSession,
   viewedWorkerTask,
 } from "./composer/composer.ts";
+import { CommandPalette, closePalette, openPalette, paletteAtom } from "./composer/palette.tsx";
 
 type Screen = "login" | "main";
 
@@ -350,6 +351,9 @@ function handleAuthFailure(): void {
   pinnedIdsAtom(new Set());
   // Drop any open search: the panel is chat-scoped and the socket is gone.
   closeSearch();
+  // Same for the command palette: its cached names belong to the dropped
+  // socket.
+  closePalette();
   // Same for the settings dialog: its snapshot belongs to the dead socket.
   settingsAtom(closeSettingsPanel(settingsAtom()));
   showLogin();
@@ -952,7 +956,9 @@ function App() {
               onDragcancel={onComposerDragcancel}
               onDrop={onComposerDrop}
             >
-              {completionMenu ? (
+              {/* No completion menu while the palette is open (render gate;
+                  the reply callback drops it too). */}
+              {completionMenu && !paletteAtom() ? (
                 <div id="completion-menu" className="completion-menu">
                   {completionMenu.options.map((o, i) => (
                     <div
@@ -970,6 +976,9 @@ function App() {
                   ))}
                 </div>
               ) : null}
+              {/* Ctrl+K palette (composer/palette.tsx). Never on login: a
+                  mounted-while-inert overlay would steal the form's focus. */}
+              {screen === "login" ? null : <CommandPalette />}
               <div id="attachment-chips" className="attachment-chips">
                 {attachments.map((a) => (
                   <span key={a.id} className="attachment-chip" title={a.name}>
@@ -1467,6 +1476,7 @@ async function init(): Promise<void> {
     ...searchAtoms,
     ...layoutAtoms,
     ...composerAtoms,
+    sessionCostAtom,
     nowAtom,
     copyFlashAtom,
     ...settingsAtoms,
@@ -1479,6 +1489,19 @@ async function init(): Promise<void> {
     // Ctrl+Shift+L logs out.
     if (e.ctrlKey && e.shiftKey && (e.key === "L" || e.key === "l")) {
       handleAuthFailure();
+    }
+    // Ctrl+K toggles the palette. One chord, this one handler (the
+    // textarea's keydown bubbles here too); preventDefault kills the
+    // browser's own Ctrl+K, and e.repeat must not flip-flop the overlay.
+    if (e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === "k" || e.key === "K")) {
+      e.preventDefault();
+      if (e.repeat || screenAtom() === "login") return;
+      if (paletteAtom()) closePalette();
+      else {
+        // The completion menu never sits under the palette.
+        dismissCompletion();
+        openPalette();
+      }
     }
   });
 

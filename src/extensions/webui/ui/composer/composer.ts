@@ -25,6 +25,7 @@ import { audioBlobToWav } from "./wav.ts";
 import { contextMenuAtom, showCopyToast } from "../sidebar/row-menus.ts";
 import { searchAtom } from "../sidebar/search-panel.ts";
 import { settingsAtom } from "../settings/settings.ts";
+import { paletteAtom } from "./palette.tsx";
 import { type TaskInfoWire } from "@extensions/websocket/protocol.ts";
 
 // Tab-completion popup for the composer (server-driven, see C2S.COMPLETE).
@@ -55,7 +56,7 @@ type SttPhase = "idle" | "recording" | "transcribing";
 export const sttPhaseAtom = reactiveState<SttPhase>("idle");
 
 /** Atoms the app's render effect must subscribe to. */
-export const composerAtoms = [completionAtom, attachmentsAtom, sttPhaseAtom];
+export const composerAtoms = [completionAtom, attachmentsAtom, sttPhaseAtom, paletteAtom];
 
 export let fileInputEl: HTMLInputElement | null = null;
 
@@ -516,8 +517,9 @@ function requestCompletions(el: HTMLTextAreaElement): void {
   const token = ++completionToken;
   getChat()?.requestCompletions(el.value, cursor, (options, prefix) => {
     // Results are for the line as it was at request time; any edit, escape,
-    // or blur since then bumped the token, so a late reply is dropped.
-    if (token !== completionToken) return;
+    // or blur since then bumped the token, so a late reply is dropped --
+    // and none may reopen the menu under the open palette either.
+    if (token !== completionToken || paletteAtom()) return;
     if (options.length === 0) {
       completionAtom(null);
       return;

@@ -9,6 +9,7 @@
 
 import { IconCheck, IconCopy, IconGear, IconModeSwap, IconPalette, IconThinking, IconWorkbench } from "./icons.tsx";
 import { getChat } from "./session.ts";
+import { sessionCostAtom } from "./chat/chat.ts";
 import { ATTACHED_VIEW } from "./chat/chat-view-state.ts";
 import { classifyFence, fenceGlyph, fenceTitle } from "./fence-chip.tsx";
 import { chipLabel } from "./sidebar/subagents.tsx";
@@ -258,6 +259,18 @@ export function ChatHeader(p: ChatHeaderProps) {
             >
               ✕
             </button>
+          </span>
+        ) : null}
+        {/* Session cost: renders only when the daemon priced this
+            session's model; a browse view shows the browsed session's
+            line (its replayed frames carry it too). */}
+        {sessionCostAtom() ? (
+          <span
+            id="session-cost-strip"
+            className="session-cost-strip"
+            title="Session cost, priced by the daemon's modelPricing config; re-prices on model switch"
+          >
+            session cost: {sessionCostAtom()}
           </span>
         ) : null}
       </span>

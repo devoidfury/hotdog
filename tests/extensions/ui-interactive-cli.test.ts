@@ -240,7 +240,7 @@ describe("registerSlashCommandNameCompletion", () => {
     expect(matcher).not.toBeNull();
     expect(handler).not.toBeNull();
 
-    const agent = { commandRegistry: { names: () => ["help", "model", "tokens"] } };
+    const agent = { commandRegistry: { names: () => ["help", "model", "tokens"], get: () => ({}) } };
 
     // Matcher: only while typing the command name itself.
     expect(matcher!({ line: "/he", cursorPos: 3, agent })).toBe(true);
@@ -313,7 +313,7 @@ describe("registerChannelCommandCompletion", () => {
     const service = createCompletionService();
     registerSlashCommandNameCompletion(service);
     registerChannelCommandCompletion(service);
-    const agent = { commandRegistry: { names: () => ["help", "model"] } } as never;
+    const agent = { commandRegistry: { names: () => ["help", "model"], get: () => ({}) } } as never;
     const options = await service.request(parseCompletionContext("/", 1, agent), 50);
     const values = options.map((o) => o.value);
     expect(values).toContain("/model");

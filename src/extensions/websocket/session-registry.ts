@@ -56,6 +56,9 @@ export interface SessionRegistryOptions {
    *  channel the hub creates; per-frame read, so panel edits apply without a
    *  restart. Omitted = off (raw embedders keep today's byte behavior). */
   streamBatchMs?: () => number;
+  /** Live `modelPricing` config reader (TOKEN_USAGE cost lines on live
+   *  frames and log replays alike; omitted = no key = the line stays dark). */
+  modelPricing?: () => unknown;
   /** Injectable stream-batch timer for deterministic tests. */
   streamBatchTimer?: (cb: () => void, ms: number) => () => void;
 }
@@ -63,8 +66,10 @@ export interface SessionRegistryOptions {
 export class SessionRegistry {
   #sessions: AgentSessions;
   #hub: ChannelHub;
+  #modelPricing: (() => unknown) | undefined;
 
   constructor(options: SessionRegistryOptions) {
+    this.#modelPricing = options.modelPricing;
     // The two collaborators know each other only through these closures:
     // the book reaches the hub for channel teardown, its broadcasts, and the
     // pending-auth reaper on the sweep ticker; the hub reaches the book for
@@ -80,12 +85,19 @@ export class SessionRegistry {
       getRow: (sessionId) => this.#sessions.getRow(sessionId),
       getSessionManager: () => this.#sessions.getSessionManager(),
       streamBatchMs: options.streamBatchMs,
+      modelPricing: options.modelPricing,
       streamBatchTimer: options.streamBatchTimer,
     });
   }
 
   static sendSafe(ws: HotdogServerSocket<unknown>, msg: Record<string, unknown>): void {
     ChannelHub.sendSafe(ws, msg);
+  }
+
+  /** The live `modelPricing` bag for log replays (attach.ts): read at
+   *  replay time, so a panel edit lands on the next replay. */
+  modelPricing(): unknown {
+    return this.#modelPricing?.();
   }
 
   get sttTarget(): SttTarget | null {

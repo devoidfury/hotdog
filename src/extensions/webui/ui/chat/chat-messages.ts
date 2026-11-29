@@ -456,6 +456,9 @@ interface TokenUsageMessage {
   contextWindow?: number;
   ctxUsed?: number;
   ctxTotal?: number;
+  /** Session-total cost, preformatted by the server ("$1.23"); present
+   *  ONLY when modelPricing resolves for the call's model. */
+  costUsd?: string;
 }
 
 interface CompactionResultMessage {
@@ -496,6 +499,8 @@ interface ServerErrorMessage {
 export interface CompletionItem {
   value: string;
   display?: string;
+  /** One-liner from the command definition (rendered by the palette). */
+  description?: string;
 }
 
 interface CompletionsMessage {

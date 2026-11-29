@@ -44,7 +44,7 @@ export const ACTIONS = {
 
 export interface CommandRegistryLike {
   match(cmd: string): string | null;
-  get(name: string): { handler?: CommandHandler; mutatesSession?: boolean } | undefined;
+  get(name: string): { handler?: CommandHandler; mutatesSession?: boolean; description?: string } | undefined;
   names(): string[];
 }
 

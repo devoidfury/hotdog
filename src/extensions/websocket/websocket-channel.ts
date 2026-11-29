@@ -4,7 +4,7 @@
 import { Channel, ChannelSessionManager } from "@core/channel.ts";
 import { OUTPUT_EVENT, OutputEvent } from "@core/context/output.ts";
 import type { ArgDisplay, ToolDisplaySpec } from "@core/extensions/tool-registry.ts";
-import { toS2CMessage, type StreamingToolCapIndex } from "./wire-messages.ts";
+import { toS2CMessage, type StreamingToolCapIndex, type UsageCostContext } from "./wire-messages.ts";
 import { StreamBatcher } from "./stream-batcher.ts";
 import type { HotdogServerSocket } from "./socket.ts";
 
@@ -43,6 +43,9 @@ export interface WebSocketChannelOptions {
    * doubles keep today's exact wire behavior unless the server wires a reader.
    */
   streamBatchMs?: () => number;
+  /** Live TOKEN_USAGE cost inputs (pricing bag + the session agent's model),
+   *  read per frame; omitted = no cost line (the pre-feature wire). */
+  costSource?: () => UsageCostContext | undefined;
   /** Injectable timer for deterministic tests (default setTimeout). */
   streamBatchTimer?: (cb: () => void, ms: number) => () => void;
 }
@@ -55,6 +58,7 @@ export class WebSocketChannel extends Channel {
   #argDisplay: ((toolName: string) => Record<string, ArgDisplay> | undefined) | undefined;
   #headerKeys: ((toolName: string) => readonly string[] | undefined) | undefined;
   #display: ((toolName: string) => ToolDisplaySpec[] | undefined) | undefined;
+  #costSource: (() => UsageCostContext | undefined) | undefined;
   #batcher: StreamBatcher;
   /**
    * Per-index cap bookkeeping for the delta posture (this socket's preview).
@@ -73,6 +77,7 @@ export class WebSocketChannel extends Channel {
     this.#argDisplay = options.argDisplay;
     this.#headerKeys = options.headerKeys;
     this.#display = options.display;
+    this.#costSource = options.costSource;
     this.#batcher = new StreamBatcher({
       send: (frame) => this.#sendFrame(frame),
       getBatchMs: options.streamBatchMs ?? (() => 0),
@@ -98,6 +103,7 @@ export class WebSocketChannel extends Channel {
       argDisplay: this.#argDisplay,
       headerKeys: this.#headerKeys,
       display: this.#display,
+      costSource: this.#costSource,
       // Live posture read: the capability lands with the socket's AUTH,
       // possibly after this channel was constructed.
       streamToolCalls: {

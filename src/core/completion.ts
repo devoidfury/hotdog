@@ -21,6 +21,8 @@ export interface CompletionOption {
   value: string;
   /** Optional display text shown in the completion list. Defaults to value. */
   display?: string;
+  /** Optional one-liner shown beside the option (command palettes). */
+  description?: string;
 }
 
 export type CompletionMatcher = (ctx: CompletionContext) => boolean;
@@ -255,13 +257,19 @@ export function registerSlashCommandNameCompletion(
     },
     (ctx) => {
       const agent = ctx.agent;
+      const registry = agent.commandRegistry;
       const afterSlash = ctx.line.slice(0, ctx.cursorPos).trimStart().slice(1);
       const prefix = afterSlash.toLowerCase();
 
-      const commandNames = agent.commandRegistry?.names() || [];
+      const commandNames = registry?.names() || [];
       return commandNames
         .filter((name) => name.toLowerCase().startsWith(prefix))
-        .map((name) => ({ value: `/${name}` }));
+        .map((name): CompletionOption => {
+          const description = registry?.get(name)?.description;
+          const option: CompletionOption = { value: `/${name}` };
+          if (description) option.description = description;
+          return option;
+        });
     },
     "core:slash-commands",
   );

@@ -52,6 +52,12 @@ export function registryDisplay(registry: ToolRegistry | undefined) {
   return (name: string) => registry?.getMetadata?.(name)?.display;
 }
 
+/** The model one log entry attests (SESSION_START or MODEL_CHANGE), or null. */
+function attestedModel(e: LogEntry): string | null {
+  if (e.source !== LOG_SOURCE.SESSION_START && e.source !== LOG_SOURCE.MODEL_CHANGE) return null;
+  return typeof e.model === "string" && e.model ? e.model : null;
+}
+
 /**
  * Replay a slice of a session's FULL log as S2C messages. `startIdx` is the
  * client's replay cursor: a position in the full log (append-only -- a RESET
@@ -61,6 +67,9 @@ export function registryDisplay(registry: ToolRegistry | undefined) {
  * bubbles); pure bookkeeping records never surface.
  * Tool-result names resolve across the WHOLE log, so a result whose call
  * predates the slice (even across a RESET) carries the right name.
+ * `pricing` is the live `modelPricing` bag: with it, replayed TOKEN_USAGE
+ * frames carry the same additive costUsd the live channel emits (absent bag
+ * or unmapped model = today's bytes).
  */
 export function replayLogSlice(
   ws: HotdogServerSocket<unknown>,
@@ -68,6 +77,7 @@ export function replayLogSlice(
   entries: LogEntry[],
   startIdx: number,
   toolRegistry?: ToolRegistry,
+  pricing?: unknown,
 ): void {
   const argDisplay = registryArgDisplay(toolRegistry);
   const headerKeys = registryHeaderKeys(toolRegistry);
@@ -82,6 +92,13 @@ export function replayLogSlice(
     for (const tc of e.tool_calls as Array<{ id?: string; function?: { name?: string } }>) {
       if (tc?.id && tc.function?.name) callNames.set(tc.id, tc.function.name);
     }
+  }
+
+  // The model at slice start: attestations can predate startIdx, so seed
+  // from the pre-slice records.
+  let model: string | null = null;
+  for (let i = 0; i < Math.min(startIdx, entries.length); i++) {
+    model = attestedModel(entries[i]!) ?? model;
   }
 
   // Message-footer meta: each entry's own completion ts, the wall-clock turn
@@ -101,6 +118,7 @@ export function replayLogSlice(
 
   for (let i = startIdx; i < entries.length; i++) {
     const e = entries[i]!;
+    model = attestedModel(e) ?? model;
     // Conversation sources only hold text or content parts (see the helper).
     const content = conversationContent(e);
     switch (e.source) {
@@ -178,7 +196,7 @@ export function replayLogSlice(
         // It renders no bubble of its own: the numbers ride the assistant
         // footer's ctx segment via the ctx meta on the s2cAssistantMessage
         // frame it belongs to (ctxByIndex above).
-        send(s2cTokenUsage(sessionId, e as unknown as TokenUsageWireSource));
+        send(s2cTokenUsage(sessionId, e as unknown as TokenUsageWireSource, { pricing, model }));
         break;
       }
       default:

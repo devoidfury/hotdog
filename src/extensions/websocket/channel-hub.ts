@@ -26,6 +26,9 @@ export interface ChannelHubOptions {
   /** Live stream-batch window reader handed to every created channel
    *  (webui.streamBatchMs, per-frame read; omitted = off). */
   streamBatchMs?: () => number;
+  /** Live `modelPricing` config reader (TOKEN_USAGE cost lines; omitted =
+   *  no key = the cost line stays dark, everywhere). */
+  modelPricing?: () => unknown;
   /** Injectable stream-batch timer for deterministic tests. */
   streamBatchTimer?: (cb: () => void, ms: number) => () => void;
 }
@@ -197,6 +200,12 @@ export class ChannelHub {
       argDisplay: (toolName) => metaOf(toolName)?.argDisplay,
       headerKeys: (toolName) => metaOf(toolName)?.headerKeys,
       display: (toolName) => metaOf(toolName)?.display,
+      // Per-frame read (see WireMapOptions.costSource); a released worker
+      // has no model, so no line.
+      costSource: () => ({
+        pricing: this.#options.modelPricing?.(),
+        model: (agent as { model?: string } | null)?.model,
+      }),
       streamBatchMs: this.#options.streamBatchMs,
       streamBatchTimer: this.#options.streamBatchTimer,
     });

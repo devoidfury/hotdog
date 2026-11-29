@@ -104,9 +104,13 @@ export async function handleComplete(ctx: RouteContext): Promise<void> {
     sessionId: msg.sessionId,
     requestId: msg.requestId ?? null,
     prefix: completionPrefix(line, cursorPos),
-    options: options.map((o) => ({
-      value: o.value,
-      display: o.display ?? o.value,
-    })),
+    options: options.map((o) => {
+      const option: { value: string; display: string; description?: string } = {
+        value: o.value,
+        display: o.display ?? o.value,
+      };
+      if (o.description) option.description = o.description;
+      return option;
+    }),
   });
 }

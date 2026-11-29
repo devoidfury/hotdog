@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **webui - Ctrl+K command palette, an OS-light theme default, and a session-cost line.** Ctrl+K opens a palette over the composer: type to filter the slash commands, arrows and Enter run a pick, Escape hands focus back. A visitor with no stored theme now gets `solarized-light` before first paint when the OS prefers a light scheme; a stored choice always wins. And when the opt-in `modelPricing` table prices the session's model, the header stamps `session cost: $X`, replayed sessions included.
+
 - **webui - edit-and-resend, and a retry on the failed turn.** A prompt you sent from this browser answers to a pencil in the transcript: edit it inline and the session rewinds to that prompt and runs the edited text. A failed turn's row offers Retry while it is the last row and the session is idle, re-running its prompt unchanged. Every refusal (mid-run, a prompt still queued, a worker or read-only view, a prompt the session no longer holds) says why in the resolver's own words and cuts nothing.
 
 - **webui - Solarized built-in themes.** `solarized-dark` and `solarized-light` join the palette strip: base03/base3 canvases with derived surface ramps; blue accent on dark, orange on light (blue can't carry 4.5:1 ink on the light bases).

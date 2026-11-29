@@ -9,18 +9,31 @@
     // Pre-paint theme application. Mirrors ui/theme-pref.ts: a stored
     // non-default palette lands on <html> BEFORE the first paint, so a
     // themed user never sees a hotdog flash; the module re-applies the same
-    // value at boot (applyStoredTheme). Built-in ids only need the
+    // value at boot (applyStoredTheme). With NO stored key the OS scheme
+    // decides (prefers-color-scheme: light -> solarized-light), mirroring
+    // theme-pref's schemeThemeId -- two sources of truth by necessity, keep
+    // them in sync. Built-in ids only need the
     // data-theme tag (their block ships in styles.css); a CUSTOM id also
     // gets its saved palette written inline, exactly like the module does --
     // property names and hex values are re-validated here, garbage bytes can
     // never reach the style attribute. Pinned strings: storage keys
     // "hotdog-webui-theme" / "hotdog-webui-themes", default id "hotdog" = NO
     // data-theme attribute (an unknown stored id renders that same bare
-    // :root look; the module normalizes it). Every access is swallowed:
-    // localStorage can throw before the app even loads.
+    // :root look; the module normalizes it). The stored-key read is guarded
+    // on its own: a throwing getItem is the module's unreadable-store path
+    // (no key), so the scheme branch decides, not the outer catch.
     try {
-      var storedTheme = localStorage.getItem("hotdog-webui-theme");
-      if (storedTheme && storedTheme !== "hotdog") {
+      var storedTheme = null;
+      try {
+        storedTheme = localStorage.getItem("hotdog-webui-theme");
+      } catch (e) {}
+      // === null, not falsy: a stored empty string is garbage (the module
+      // renders the default), not a missing key (the scheme decides).
+      if (storedTheme === null) {
+        if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+          document.documentElement.setAttribute("data-theme", "solarized-light");
+        }
+      } else if (storedTheme !== "hotdog") {
         document.documentElement.setAttribute("data-theme", storedTheme);
         var customs = JSON.parse(localStorage.getItem("hotdog-webui-themes") || "[]");
         for (var ti = 0; ti < customs.length; ti++) {

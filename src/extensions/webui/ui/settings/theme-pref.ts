@@ -316,17 +316,38 @@ export function paletteOf(id: string, storage?: DraftStorage): ThemeColors {
   return (resolveTheme(id, storage) ?? THEME_REGISTRY[0]!).colors;
 }
 
-/** Read the preference; unreadable storage, no key, or an id no theme ships
- *  means the default palette. A stored CUSTOM id is valid only while its
- *  entry is still in storage (delete the theme and the id degrades). */
-export function loadThemeId(storage?: DraftStorage): string {
-  const s = resolveStorage(storage);
-  if (!s) return DEFAULT_THEME_ID;
+const LIGHT_SCHEME_THEME_ID = "solarized-light";
+export { LIGHT_SCHEME_THEME_ID };
+
+/** The light-scheme default for a visitor with NO stored key; dark, no
+ *  matchMedia (older hosts, test runs), or a throwing query keep the
+ *  default. index.html's inline pre-paint script mirrors this rule -- two
+ *  sources of truth by necessity (the script cannot import the module), keep
+ *  them in sync. */
+export function schemeThemeId(): string {
   try {
-    const raw = s.getItem(THEME_STORAGE_KEY);
-    return typeof raw === "string" && resolveTheme(raw, s) !== null ? raw : DEFAULT_THEME_ID;
+    return typeof matchMedia === "function" &&
+      matchMedia("(prefers-color-scheme: light)").matches
+      ? LIGHT_SCHEME_THEME_ID
+      : DEFAULT_THEME_ID;
   } catch {
     return DEFAULT_THEME_ID;
+  }
+}
+
+/** Read the preference. A stored key ALWAYS wins while its entry resolves
+ *  (a stored CUSTOM id only while it is still in storage); garbage ids fall
+ *  to the default. With NO key (or unreadable storage) the OS scheme decides
+ *  via schemeThemeId. */
+export function loadThemeId(storage?: DraftStorage): string {
+  const s = resolveStorage(storage);
+  if (!s) return schemeThemeId();
+  try {
+    const raw = s.getItem(THEME_STORAGE_KEY);
+    if (typeof raw !== "string") return schemeThemeId();
+    return resolveTheme(raw, s) !== null ? raw : DEFAULT_THEME_ID;
+  } catch {
+    return schemeThemeId();
   }
 }
 

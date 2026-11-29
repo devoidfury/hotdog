@@ -119,7 +119,11 @@ function scanTagRest(text: string, from: number, push: (type: string, chunk: str
   let i = from;
   while (i < n) {
     const c = text[i]!;
-    if (c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f") {
+    // /\s/, not a literal subset: the attribute scan below excludes all of
+    // \s, so a char in the difference (VT, NBSP, U+FEFF...) reaching the
+    // fallthrough would match at position 0 -- zero-length run, no advance,
+    // forever. Pinned by syntax-fuzz.test.ts.
+    if (/\s/.test(c)) {
       let k = i;
       while (k < n && /\s/.test(text[k]!)) k++;
       push("default", text.slice(i, k));

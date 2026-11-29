@@ -75,6 +75,15 @@ describe("tokenizeXml markup", () => {
   it("a stray < stays text", () => {
     expect(tokenizeXml("5 < 6")).toEqual([run("default", "5 "), run("default", "<"), run("default", " 6")]);
   });
+
+  it("reads non-ASCII \\s at attribute position as whitespace (shared-scan stall fix pin)", () => {
+    // Same scanTagRest as html (see the matching pin in syntax-html): the
+    // literal-whitespace-list stall rode the shared markup scanner too.
+    const src = "<a\u{feff}b=\"1\"/>";
+    const runs = tokenizeXml(src);
+    expect(runs.map((r) => r.text).join("")).toBe(src);
+    expect(runs.every((r) => r.text !== "")).toBe(true);
+  });
 });
 
 describe("tokenizeXml dialect deltas pinned (the documented tolerances)", () => {

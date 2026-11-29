@@ -85,6 +85,29 @@ describe("tokenizeHtml stray markup", () => {
     ]);
   });
 
+  it("reads non-ASCII \\s at attribute position as whitespace (stall fix pin)", () => {
+    // The loop-head whitespace branch was once the literal set
+    // (" " \t \n \r \f) while the attribute scan excluded all of /\s/: a char
+    // in the difference (VT, NBSP, U+FEFF...) fell through, matched the
+    // attribute scan at position 0, and the loop never advanced -- "<F" +
+    // U+FEFF hung forever. Pinned here; the class is swept by syntax-fuzz.
+    expect(tokenizeHtml("<F\u{feff}x=1>")).toEqual([
+      run("operator", "<"),
+      run("name", "F"),
+      run("default", "\u{feff}"),
+      run("attribute", "x"),
+      run("operator", "="),
+      run("string", "1"),
+      run("operator", ">"),
+    ]);
+    for (const ws of ["\u000b", "\u00a0", "\u2003", "\u2028", "\ufeff"]) {
+      const src = `<F${ws}x=1>`;
+      const runs = tokenizeHtml(src);
+      expect(runs.map((r) => r.text).join("")).toBe(src);
+      expect(runs.every((r) => r.text !== "")).toBe(true);
+    }
+  });
+
   it("runs an unterminated comment to the end of input", () => {
     expect(tokenizeHtml("<!-- forever")).toEqual([run("comment", "<!-- forever")]);
   });

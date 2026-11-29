@@ -266,6 +266,7 @@
 // per-use-read key still answers restart-required -- an under-claim, not a
 // guess.
 import { reactiveState, type Atom } from "@utils/reactive-state.ts";
+import { canon } from "./canon.ts";
 import type { CoreConfigWithExtensions } from "./schema-loader.ts";
 import type { ResolvedConfig } from "../extensions/types.ts";
 
@@ -338,24 +339,6 @@ export interface ConfigStore {
    *  touching the prefix decides it. No-op-safe: requires an adopted
    *  generation (throws like current() before boot adopt). */
   reportDegraded(report: { keyPath: string; why: string }): void;
-}
-
-/** Canonical JSON for the changed-diff: key-sorted stringify, so a
- *  re-resolve that rebuilds a subtree with a different key order compares
- *  equal and only real value differences land in `changed`. */
-function canon(value: unknown): string {
-  return JSON.stringify(sortKeys(value)) ?? "\u0000"; // stringify(undefined) -> undefined (unset vs unset reads equal)
-}
-
-function sortKeys(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortKeys);
-  if (value !== null && typeof value === "object") {
-    const src = value as Record<string, unknown>;
-    const out: Record<string, unknown> = {};
-    for (const key of Object.keys(src).sort()) out[key] = sortKeys(src[key]);
-    return out;
-  }
-  return value;
 }
 
 function bagKey(bag: object | undefined, key: string): unknown {

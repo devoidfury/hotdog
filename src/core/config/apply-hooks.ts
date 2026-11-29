@@ -91,28 +91,14 @@ export function registeredHooks(): readonly ConfigApplyHook[] {
   return [...hooks];
 }
 
-/** The value-changed guard: the hook-match rule above fires on a whole
- *  changed ROOT, so rows that rebind/rebuild/re-point (webui.port vs a
- *  webui.apiKey write, one userGate field vs another) compare the value AT
- *  their own keyPath and no-op on siblings. Key-sorted canonical JSON, the
- *  identical technique store.swap's changed-diff and live.ts's filter use
- *  (a re-resolve rebuilds subtrees with fresh identities and sometimes a
- *  different key order -- a ref compare would fire on the rebuild, and an
- *  insertion-order stringify would fire on the reorder; neither is a
- *  change). */
-export function canonEqual(a: unknown, b: unknown): boolean {
-  const sortKeys = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.map(sortKeys);
-    if (value !== null && typeof value === "object") {
-      const src = value as Record<string, unknown>;
-      const out: Record<string, unknown> = {};
-      for (const key of Object.keys(src).sort()) out[key] = sortKeys(src[key]);
-      return out;
-    }
-    return value;
-  };
-  return JSON.stringify(sortKeys(a) ?? null) === JSON.stringify(sortKeys(b) ?? null);
-}
+/** The value-changed guard for fine-grained hook rows (see the match rule
+ *  in hookMatchesChangedRoot): compare the value AT the hook's own keyPath
+ *  and no-op on siblings. Re-exported from ./canon.ts so the extension
+ *  import seam stays `@core/config/apply-hooks.ts`. Note the ruling:
+ *  unset-vs-null IS a change, so an absent-to-null write re-runs the hook
+ *  instead of no-op'ing -- firing on a real difference is the honest
+ *  direction. */
+export { canonEqual } from "./canon.ts";
 
 /** Effective per-hook timeout: default when unset/non-finite/non-positive,
  *  always capped. (A hook cannot opt out of the cap -- the edit lock is

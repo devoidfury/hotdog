@@ -23,6 +23,7 @@
 import { getNested } from "@utils/objects.ts";
 import { logger } from "@utils/logger.ts";
 import { formatError } from "@core/error.ts";
+import { canon } from "./canon.ts";
 import type { ConfigGeneration, ConfigStore } from "./store.ts";
 
 export interface ConfigChange {
@@ -50,27 +51,9 @@ function valueAt(gen: ConfigGeneration, keyPath: string): unknown {
   return v === undefined ? getNested(gen.resolved, keyPath) : v;
 }
 
-/** Canonical JSON for the real-change test. Technique CHOSEN: the identical
- *  key-sorted canon store.swap's changed-diff uses (copied here because
- *  store.ts keeps it private; keeping the two seams in lockstep matters
- *  more than deduping ten lines). The other house precedent,
- *  utils/json-schema.ts:30's stringify equality, is insertion-order
- *  dependent -- a re-resolve rebuild that merely reorders keys would fire
- *  subscribers the swap diff had correctly excluded. */
-function canon(value: unknown): string {
-  return JSON.stringify(sortKeys(value)) ?? "\u0000"; // stringify(undefined) -> undefined (unset vs unset reads equal)
-}
-
-function sortKeys(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortKeys);
-  if (value !== null && typeof value === "object") {
-    const src = value as Record<string, unknown>;
-    const out: Record<string, unknown> = {};
-    for (const key of Object.keys(src).sort()) out[key] = sortKeys(src[key]);
-    return out;
-  }
-  return value;
-}
+/** Canon from ./canon.ts (one comparator for all three "changed" seams).
+ *  Plain stringify equality would fire subscribers on a re-resolve that
+ *  merely reorders keys -- a rebuild is not a change. */
 
 /** The real-change test: reference compare first; when both sides are
  *  non-null objects with differing refs (a re-resolve rebuild), canonical

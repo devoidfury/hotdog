@@ -84,8 +84,9 @@ import type {
   EditConfigListResultWire,
 } from "@extensions/websocket/protocol.ts";
 
-// ── Panel state (pure functions; app.tsx holds the atom) ────────────────────
-// The requestId doctrine mirrors the search panel (app.tsx's searchReqId):
+// ── Panel state (pure functions; settings.ts holds the atom) ───────────────
+// The requestId doctrine mirrors the search panel's (search-panel.ts
+// searchReqId):
 // every open/refresh/close bumps the sequence, so a late server reply
 // carrying an older id is dropped in applySnapshotReply. Closing drops the
 // snapshot too -- every open re-fetches (config may have changed on disk).

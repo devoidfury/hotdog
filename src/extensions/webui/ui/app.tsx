@@ -4,15 +4,7 @@
 // message list container is handed to the imperative renderer via ref.
 
 import { mount, type Mounted, type DomNode } from "@utils/jsx";
-import {
-  IconCheck,
-  IconCopy,
-  IconGear,
-  IconModeSwap,
-  IconPalette,
-  IconThinking,
-  IconWorkbench,
-} from "./icons.tsx";
+import { SessionInfoBand, ChatHeader } from "./header.tsx";
 import { reactiveState, effect, copyText, LOGS_MIN_HEIGHT, WORKBENCH_MIN_WIDTH, WORKBENCH_TREE_PIN_MIN_WIDTH, TREE_COL_MIN_WIDTH, EDITOR_DOCK_MIN_WIDTH } from "./utils.ts";
 import {
   layoutAtoms,
@@ -23,10 +15,8 @@ import {
   editorDockPanel,
   sidebarCollapsedAtom,
   restoreSidebarCollapsed,
-  onToggleSidebar,
   onToggleLogs,
   workbenchCollapsedAtom,
-  onToggleWorkbench,
   ensureWorkbenchVisible,
   hasStoredWorkbenchCollapsed,
   workbenchTreePinnedAtom,
@@ -34,7 +24,6 @@ import {
   onToggleWorkbenchTreePin,
   editorModeAtom,
   restoreEditorMode,
-  onToggleEditorMode,
   workbenchSizeAtom,
   syncWorkbenchWidth,
   subagentsCollapsedAtom,
@@ -44,7 +33,6 @@ import {
 import { createChat } from "./chat/chat.ts";
 import { getChat, setChat, getToken, setToken } from "./session.ts";
 import { domRef, chatInputEl, messageListRef, inputAreaRef, messageListEl, inputAreaEl } from "./dom-refs.ts";
-import { classifyFence, fenceGlyph, fenceTitle } from "./fence-chip.tsx";
 import { composerForView, ATTACHED_VIEW } from "./chat/chat-view-state.ts";
 import {
   LoginScreen,
@@ -85,7 +73,6 @@ import {
 import { Sidebar, ContextMenu, type SessionInfo } from "./sidebar/sessions.tsx";
 import { Combobox, ComboboxPopup, comboboxAtom } from "./combobox.tsx";
 import { type TaskControlWire } from "@extensions/websocket/protocol.ts";
-import { chipLabel } from "./sidebar/subagents.tsx";
 import { applyPinnedFlags, dropPinnedId, pinnedIdsAtom, pinsAtoms } from "./sidebar/pins.ts";
 import {
   activeLogIdAtom,
@@ -97,10 +84,8 @@ import {
   logsAtom,
   mergeLogRows,
   onCloseLogView,
-  onCloseSubagentView,
   onLogsListScroll,
   onOlderLogsPage,
-  onTakeOverPeek,
   resetLogsOlderState,
 } from "./sidebar/log-window.ts";
 import {
@@ -139,7 +124,6 @@ import {
   settingsAtom,
   settingsAtoms,
   settingsRootRef,
-  openSettings,
   closeSettings,
   refreshSettings,
   onConfigSnapshot,
@@ -220,7 +204,6 @@ import {
   onProfileChange,
   onModelChange,
   onCancelSession,
-  onFenceToggle,
   viewedWorkerTask,
 } from "./composer/composer.ts";
 
@@ -799,31 +782,11 @@ function App() {
   // the pane is showing (and are refused for a worker row outright).
   const browseView = view.mode !== "attached" || view.workerView;
   const sessionId = getChat()?.sessionIdAtom() ?? null;
-  // The header identity is the ATTACHED session's id (the pane's subject is
-  // the session -- a worker view names the worker's OWN session id,
-  // which is what viewLog/search key on; the copy button always copies the
-  // full id of what it names).
-  const badgeId = sessionId;
-  // Tool-exec plane posture: "worker (fence: bwrap | seatbelt | off | none -- probe failed)" / "inline (unfenced)",
-  // plus anything carrying [degraded: ...].
-  const toolExec = getChat()?.toolExecAtom() ?? "";
-  // Reasoning visibility (localStorage; survives reload, applies to live transcripts and browsed cold logs alike).
-  const hideThinking = getChat()?.hideThinkingAtom() ?? false;
   // Active color theme (localStorage view setting, see theme-pref.ts); the
   // title names the palette on screen, the click opens the theme editor.
   const themeId = themeIdAtom();
   const themeTitle = `Theme: ${labelForTheme(themeId)} -- click to edit themes`;
   const themeEditor = themeEditorAtom();
-  // The strip becomes a control exactly when the ATTACHED live session shows a worker-plane fence;
-  // inline/degraded postures and either browse mode stay inert.
-  const fenceClickable =
-    toolExec.includes("fence:") &&
-    !toolExec.includes("degraded") &&
-    !browseView &&
-    sessionId !== null;
-  // The chip's posture (classifyFence above). The chip is icon-only: the
-  // full posture text lives in the title and an aria-label naming it.
-  const fenceState = classifyFence(toolExec);
   const menu = contextMenuAtom();
   const completionMenu = completionAtom();
   const attachments = attachmentsAtom();
@@ -893,92 +856,7 @@ function App() {
             </button>
           </div>
         ) : null}
-        <div id="session-info">
-          <span className="header-status-group">
-            {/* Settings viewer: a live-at-open read of the resolved config
-                (a fresh snapshot is requested on every open; diagnostics +
-                per-key sources, secrets redacted server-side). Opens a
-                dialog; Escape returns focus here. */}
-            <button
-              type="button"
-              id="settings-btn"
-              className="icon-btn settings-open-btn toggleable"
-              aria-label="Settings"
-              aria-haspopup="dialog"
-              aria-expanded={settingsAtom().open ? "true" : "false"}
-              title="Settings Menu"
-              onClick={openSettings}
-            >
-              {/* Icon-only: the solid gear carries the button; the hover
-                  text is the plain "Settings Menu". aria-label,
-                  haspopup/expanded and the open handler unchanged; zero
-                  text renders. */}
-              <IconGear />
-            </button>
-            {/* Theme editor opener: the palette button opens the dialog
-                (swatch strip, live color editing, save-as-new + delete for
-                custom themes; theme-view.tsx). Native button = Enter/Space
-                work for free. The inline SVG glyph is tinted by
-                currentColor, so it recolors with whatever palette is on
-                screen (see .theme-btn in styles.css). Position rides after
-                settings so the header group's pinned children keep their
-                slots. */}
-            <button
-              type="button"
-              id="theme-btn"
-              className="icon-btn theme-btn"
-              title={themeTitle}
-              aria-label={themeTitle}
-              aria-haspopup="dialog"
-              aria-expanded={themeEditor.open ? "true" : "false"}
-              onClick={openThemeDialog}
-            >
-              <IconPalette />
-            </button>
-            {/* Chat/Editor mode swap: hands the workspace to the file tree +
-                viewer (the chat docks right in the workbench's slot, and the
-                workbench disclosure then hides the CHAT), or takes it back.
-                aria-pressed names the EDITOR side (the thinking-toggle
-                idiom for a two-state view flip); the title carries the full
-                truth of both shapes. */}
-            <button
-              type="button"
-              id="editor-mode-toggle"
-              className="icon-btn editor-mode-toggle toggleable"
-              aria-label="Toggle chat/editor mode"
-              aria-pressed={editorMode ? "true" : "false"}
-              title={
-                editorMode
-                  ? "Editor mode on: file tree + viewer own the workspace, the chat docks right - click for the chat layout"
-                  : "Editor mode off: click to hand the workspace to the file tree + viewer (the chat docks right)"
-              }
-              onClick={onToggleEditorMode}
-            >
-              <IconModeSwap />
-            </button>
-            {/* Workbench disclosure: the header's LAST control (the
-                connection indicator left for the composer), at the
-                group's absolute right edge. The glyph reads as a panel
-                with its RIGHT column solid-filled, the fill's left edge
-                being the single divider -- the dock this button opens --
-                so icon and dock sit side by side at rest. aria-label
-                carries the name; aria-expanded mirrors the OPEN state
-                like #logs-toggle. In the editor shape the dock's tenant
-                is the CHAT (the shared flag means "right dock closed"),
-                so the label honestly changes tenant with the mode. */}
-            <button
-              type="button"
-              id="workbench-toggle"
-              className="icon-btn workbench-toggle toggleable"
-              aria-label={editorMode ? "Toggle chat dock" : "Toggle workbench pane"}
-              aria-expanded={dockCollapsed ? "false" : "true"}
-              title={editorMode ? "Toggle Chat (right pane sidebar)" : "Toggle Workbench (right pane sidebar)"}
-              onClick={onToggleWorkbench}
-            >
-              <IconWorkbench />
-            </button>
-          </span>
-        </div>
+        <SessionInfoBand themeOpen={themeEditor.open} themeTitle={themeTitle} onOpenTheme={openThemeDialog} />
 
         {/* The editor-mode class is the ONLY structural change on a flip:
             styles.css re-orders the row and re-homes the dock width (see the
@@ -1050,210 +928,7 @@ function App() {
           id="chat-area"
           className={editorMode && dockCollapsed ? "chat-dock-hidden" : undefined}
         >
-          {/* Chat-column header (2026-11-14): the pane's identity (the id
-              copy badge, the browse chips) plus the pane's own controls
-              (reasoning visibility, exec fence). The GLOBAL controls
-              (settings/theme/chat-editor mode/workbench) stay in the top
-              #session-info band. */}
-          <div id="chat-header">
-            {/* Left cluster (2026-11-14): the sidebar disclosure, the pane's
-                identity chip and the browse chips ride together so the
-                header keeps exactly two flex children (cluster left,
-                .header-status-group right); space-between with a bare
-                fourth child would strand a chip mid-band. */}
-            <span className="header-identity-group">
-              {/* Sidebar disclosure: the panel glyph with the fill mirrored
-                  to the LEFT column (icons.tsx IconWorkbench flip), so icon
-                  and dock point the same way -- the sessions sidebar lives
-                  left of this column. One preference, two shapes: desktop
-                  drops #sidebar out of the flex row, mobile opens/closes
-                  the fixed drawer (see sidebarCollapsedAtom). aria-expanded
-                  mirrors the OPEN state like #workbench-toggle. In editor
-                  mode the header itself docks right and the sidebar rides
-                  right beside it, so the glyph's mirror is the one honest
-                  direction to hide here -- the disclosure keeps working in
-                  both shapes, on the rail it always owned. */}
-              <button
-                type="button"
-                id="sidebar-toggle"
-                className="icon-btn sidebar-toggle toggleable"
-                aria-label="Toggle sessions sidebar"
-                aria-expanded={sidebarCollapsedAtom() ? "false" : "true"}
-                title="Toggle Sessions sidebar"
-                onClick={onToggleSidebar}
-              >
-                <IconWorkbench flip />
-              </button>
-              {/* The pane's subject identity: a worker-session view prefixes
-                  "Subagent:" and the badge is the WORKER's own session id (the key its durable
-                  log rides); an interactive attach says "Session:". The dim
-                  is log view only: there the badge shows the attached id
-                  while the pane is a cold record, so it must read as
-                  not-the-subject; in a subagent view the badge IS the
-                  subject, so it never dims. */}
-              <span id="session-label" className="session-label" style={view.mode !== "attached" ? { opacity: "0.5" } : undefined}>
-                {subagentView ? "Subagent:" : "Session:"}{" "}
-                <button
-                  type="button"
-                  id="current-session-id"
-                  className={copyFlashAtom() ? "current-session-id copied" : "current-session-id"}
-                  title={badgeId ? "Copy full session id" : undefined}
-                  aria-label={badgeId ? "Copy full session id" : undefined}
-                  onClick={
-                    badgeId
-                      ? (e: MouseEvent) => {
-                          // The badge had no click action before the copy; stop
-                          // so it never bubbles into an ancestor handler.
-                          e.stopPropagation();
-                          onCopySessionId(badgeId);
-                        }
-                      : undefined
-                  }
-                >
-                  {/* Fingerprint ONLY: the badge is the full-id copy button,
-                      never a title slot (titles live on the sidebar row; a
-                      derived one is far too long for the header). Copy
-                      affordance: the inline icon/check pair (CSS swaps them
-                      on .copied); the empty glyphs add nothing to
-                      textContent, so the badge stays pure id text. */}
-                  {badgeId ? badgeId.slice(0, 8) : ""}
-                  <IconCopy className="session-copy-icon" />
-                  <IconCheck className="session-copy-check" />
-                </button>
-              </span>
-              {/* The read-only banners, one per named view (the honest state
-                  NAME is the copy): OBSERVING a durable log, or a PEEK at
-                  another live session -- the peek adds the explicit claim
-                  ("Take over" performs exactly what a normal attach does)
-                  beside its close control. A seek that never landed the
-                  match says so in the banner instead of silently showing
-                  the head. */}
-              {view.mode === "observing" && view.subjectId !== null ? (
-                <span id="log-view-label" className="log-view-label">
-                  Observing log: <span id="current-log-id" className="current-log-id">{view.subjectId.slice(0, 8)}</span> -- read only
-                  {view.note ? <span className="view-note">({view.note})</span> : null}{" "}
-                  <button
-                    type="button"
-                    id="close-log-view-btn"
-                    className="close-view-btn"
-                    title="Close log view"
-                    aria-label="Close log view (back to the attached session)"
-                    onClick={onCloseLogView}
-                  >
-                    ✕
-                  </button>
-                </span>
-              ) : view.mode === "peeking" && view.subjectId !== null ? (
-                <span id="peek-view-label" className="peek-view-label">
-                  Viewing session:{" "}
-                  <span id="current-peek-id" className="current-peek-id" title={view.subjectId}>
-                    {view.subjectId.slice(0, 8)}
-                  </span>{" "}
-                  -- read only
-                  {view.note ? <span className="view-note">({view.note})</span> : null}{" "}
-                  <button
-                    type="button"
-                    id="peek-takeover-btn"
-                    className="peek-takeover-btn"
-                    title={`Attach to ${view.subjectId} and write to it -- the peek ends and the session attaches`}
-                    onClick={onTakeOverPeek}
-                  >
-                    Take over
-                  </button>{" "}
-                  <button
-                    type="button"
-                    id="close-peek-view-btn"
-                    className="close-view-btn"
-                    title="Close peek (back to the attached session)"
-                    aria-label="Close peek (back to the attached session)"
-                    onClick={onCloseLogView}
-                  >
-                    ✕
-                  </button>
-                </span>
-              ) : null}
-              {/* The subagent mirror of the log-view label: what is on screen
-                  (step label idiom; the worker session id on the native
-                  title) and how to leave (back to the delegating manager).
-                  An evicted ticker row falls back to labeling from the bare
-                  session id. */}
-              {subagentView ? (
-                <span id="subagent-view-label">
-                  Viewing subagent:{" "}
-                  <span id="current-subagent-label" title={sessionId ?? ""}>
-                    {chipLabel(
-                      viewedWorkerTask() ?? {
-                        taskId: sessionId ?? "",
-                        description: "",
-                      },
-                    )}
-                  </span>{" "}
-                  <button
-                    type="button"
-                    id="close-subagent-view-btn"
-                    className="close-view-btn"
-                    title="Close subagent view"
-                    aria-label="Close subagent view"
-                    onClick={onCloseSubagentView}
-                  >
-                    ✕
-                  </button>
-                </span>
-              ) : null}
-            </span>
-            <span className="header-status-group">
-              {/* Reasoning visibility toggle: a per-browser view switch (chat
-                  toggleHideThinking -> localStorage + a sweep of every thinking
-                  block). Glyph-only chrome now, to match the fence/gear/theme/
-                  workbench siblings: icons.tsx IconThinking -- the thought
-                  bubble WITH its two text lines while reasoning is shown, the
-                  same bubble empty when it is hidden -- with zero text node;
-                  the full truth rides title + aria-label. Always
-                  clickable -- including in log view, where it is the only way
-                  to hide a cold log's reasoning. */}
-              <button
-                type="button"
-                id="thinking-toggle"
-                className="icon-btn thinking-toggle toggleable"
-                // Same idiom as #search-btn next door: a pressed toggle chip.
-                // Pressed = the view deviation is engaged (reasoning hidden);
-                // the default "shown" state reads unpressed.
-                aria-pressed={hideThinking}
-                aria-label={`Reasoning ${hideThinking ? "hidden" : "shown"}: click to ${
-                  hideThinking ? "show" : "hide"
-                } reasoning in this browser`}
-                title={
-                  `Reasoning ${hideThinking ? "hidden" : "shown"} in this browser -- show or hide it here (view setting only: it does not change the CLI's /thinking session state, and it applies to the log being browsed too)`
-                }
-                onClick={() => getChat()?.toggleHideThinking()}
-              >
-                <IconThinking off={hideThinking} />
-              </button>
-              {toolExec ? (
-                // Exec-fence posture, icon-only: the posture -> shape/tint
-                // table lives with classifyFence; the raw server posture
-                // rides the aria-label and the "Sandbox Mode: ..." sentence
-                // the title (fenceTitle) -- nothing is icon-decoded.
-                <button
-                  type="button"
-                  id="tool-exec-status"
-                  className={[
-                    "icon-btn",
-                    "tool-exec-status",
-                    toolExec.includes("degraded") ? "tool-exec-degraded" : "",
-                    fenceClickable ? "toggleable" : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" ") || undefined}
-                  title={fenceTitle(fenceState, toolExec, fenceClickable, browseView)}
-                  aria-label={`Tool execution: ${toolExec}`}
-                  onClick={fenceClickable ? onFenceToggle : undefined}
-                >
-                  {fenceGlyph(fenceState)}
-                </button>
-              ) : null}
-            </span>
-          </div>
+          <ChatHeader copyFlash={copyFlashAtom()} onCopySessionId={onCopySessionId} />
           {/* Imperatively managed by MessageListManager via ref (streaming markdown). */}
           <div id="message-list" ref={messageListRef}></div>
 

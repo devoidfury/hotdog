@@ -388,11 +388,12 @@ export class MessageBus {
   }
 
   /**
-   * After a cancelled turn settles, the context may hold an assistant message
-   * whose tool calls never received results (interrupted mid-execution). The
-   * next request would 400 on a strict backend, so the missing results are
-   * synthesized in memory (orphan results dropped). The session log keeps its
-   * original lines: replay repair re-derives the identical repair on resume.
+   * After any turn settles, the context may hold an assistant message whose
+   * tool calls never received results (interrupted mid-execution, or a
+   * non-cancel escape from the batch). The next request would 400 on a strict
+   * backend, so the missing results are synthesized in memory (orphan results
+   * dropped). The session log keeps its original lines: replay repair
+   * re-derives the identical repair on resume.
    */
   #repairInterruptedToolCalls(agent: MessageBusAgent): void {
     if (typeof agent.getMessages !== "function" || typeof agent.replaceContext !== "function") {
@@ -412,7 +413,7 @@ export class MessageBus {
     }
     this.#sink.emit({
       type: OUTPUT_EVENT.SYSTEM_MESSAGE,
-      content: `Repaired tool calls after cancel: ${parts.join("; ")}.`,
+      content: `Repaired interrupted tool calls: ${parts.join("; ")}.`,
     });
   }
 
@@ -580,10 +581,19 @@ export class MessageBus {
           type: OUTPUT_EVENT.COMMAND_RESULT,
           content: isExpectedError(e) ? (e as Error).message : formatError(e),
         });
-      } else {
-        this.#repairInterruptedToolCalls(agent);
       }
     } finally {
+      // Repair on every settle path -- cancel, error, success. A non-cancel
+      // escape from the tool batch (executor construction, plane death, a
+      // storage throw) otherwise leaves an unpaired assistant(tool_calls) in
+      // the context, and every later request re-sends it: strict backends 400
+      // on the same broken history forever, a wedge that only a process
+      // restart healed (replay repairs, and nothing live did). The repair is
+      // pure and no-ops on healthy contexts, so the success path pays one
+      // scan. Held questions are unreachable here: the question tool awaits
+      // inline (no settle mid-hold), and resume re-presentations dismiss
+      // before any new turn queues, so no legit hold can be synthesized over.
+      this.#repairInterruptedToolCalls(agent);
       // Release on every settle path: success, error, or cancel.
       await releaseLane();
     }

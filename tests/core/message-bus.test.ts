@@ -709,10 +709,11 @@ describe("MessageBus getters", () => {
   });
 });
 
-// ── Cancel path: repair interrupted tool calls ───────────────────────────────
-// A cancelled turn can leave an assistant message whose tool calls never got
-// results (interrupted mid-execution). The next request would 400 on a strict
-// backend, so the bus synthesizes the missing results in memory.
+// ── Settle path: repair interrupted tool calls ───────────────────────────────
+// A turn that settles on cancel, error, or a weird success can leave an
+// assistant message whose tool calls never got results. The next request
+// would 400 on a strict backend, so the bus's finally synthesizes the
+// missing results in memory on EVERY settle path.
 
 function danglingContext() {
   return [
@@ -731,7 +732,7 @@ function danglingContext() {
   ];
 }
 
-describe("MessageBus — cancel path repairs interrupted tool calls", () => {
+describe("MessageBus — settle path repairs interrupted tool calls", () => {
   it("synthesizes missing results into the context after a cancelled turn", async () => {
     let replaced: Message[] | null = null;
     const agent = createMockAgent({
@@ -822,11 +823,58 @@ describe("MessageBus — cancel path repairs interrupted tool calls", () => {
     expect(sink._emitted.find((e: any) => e.type === OUTPUT_EVENT.SYSTEM_MESSAGE)).toBeUndefined();
   });
 
-  it("does not repair on a non-cancellation error", async () => {
-    let replaceCalls = 0;
+  it("also repairs on a non-cancellation error, and the error still surfaces", async () => {
+    let replaced: Message[] | null = null;
     const agent = createMockAgent({
       run: async () => { throw new Error("boom"); },
       getMessages: () => danglingContext(),
+      replaceContext: (m: Message[]) => { replaced = m; },
+    });
+    const sink = createMockSink();
+    const bus = new MessageBus({ sessionManager: createMockSessionManager(() => agent), sink });
+    await bus._processMessage("go");
+
+    // The wedge fix: a non-cancel escape mid tool-batch used to leave the
+    // unpaired assistant(tool_calls) in the context, so every later request
+    // re-sent it and strict backends 400'd forever. Repair runs on EVERY
+    // settle path now.
+    expect(replaced).not.toBeNull();
+    const toolMsgs = replaced!.filter((m) => m.role === "tool");
+    expect(toolMsgs.map((m) => m.toolCallId)).toEqual(["a", "b"]);
+    const synth = toolMsgs.find((m) => m.toolCallId === "b")!;
+    expect(synth.content).toBe(INTERRUPTED_TOOL_RESULT);
+    // Non-cancellation errors still surface alongside the repair notice.
+    expect(sink._emitted.some((e: any) => e.type === OUTPUT_EVENT.COMMAND_RESULT)).toBe(true);
+    const sys = sink._emitted.find((e: any) => e.type === OUTPUT_EVENT.SYSTEM_MESSAGE) as any;
+    expect(sys.content).toContain("b");
+  });
+
+  it("repairs a dangling context even when the turn itself succeeds", async () => {
+    // The finally-seam guarantee, pinned directly: whatever made the context
+    // illegal (here a fake whose run() returns but leaves a dangling call),
+    // the next request goes out wire-valid.
+    let replaced: Message[] | null = null;
+    const agent = createMockAgent({
+      run: async () => {},
+      getMessages: () => danglingContext(),
+      replaceContext: (m: Message[]) => { replaced = m; },
+    });
+    const sink = createMockSink();
+    const bus = new MessageBus({ sessionManager: createMockSessionManager(() => agent), sink });
+    await bus._processMessage("go");
+
+    expect(replaced).not.toBeNull();
+    expect(replaced!.filter((m) => m.role === "tool").map((m) => m.toolCallId)).toEqual(["a", "b"]);
+  });
+
+  it("is a no-op on a successful turn with a wire-valid context", async () => {
+    const valid = danglingContext().concat([
+      new Message({ role: "tool", content: "late", toolCallId: "b", source: "tool" }),
+    ]);
+    let replaceCalls = 0;
+    const agent = createMockAgent({
+      run: async () => {},
+      getMessages: () => valid,
       replaceContext: () => { replaceCalls++; },
     });
     const sink = createMockSink();
@@ -834,8 +882,7 @@ describe("MessageBus — cancel path repairs interrupted tool calls", () => {
     await bus._processMessage("go");
 
     expect(replaceCalls).toBe(0);
-    // Non-cancellation errors still surface.
-    expect(sink._emitted.some((e: any) => e.type === OUTPUT_EVENT.COMMAND_RESULT)).toBe(true);
+    expect(sink._emitted.find((e: any) => e.type === OUTPUT_EVENT.SYSTEM_MESSAGE)).toBeUndefined();
   });
 });
 

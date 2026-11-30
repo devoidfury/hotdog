@@ -2,39 +2,51 @@
 
 ## Unreleased
 
-- **webui - Ctrl+K command palette, an OS-light theme default, and a session-cost line.** Ctrl+K opens a palette over the composer: type to filter the slash commands, arrows and Enter run a pick, Escape hands focus back. A visitor with no stored theme now gets `solarized-light` before first paint when the OS prefers a light scheme; a stored choice always wins. And when the opt-in `modelPricing` table prices the session's model, the header stamps `session cost: $X`, replayed sessions included.
+**Full Changelog**: https://github.com/devoidfury/hotdog/compare/v0.17.1...main
 
-- **webui - edit-and-resend, and a retry on the failed turn.** A prompt you sent from this browser answers to a pencil in the transcript: edit it inline and the session rewinds to that prompt and runs the edited text. A failed turn's row offers Retry while it is the last row and the session is idle, re-running its prompt unchanged. Every refusal (mid-run, a prompt still queued, a worker or read-only view, a prompt the session no longer holds) says why in the resolver's own words and cuts nothing.
+## [v0.17.1] - 2026-11-29
 
-- **webui - Solarized built-in themes.** `solarized-dark` and `solarized-light` join the palette strip: base03/base3 canvases with derived surface ramps; blue accent on dark, orange on light (blue can't carry 4.5:1 ink on the light bases).
+- **webui - workbench fixes and polish.**
+    - The tree now marks the file the viewer is showing and scrolls it into view when tabs change.
+    - Directories gained an Upload action in their context menu.
+    - editor drag-selection survives the pointer leaving the box.
+    - the editor and viewer render faster.
+    - now prevents 1pass/bitwarden/lastpass from hijacking search/text fields (except login).
+    - the file viewer now shows images. A tab opened on an image renders centered in the pane; the bytes stream straight from the download route's new `?inline=1` mode.
 
-- **webui - durable prompt admission.** A disconnected Enter no longer evaporates: every webui send persists to a per-session localStorage outbox BEFORE the socket is touched, renders as queued while offline, and flushes FIFO on reconnect; the server admits each `clientMessageId` once per session (bounded recently-seen window, reseeded from the durable log, every admission awaiting the seed), so a retry settles the row instead of duplicating it. Attachments ride memory only -- a restored row says they were dropped -- and absent ids (CLI, rpc, legacy) keep today's exact path.
+- **webui - expanded themes.**
+    - the palette button opens a full theme editor (settings-style dialog).
+    - new builtin themes: `solarized-dark` and `solarized-light` styles (inspired by (ethanschoonover.com/solarized)[https://ethanschoonover.com/solarized/])
+    - when the OS prefers a light scheme, new users now default to `solarized-light` (stored theme choice is used instead if set).
 
-- **ui-interactive-cli - the split renderer's inner tool rows show what each call was doing.** The codemode nested dispatch listed its inner calls as `↳ read 12ms`, so a run of ten calls was ten identical rows and only the parent's result said which file each one touched. The ↳ rows now carry the call's argument preview between the name and the elapsed tail -- `bash echo hi 7s` -- painted in the palette's receding color so the name and the duration still lead. The preview is the SAME `summarizeToolArgs` fold the top-level tool-call line and the webui's argsSummary already use (single-key args bare their value, multi-key read `k: v · k: v`, and the tool's declared `argDisplay` metadata folds a multi-line command to its first line), so any tool gets the row for free and no per-tool picker was invented; the fold is flattened and rune-capped, and since the bytes are untrusted the spoof pass runs over the capped text (a cap can never split a `[U+XXXX]` token) with the color wrap riding after it. Calls with no arguments -- and the whole legacy renderer, which never mounts the nested view -- keep their rows byte-identical.
+- **webui - chat polish and fixes.**
+    - Ctrl+K opens a palette over the composer: type to filter the slash commands, arrows and Enter run a pick, Escape hands focus back. The deescription shows next to the command name, and the filter matches descriptions too -- type "usage" to find `/tokens`.
+    - when the opt-in `modelPricing` table prices the session's model, the header stamps `session cost: $X`, replayed sessions included.
+    - edit-and-resend, and a retry on failed turn. Edit a sent prompt inline and the session rewinds to that prompt and runs the edited text.
+    - A failed turn's row shows a Retry action while it is the last row and the session is idle, re-running its prompt unchanged.
+    - A disconnected Enter no longer evaporates, send persists to a per-session localStorage outbox, renders as queued while offline, and flushes FIFO on reconnect. The server admits each `clientMessageId` once per session to prevent double-submits.
 
-- **syntax - infinite loop in the markup scanner fixed (found by a new tokenizer fuzz).** The loop-head whitespace branch in `tokenizeMarkup` tested a literal set (`" " \t \n \r \f`) while the attribute scan excluded the whole `/\s/` class; a char in the difference (VT, NBSP, U+2000–200A, U+2028/9, U+205F, U+3000, U+FEFF) fell through every branch, matched the attribute scan at position 0, and produced a zero-length run no branch advances past: `<F` plus a single U+FEFF hung the tokenizer forever. Both html and xml ride the shared scanner, so any surface highlighting file bytes -- the webui viewer and tool blocks first among them -- could wedge on one exotic byte. The branch now tests `/\s/` and matches the exclusion set. The discovery vehicle is `tests/utils/syntax-fuzz.test.ts`: a seeded soup (quotes, comment/fence openers, escapes, C0/BOM/bidi, lone surrogates, astral pairs) swept through EVERY registered tokenizer, asserting termination, lossless reassembly and no empty runs. A sync infinite loop can never fail an in-process test, so the matrix runs in a worker under an idle watchdog -- the first run stalled on html, case 274; planted-poison self-tests (hang/lossy/empty-run) keep the detection itself from rotting. Corpus pins for the exact stall ship in the html and xml suites.
+- **ui-interactive-cli - UX polish and fixes.**
+    - codemode - the split renderer's inner tool rows show more information what each call was doing. (eg, command passed to bash)
+    - multi-line composer, Alt+Enter (and Ctrl+J; the set is `uiInteractiveCli.newLineKeys`) inserts a newline in the prompt instead of submitting, so composing a multi-line message no longer needs a paste. Only changed in split-renderer; legacy renderer keeps readline's old keys.
+    - `/sessions` is a session browser now. On the split renderer it opens an interactive picker over live sessions and stored logs.
+    - the split renderer's status row now shows the correct session info. It was subscribed to the session the process booted with, so after `/fork` (and now a `/sessions` resume) the working edge,
+      in-flight call rows and queue chip stopped arriving while the abandoned session's cost and context numbers kept painting under the new session.
 
-- **core - `Agent.deserialize` is gone.** Zero callers; session restore uses the audited replay path, and this seam hand-assigned an unvalidated sessionId/context. `serialize()` stays -- `SessionManager` calls it.
+- **core/llm improvements**
+    - fix for OpenRouter-style upstream/model ids. the old last-slash truncation turned `openrouter/nvidia/model:free` into `model:free` on every request.
+    - quieter requests, OpenRouter's attribution headers (`HTTP-Referer`, `X-Title`, categories) now go only to openrouter.ai.
+    - bounded retries, no retry ever waits more than 60s; `maxRetries` accepts up to 50.
+    - endpoint URLs in error output strip `user:pass@` as well as query strings.
+    - token usage from split usage events no longer undercounts. Gateways that stream prompt usage early and completion usage late were merged last-event-wins, silently zeroing the fields the earlier events carried -- plausible-looking stats that understated the context gauge and session cost. Usage now merges per field.
 
-- **llm - OpenRouter-style model ids survive the wire.** The wire model name strips exactly one leading provider segment from the registry key: the old last-slash truncation turned `openrouter/nvidia/model:free` into `model:free` on every request. The STT transcriptions endpoint and show-me's Images API request had the same shape and share the new `wireModelName` helper; provider-name extraction (first segment) was always correct and is untouched.
+- **ui-rpc - `hotdog rpc`: a machine interface over stdin/stdout.** A persistent JSONL command/event session (versioned protocol): `prompt`, `cancel`, `interrupt`, `status`, `answer`, `shutdown`. Question-tool prompts and user-gate approvals round-trip as ask/answer records, and a cancel or a closed connection releases held asks honestly as unanswered, never as silent defaults. One-shot mode gains `--json-events`: the same records for a single turn on stdout, ending in a terminal `result` record. Protocol spec: `docs/machine-rpc.md`.
 
-- **config - one canonical-JSON comparator for the three "changed" seams.** The store's swap diff, the live subscriber filter, and the hook value guard each carried their own key-sorted canon, and the copies had already diverged: the guard collapsed an unset value with an explicit null (an absent-to-null write no-oped a hook the store had published as changed), and each seam ruled on cyclic input differently. One `src/core/config/canon.ts` now answers for all three -- unset vs unset equal, unset vs explicit null DIFFERENT (a published null is a write; a missing key is not), key order never a change and array order always one, JSON coercion collapses pinned as accepted ceilings, cyclic input throws for each seam to rule on in its own honest direction (store aborts the generation, live over-fires the subscriber, a hook guard propagates to its error report). The guard-side flip means a fine hook row can re-run once on an absent-to-null transition instead of silently skipping it.
+- **extensions - install bundles from npm, git, or file specifiers.** An `extensionPaths` entry may now name an npm specifier (`npm:` prefix), a git URL, or a local `file:` source; it installs with `bun add --ignore-scripts` into a user-level tree (`~/.hotdog/extensions`) and loads offline from there afterwards. Managed with `hotdog extension install / update / list`.
 
-- **tool exec plane - `find` and `project_info` joined the tagged tools.** Their spawned children (`fd`/`find`, `git`/`du`) now run behind the same session fence as `bash`/`read`/`grep`; live confinement tests pin all four binaries inside a real plane plan. The runner also caps every pooled answer against the wire frame bound BEFORE writing it: a legal-but-huge result (a wide `find`, a `project_info` over a giant repo, an inlined image) used to overflow the decoder and kill its pool entry on every repeat; now it comes back honestly truncated inside the result. The write tools and `explore` stay in-process by choice, with the reasons (unbounded write args; sub-agents needing provider keys) documented in SECURITY.md.
+- **syntax - infinite loop in the markup scanner fixed (found by a new tokenizer fuzz).** The loop-head whitespace branch in `tokenizeMarkup` tested a literal set (`" " \t \n \r \f`) while the attribute scan excluded the whole `/\s/` class; a char in the difference (VT, NBSP, U+2000–200A, U+2028/9, U+205F, U+3000, U+FEFF) fell through every branch, matched the attribute scan at position 0, and produced a zero-length run no branch advances past: `<F` plus a single U+FEFF hung the tokenizer forever.
 
-- **interactive CLI - multi-line composer.** Alt+Enter (and Ctrl+J; the set is `uiInteractiveCli.newLineKeys`) inserts a newline in the prompt instead of submitting, so composing a multi-line message no longer needs a paste. Enter still submits; a multi-line submit echoes as padded transcript rows, and kill/yank work per logical line. Legacy renderer keeps readline's old keys.
-
-- **llm - quieter requests, bounded retries.** OpenRouter's attribution headers (`HTTP-Referer`, `X-Title`, categories) now go only to openrouter.ai; no retry ever waits more than 60s; `maxRetries` accepts up to 50; endpoint URLs in error output strip `user:pass@` as well as query strings.
-
-- **webui - the file viewer shows images.** A tab opened on an image extension (png, jpg, jpeg, gif, webp, avif, bmp, ico, svg) renders the bitmap centered in the pane; the bytes stream straight from the download route's new `?inline=1` mode (same auth, same workspace gate, real Content-Type, and only for that allow-list).
-
-- **interactive CLI - `/sessions` is a session browser now.** On the split renderer it opens an interactive picker over live sessions and stored logs; every other surface keeps the plain-text `/sessions` list.
-
-- **interactive CLI - the split renderer's status row follows the session.** It was subscribed to the session the process booted with, so after `/fork` (and now a `/sessions` resume) the working edge, in-flight call rows and queue chip stopped arriving while the abandoned session's cost and context numbers kept painting under the new session. The subscription re-targets on every swap and takes the old session's numbers down with it.
-
-- **webui - the palette button opens a full theme editor.** Clicking it no longer cycles two built-in palettes; it opens a dialog (settings-style): a strip of small live swatch previews of the built-in and saved themes up top.
-
-**Full Changelog**: https://github.com/devoidfury/hotdog/compare/v0.17.0...main
+**Full Changelog**: https://github.com/devoidfury/hotdog/compare/v0.17.0...v0.17.1
 
 ## [v0.17.0] - 2026-11-24
 

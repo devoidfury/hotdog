@@ -53,7 +53,7 @@
 //                                          |                | tool on/off mid-run is registration lifecycle, not
 //                                          |                | a config read
 //   toolExecConfig.coreTools snapshot +    | X (E1) / P3    | a spawned runner never boots config; the snapshot
-//   workers/tool-exec.ts wire scalars      |                | is pinned per pool entry -- a write changes NEW
+//   tool-exec-dynamic.ts wire scalars      |                | is pinned per pool entry -- a write changes NEW
 //                                          |                | entries only
 //   execFence (file key)                   | H (shipped)    | an in-flight runner keeps its kernel fence; the
 //                                          |                | broker's plan-time default posture reads the LIVE

@@ -1052,6 +1052,25 @@ body.sidebar-resizing {
     color: var(--success);
 }
 
+/* Hover/focus ink lift: the row wash darkens the card under the quiet
+   text, and the resting secondary/muted colors sink into it (worst on
+   light palettes, where --bg-hover sits mid-tone). Ride the same ladder
+   one step up while the wash is on -- title to primary, meta to
+   secondary; hover and keyboard focus share the treatment. */
+.session-item:hover .row-l2,
+.session-item:focus-within .row-l2,
+.log-item:hover .row-l2,
+.log-item:focus-within .row-l2 {
+    color: var(--text-primary);
+}
+
+.session-item:hover .row-l3,
+.session-item:focus-within .row-l3,
+.log-item:hover .row-l3,
+.log-item:focus-within .row-l3 {
+    color: var(--text-secondary);
+}
+
 .row-model {
     /* Matches the dot-joined profile tag's size; row-l1's own size is the
        line's title voice, which made the model read bigger than the card. */

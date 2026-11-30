@@ -933,21 +933,6 @@ export const xForCol = (line: string, col: number, cw: number): number => visual
 export const colForX = (line: string, x: number, cw: number): number =>
   colAtVisual(line, Math.max(0, Math.round(x / cw)));
 
-/** Click -> position: row = y / lineH, column = round(x / charW) converted
- *  through the visual scale. charW/lineH come from the render layer's one
- *  measurement (with a deterministic fallback, so tests hit-test too). */
-export function hitPos(
-  lines: string[],
-  metrics: { charW: number; lineH: number },
-  x: number,
-  y: number,
-  firstRenderedLine: number,
-): Pos {
-  const line = Math.max(0, Math.min(firstRenderedLine + Math.floor(y / metrics.lineH), lines.length - 1));
-  const target = Math.max(0, Math.round(x / metrics.charW));
-  return clampPos(lines, { line, col: colAtVisual(lines[line]!, target) });
-}
-
 // ── The save/dirty state machine ─────────────────────────────────────────────
 // States per path: clean (buffer == baseline, baseMtimeMs == file mtime) ->
 // dirty (a commit whose serialization differs from the baseline -- same-

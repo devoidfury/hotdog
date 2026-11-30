@@ -15,7 +15,6 @@ import {
   onPaletteQuery,
   openPalette,
   paletteAtom,
-  togglePalette,
 } from "@extensions/webui/ui/composer/palette.tsx";
 import { FakeWebSocket, useFakeWebSocket } from "./index.ts";
 import { mount, type DomNode } from "@utils/jsx";
@@ -131,16 +130,6 @@ describe("command palette open/close", () => {
     // list paints immediately.
     expect(completeReqs(ws)).toHaveLength(2);
     expect(paletteAtom()!.options.map((o) => o.value)).toEqual(NAMES);
-  });
-
-  it("toggle opens, and toggles closed", async () => {
-    makeChat();
-    mountPalette();
-    togglePalette();
-    await Promise.resolve();
-    expect(paletteAtom()).not.toBeNull();
-    togglePalette();
-    expect(paletteAtom()).toBeNull();
   });
 
   it("Escape closes and hands focus back to the composer textarea", async () => {

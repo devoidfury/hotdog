@@ -30,7 +30,6 @@ import {
   saveCustomThemes,
   saveThemeId,
   schemeThemeId,
-  themeChoices,
   writeInlineTheme,
   type ThemeColors,
   type ThemeRoot,
@@ -247,23 +246,10 @@ describe("registry", () => {
     expect(labelForTheme("ghost")).toBe(labelForTheme(DEFAULT_THEME_ID));
   });
 
-  it("labels resolve customs from storage; choices are built-ins then customs", () => {
+  it("labels resolve customs from storage", () => {
     const s = new FakeStorage();
     saveCustomThemes([{ id: "forest", label: "Forest", colors: customColors(), builtIn: false }], s);
     expect(labelForTheme("forest", s)).toBe("Forest");
-    expect(themeChoices(s).map((t) => t.id)).toEqual([
-      "hotdog",
-      "purple",
-      "solarized-dark",
-      "solarized-light",
-      "forest",
-    ]);
-    expect(themeChoices(new FakeStorage()).map((t) => t.id)).toEqual([
-      "hotdog",
-      "purple",
-      "solarized-dark",
-      "solarized-light",
-    ]);
   });
 });
 

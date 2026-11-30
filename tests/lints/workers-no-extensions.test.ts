@@ -1,9 +1,8 @@
 // Contract: the live runner entry ships ZERO static imports from the
 // extension trees -- the register frame's descriptors are the only route to
 // a tool module. The scan covers every src/workers file's bytes, counting
-// static, re-export, and quoted-dynamic specifiers alike. One exclusion:
-// the legacy `tool-exec.ts`, byte-frozen until its post-restart removal
-// (the exclusion-size pin below holds it alone).
+// static, re-export, and quoted-dynamic specifiers alike. The scan set is
+// total: the exclusion-size pin below holds the exclusion set empty.
 
 import { describe, it, expect } from "bun:test";
 import { Glob } from "bun";
@@ -15,8 +14,8 @@ const SRC = join(ROOT, "src");
 const WORKERS = join(SRC, "workers");
 const FORBIDDEN_DIRS = [join(SRC, "extensions"), join(SRC, "experimental")];
 
-/** The one exclusion: the byte-frozen legacy runner, deleted on post-restart cleanup. */
-const EXCLUDED_PENDING_CLEANUP = new Set(["tool-exec.ts"]);
+/** Cleanup-pending exclusions; the pin below holds the set empty, none may be added. */
+const EXCLUDED_PENDING_CLEANUP = new Set<string>();
 
 // Static imports, side-effect imports, re-exports, and dynamic imports: a
 // quoted dynamic "@extensions/..." is still a hardcoded edge, so it counts.
@@ -65,13 +64,8 @@ describe("architecture: the live runner entry imports no extensions (descriptor 
     // Non-vacuous: the scan set must actually hold the runner entry (and the
     // legacy file must be the ONLY exclusion, so nothing new hides under it).
     expect(files.some((f) => f.endsWith("tool-exec-dynamic.ts"))).toBe(true);
-    const legacy = join(WORKERS, "tool-exec.ts");
-    const excludedOnDisk =
-      existsSync(legacy) && !files.some((f) => f.endsWith("tool-exec.ts"));
-    if (existsSync(legacy)) expect(excludedOnDisk).toBe(true);
-    // The exclusion Set itself is pinned: while the legacy runner exists the
-    // exclusion is exactly it (one name); once it is deleted, none may remain.
-    expect(EXCLUDED_PENDING_CLEANUP.size).toBe(existsSync(legacy) ? 1 : 0);
+    // The exclusion Set is pinned empty: nothing may hide out of the scan.
+    expect(EXCLUDED_PENDING_CLEANUP.size).toBe(0);
 
     const violations: string[] = [];
     for (const file of files) {

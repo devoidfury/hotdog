@@ -296,12 +296,6 @@ export function saveCustomThemes(themes: WebUITheme[], storage?: DraftStorage): 
   }
 }
 
-/** Everything the editor shows as a choice: built-ins first, customs in
- *  storage order. */
-export function themeChoices(storage?: DraftStorage): WebUITheme[] {
-  return [...THEME_REGISTRY, ...loadCustomThemes(storage)];
-}
-
 /** The palette a stored/active id resolves to (built-in or custom), or null
  *  for an id nothing ships (a custom theme deleted elsewhere). */
 export function resolveTheme(id: string, storage?: DraftStorage): WebUITheme | null {

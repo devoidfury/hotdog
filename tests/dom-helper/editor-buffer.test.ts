@@ -24,7 +24,6 @@ import {
   docEnd,
   duplicateLine,
   forwardWordCol,
-  hitPos,
   indentTab,
   insertText,
   markSaved,
@@ -236,7 +235,7 @@ describe("auto-indent and tab stops", () => {
   });
 });
 
-describe("visual columns and hit-testing", () => {
+describe("visual columns", () => {
   it("a tab advances to its stop in BOTH directions (click inside a tab lands ON it)", () => {
     expect(visualCol("\tab", 1)).toBe(4);
     expect(visualCol("\tab", 2)).toBe(5);
@@ -245,14 +244,6 @@ describe("visual columns and hit-testing", () => {
     for (const [line, col] of [["\ta\tb", 0], ["\ta\tb", 1], ["\ta\tb", 3], ["x  y", 4]] as const) {
       expect(colAtVisual(line, visualCol(line, col))).toBe(col);
     }
-  });
-
-  it("hitPos maps pixels to (line, col), clamped", () => {
-    const lines = ["ab", "cdef"];
-    const m = { charW: 10, lineH: 20 };
-    expect(hitPos(lines, m, 5, 10, 0)).toEqual({ line: 0, col: 1 });
-    expect(hitPos(lines, m, 10, 30, 0)).toEqual({ line: 1, col: 1 });
-    expect(hitPos(lines, m, 999, 9999, 0)).toEqual({ line: 1, col: 4 });
   });
 
   it("smart Home: first press to the first non-whitespace, second to column 0", () => {

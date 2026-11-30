@@ -423,7 +423,7 @@ describe("B6a live coreTools block (store publishes, one registration)", () => {
 
   it("static-scalar hosts (the worker-plane shape) stay pinned forever", () => {
     // The plain-scalar factory at the top of this file is what the pooled
-    // runner mirrors (src/workers/tool-exec.ts builds from wire scalars):
+    // runner mirrors (src/workers/tool-exec-dynamic.ts builds from wire scalars):
     // no store exists behind it, and the getters answer the same values a
     // byte-identical field would have.
     const store = bootStore();

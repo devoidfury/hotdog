@@ -515,7 +515,7 @@ describe('BashTool cancellation (abortSignal on the tool context)', () => {
 // live respects that precedence (the layer resolution itself is pinned in
 // tests/core/config-resolution.test.ts, unmodified). bashTool.env stays the
 // boot snapshot (§5.4 exception, pinned below). Static-scalar hosts -- the
-// pooled runner's wire shape (src/workers/tool-exec.ts) -- answer byte-
+// pooled runner's wire shape (src/workers/tool-exec-dynamic.ts) -- answer byte-
 // identically forever and never see a publish.
 
 describe('B6a live bashTool knobs (store-backed create)', () => {
@@ -648,7 +648,7 @@ describe('B6a live bashTool knobs (store-backed create)', () => {
   });
 
   it('static-scalar hosts (the pooled runner shape) stay pinned forever', () => {
-    // src/workers/tool-exec.ts builds exactly this shape from wire scalars.
+    // src/workers/tool-exec-dynamic.ts builds exactly this shape from wire scalars.
     const tool = new BashTool({
       timeoutMs: 5000,
       maxOutputLines: 100,

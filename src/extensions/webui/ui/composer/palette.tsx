@@ -74,11 +74,6 @@ export function closePalette(): void {
   fetchCommandNames(storeNames);
 }
 
-export function togglePalette(): void {
-  if (paletteAtom()) closePalette();
-  else openPalette();
-}
-
 export function filterPalette(st: PaletteState): CompletionItem[] {
   const q = st.query.trim().toLowerCase();
   if (q === "") return st.options;

@@ -60,6 +60,50 @@ describe("user / assistant messages", () => {
     expect(container.innerHTML).not.toContain('{"path"');
   });
 
+  it("highlights markdown attachments (the scannerless registry lang)", () => {
+    ml.handleUserMessage({
+      content: "doc",
+      files: [{ path: "README.md", content: "# Title\n\nsee `foo`\n\n```js\nconst a = 1;\n```" }],
+    });
+    const pre = container.querySelector(".attachment-content")!;
+    // Headings/inline code ride the markdown classes; a fenced lang runs
+    // through its registry tokenizer inside the doc pass.
+    expect(pre.querySelector(".tok-heading")!.textContent).toBe("# Title");
+    expect(pre.querySelector(".tok-code")!.textContent).toBe("`foo`");
+    expect(pre.querySelector(".tok-keyword")!.textContent).toBe("const");
+    expect(pre.textContent).toBe("# Title\n\nsee `foo`\n\n```js\nconst a = 1;\n```");
+  });
+
+  it("syntax-highlights attachments whose language the registry claims", () => {    ml.handleUserMessage({
+      content: "see attached",
+      files: [
+        { path: "src/app.ts", content: "const x = 1; // hi" },
+        { path: "notes.unknownext", content: "const x = 1; // hi" },
+      ],
+    });
+    const boxes = container.querySelectorAll(".attachment-box");
+    expect(boxes).toHaveLength(2);
+    // Known lang: token spans ride the shared tok-* classes, text intact.
+    const pre = boxes[0]!.querySelector(".attachment-content")!;
+    expect(pre.querySelector(".tok-keyword")!.textContent).toBe("const");
+    expect(pre.querySelector(".tok-comment")!.textContent).toBe("// hi");
+    expect(pre.textContent).toBe("const x = 1; // hi");
+    // Unknown lang: plain escaped text, no spans.
+    const plain = boxes[1]!.querySelector(".attachment-content")!;
+    expect(plain.querySelector("span")).toBeNull();
+    expect(plain.textContent).toBe("const x = 1; // hi");
+  });
+
+  it("highlighted attachment content stays escaped", () => {
+    ml.handleUserMessage({
+      content: "x",
+      files: [{ path: "evil.ts", content: "const s = '<script>alert(1)</script>';" }],
+    });
+    const pre = container.querySelector(".attachment-content")!;
+    expect(pre.textContent).toContain("<script>alert(1)</script>");
+    expect(container.innerHTML).not.toContain("<script>alert");
+  });
+
   it("renders assistant markdown", () => {
     ml.handleAssistantMessage({ content: "# Title\n\nSome **bold** text" });
     const el = container.querySelector(".message.assistant .content")!;

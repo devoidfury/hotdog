@@ -13,7 +13,9 @@ import {
 } from "@utils/md-parser.ts";
 import { toolContentMeta, toolContentMetaAll, toolContentText, wrapperContentText, splitFileIncludes } from "@utils/tool-content.ts";
 import { ctxByIndex, deriveCallDurationsByIndex, parseEntryTs, turnFinalDurationsByIndex, type CtxUsage } from "@utils/session-turns.ts";
-import { ToolBlockController, type ToolDisplayWire } from "./tool-block.tsx";
+import { ToolBlockController, codeRuns, type CodeRun, type ToolDisplayWire } from "./tool-block.tsx";
+import { guessLangForBase } from "@utils/syntax/index.ts";
+import { hasFrontmatter, tokenizeMarkdownDoc } from "@utils/syntax/markdown.ts";
 import type { DomNode } from "@utils/jsx";
 
 // Debug instrumentation, enabled with ?debug=1 in the URL.
@@ -369,6 +371,35 @@ export interface MessageListManager {
    *  -- the user/assistant lanes the server searches -- so a tool block or
    *  a thinking fold can never steal the landing. */
   revealMatch: (needle: string) => boolean;
+}
+
+/** Attachment bytes as escaped HTML, syntax-highlighted when the shared
+ *  registry claims the path's language (tok-* classes, same as tool code
+ *  blocks); plain escaped text otherwise. */
+function highlightedContentHtml(content: string, path: string): string {
+  const lang = guessLangForBase(path.split(/[/\\]/).pop() ?? "");
+  // Markdown is the registry's one scannerless lang: its stateful scanner
+  // (fences, YAML frontmatter) lives in markdown.ts, driven the same way
+  // the file viewer drives it -- frontmatter opens only behind the prescan.
+  if (lang === "markdown") {
+    const lines = content.split("\n");
+    const toRun = (r: { type: string; text: string }): CodeRun => ({
+      cls: r.type === "default" ? null : `tok-${r.type}`,
+      text: r.text,
+    });
+    return tokenizeMarkdownDoc(lines, hasFrontmatter(lines))
+      .map((runs) => runsHtml(runs.map(toRun)))
+      .join("\n");
+  }
+  const runs = codeRuns(content, lang);
+  if (!runs) return sanitize(content);
+  return runsHtml(runs);
+}
+
+function runsHtml(runs: CodeRun[]): string {
+  return runs
+    .map((r) => (r.cls === null ? sanitize(r.text) : `<span class="${r.cls}">${sanitize(r.text)}</span>`))
+    .join("");
 }
 
 export function createMessageList(
@@ -1455,7 +1486,8 @@ export function createMessageList(
     scrollBottom();
   }
 
-  /** One collapsible box per attached file: path as summary, escaped content inside. */
+  /** One collapsible box per attached file: path as summary, highlighted
+   *  content inside (see highlightedContentHtml). */
   function appendAttachments(bubble: HTMLElement, files?: Array<{ path: string; content: string }>): void {
     if (!files || files.length === 0) return;
     for (const f of files) {
@@ -1463,7 +1495,7 @@ export function createMessageList(
       box.className = "attachment-box";
       box.innerHTML =
         `<summary>${sanitize(f.path)}</summary>` +
-        `<pre class="attachment-content">${sanitize(f.content)}</pre>`;
+        `<pre class="attachment-content">${highlightedContentHtml(f.content, f.path)}</pre>`;
       bubble.appendChild(box);
     }
   }

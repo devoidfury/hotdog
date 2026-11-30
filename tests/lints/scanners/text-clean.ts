@@ -28,6 +28,14 @@ const SKIP_DIRS = new Set(["node_modules", ".git", "tmp", "experiments", "secret
 /** Planted-bait trees that exist to hold bad bytes; mirrors bunfig pathIgnorePatterns. */
 const BAIT_TREES = ["tests/lints/fixtures", "evals/series"];
 
+/**
+ * Machine-local run output (bake-off session sqlite stores, captured logs):
+ * gitignored and regenerable, binary by product, present only on the box that
+ * ran the series -- the same one-machine-red failure the scratch trees exist
+ * to prevent.
+ */
+const RESULT_TREES = ["evals/results", "pty-tests/results"];
+
 /** Control bytes with a name worth printing instead of a bare hex code. */
 const CONTROL_NAMES: Record<number, string> = { 0x00: "NUL", 0x0b: "VT", 0x0c: "FF", 0x1b: "ESC", 0x7f: "DEL" };
 
@@ -93,12 +101,12 @@ function hexWindow(buf: Buffer, at: number): string {
 }
 
 /**
- * Bait trees are pruned as directories, so no file inside one is ever reached.
- * Matching the repo-relative prefix (not the directory name) keeps a fixture
- * named `evals` inside a mini-tree from vanishing.
+ * Bait and result trees are pruned as directories, so no file inside one is
+ * ever reached. Matching the repo-relative prefix (not the directory name)
+ * keeps a fixture named `evals` inside a mini-tree from vanishing.
  */
-function isBaitDir(rel: string): boolean {
-  return BAIT_TREES.some((t) => rel === t || rel.startsWith(t + "/"));
+function isPrunedTree(rel: string): boolean {
+  return [...BAIT_TREES, ...RESULT_TREES].some((t) => rel === t || rel.startsWith(t + "/"));
 }
 
 /** Every non-binary, non-skipped file under root, sorted for stable output. */
@@ -108,7 +116,7 @@ function listTextFiles(root: string, dir: string, out: string[]): void {
     const rel = relPath(root, abs);
     if (entry.isDirectory()) {
       // Symlinks are neither dir nor file here, so the walk cannot leave the tree.
-      if (!SKIP_DIRS.has(entry.name) && !isBaitDir(rel)) listTextFiles(root, abs, out);
+      if (!SKIP_DIRS.has(entry.name) && !isPrunedTree(rel)) listTextFiles(root, abs, out);
       continue;
     }
     if (!entry.isFile() || SKIP_DIRS.has(entry.name)) continue;

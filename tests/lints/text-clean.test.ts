@@ -38,6 +38,9 @@
 //     only on one developer's machine is worse than no lint.
 //   - planted-bait trees (tests/lints/fixtures/, evals/series/), the same way
 //     bunfig.toml pathIgnorePatterns treats them as bait.
+//   - result trees (evals/results/, pty-tests/results/): gitignored local run
+//     output -- bake-off session sqlite stores and captured logs, binary by
+//     product, present only on the machine that ran the series.
 //
 // Known ceilings:
 //   - the binary list is a denylist: a new binary format needs an entry there,

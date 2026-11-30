@@ -14,6 +14,7 @@ import { scanCentralizedDefaults } from "./scanners/centralized-defaults.ts";
 import { scanHookAppendOrder } from "./scanners/hook-append-order.ts";
 import { scanModuleImports } from "./scanners/module-imports.ts";
 import { scanMockModule } from "./scanners/mock-module.ts";
+import { scanTextClean } from "./scanners/text-clean.ts";
 import { scanZeroDeps } from "./scanners/zero-deps.ts";
 
 const REPO = join(import.meta.dir, "../..");
@@ -24,6 +25,7 @@ const rules: Array<[string, (root: string) => ReturnType<typeof scanZeroDeps>]> 
   ["hook-append-order", scanHookAppendOrder],
   ["module-imports", scanModuleImports],
   ["mock-module", scanMockModule],
+  ["text-clean", scanTextClean],
   ["zero-deps", scanZeroDeps],
 ];
 

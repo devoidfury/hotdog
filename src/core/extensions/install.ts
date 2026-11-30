@@ -290,7 +290,7 @@ export async function installExtensionSpec(
 const ensureCache = new Map<string, Promise<string | null>>();
 
 export function ensureExtensionSourceDir(spec: string): Promise<string | null> {
-  const key = `${extensionsInstallRoot()} ${spec}`;
+  const key = `${extensionsInstallRoot()}\u0000${spec}`;
   let pending = ensureCache.get(key);
   if (!pending) {
     pending = ensureSource(spec);

@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+echo extensionless files are scanned and pass

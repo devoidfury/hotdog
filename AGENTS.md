@@ -28,6 +28,7 @@
 - Do not add dependencies.
 - Do not add speculative config/feature flags "just in case".
 - Never use mock.module in tests; footgun.
+- Tracked source stays plain text: no control bytes beyond tab/LF/CR, no leading BOM, valid UTF-8.
 
 ### Module Imports
 tsconfig path aliases defined: `@core/*`, `@extensions/*`, `@experimental/*`, `@utils/*`, `@package.json`.
@@ -40,6 +41,17 @@ Across alias scopes, use alias instead of `../../core` or `../../utils` climbing
 ### Marker Mangler
 Protected markers are rewritten to a random per-session alias (`<m_...>`) in ALL text you receive.
 Never write one to a file or edit based on it. Verify real bytes via the HEX column of `xxd` (not the ASCII column) or `sed -n 'Np' file | sha256sum` vs `printf '<expected>\n' | sha256sum`.
+
+### Text-Only Sources
+
+Tracked files are plain UTF-8 text: no control bytes other than tab, LF and CR, no
+leading byte-order mark, no truncated multi-byte sequences. A raw control byte -- a NUL
+used as a string separator is the classic -- makes `grep` and `rg` classify the file as
+binary and silently suppress its matches, breaks `git log -S` on that content, and is
+invisible in editors, diffs and model round-trips, so a later edit drops the byte and
+whatever key or delimiter it carried changes meaning with nothing printed. Write
+separators as escapes (`\u0000`), never as bytes. Pinned by
+`tests/lints/text-clean.test.ts` against `tests/lints/baselines/text-clean.json`.
 
 ### Published Surface
 Public API is exactly the `package.json` `"exports"` entries: `.` (`src/index.ts`, embedder host

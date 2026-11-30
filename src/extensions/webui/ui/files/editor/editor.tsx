@@ -490,6 +490,12 @@ function vpRefOf(v: EditorView): (el: unknown) => void {
         return;
       }
       const measure = (): void => {
+        // Tab switch remounts the body: the fresh node sits at scroll 0
+        // while the slice renders from the retained offset, so re-plant
+        // the node (the read-back accepts the browser's clamp when the
+        // file shrank).
+        if (node.scrollTop !== v.scrollTop) node.scrollTop = v.scrollTop;
+        v.scrollTop = node.scrollTop;
         const r = node.getBoundingClientRect();
         if (r.width <= 0 && r.height <= 0) return; // zero-rect fallback
         v.viewportH = node.clientHeight;
@@ -819,7 +825,9 @@ export function FileEditor(p: FileEditorProps): JsxChild {
             if (t && t !== bg && !t.className?.includes?.("editor-canvas")) return;
           }
           e.preventDefault();
-          v.ta?.focus();
+          // preventScroll: bare focus() scrolls the viewport to the
+          // textarea's parked (stale) caret line before the press lands.
+          v.ta?.focus({ preventScroll: true });
           v.boxAnchor = null;
           beginDrag(v);
           act(docEnd(buf, e.shiftKey));
@@ -913,7 +921,9 @@ export function FileEditor(p: FileEditorProps): JsxChild {
                     const now = live.buf;
                     const w = charWidth();
                     e.preventDefault();
-                    v.ta?.focus();
+                    // preventScroll: same -- never yank the view to the
+                    // parked caret on press.
+                    v.ta?.focus({ preventScroll: true });
                     const codeEl = (e.currentTarget as unknown as HTMLElement).querySelector(".editor-code");
                     const left = codeEl ? codeEl.getBoundingClientRect().left : v.codeLeft;
                     v.codeLeft = left || v.codeLeft;

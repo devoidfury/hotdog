@@ -9579,6 +9579,65 @@ describe("workbench editor (real app wiring)", () => {
       stashSession.set = realSet;
     }
   });
+
+  // ── tab-switch scroll + press focus (the jarring-jump fix) ──────────────
+  const SCROLLA_PATH = "/rootA/wscrolla.txt";
+  const SCROLLB_PATH = "/rootA/wscrollb.txt";
+  const PRESS_PATH = "/rootA/wpress.txt";
+
+  it("switching tabs back re-plants the fresh viewport on the retained scroll", async () => {
+    const many = Array.from({ length: 60 }, (_, i) => `row ${i + 1}`).join("\n") + "\n";
+    await openFile(SCROLLA_PATH);
+    await loadComplete(SCROLLA_PATH, many);
+    const viewport = el(".editor-viewport") as unknown as HTMLElement & { clientHeight: number; scrollTop: number };
+    viewport.clientHeight = 400;
+    viewport.scrollTop = 400;
+    viewport.dispatchEvent({ type: "scroll", currentTarget: viewport } as unknown as Event);
+    await tick();
+    expect(els(".editor-line")[0]!.getAttribute("data-line")).toBe("15");
+
+    await openFile(SCROLLB_PATH);
+    await loadComplete(SCROLLB_PATH, "solo\n");
+    expect(el(".editor").getAttribute("data-path")).toBe(SCROLLB_PATH);
+
+    // Back to A: the fresh node carries the retained offset. (The tab id
+    // carries slashes, which dom-helper's id selectors cannot compile.)
+    const tabA = els("#workbench-tabs [role=tab]").find((t) => t.getAttribute("id") === `wtab-${SCROLLA_PATH}`)!;
+    tabA.click();
+    await tick();
+    expect(el(".editor").getAttribute("data-path")).toBe(SCROLLA_PATH);
+    const vp2 = el(".editor-viewport") as unknown as HTMLElement & { scrollTop: number };
+    expect(vp2.scrollTop).toBe(400);
+    expect(els(".editor-line")[0]!.getAttribute("data-line")).toBe("15");
+  });
+
+  it("a press focuses the capture textarea WITHOUT scrolling the viewport (preventScroll)", async () => {
+    await openFile(PRESS_PATH);
+    await loadComplete(PRESS_PATH, "one\ntwo\nthree\n");
+    const ta = el(".editor-input") as unknown as HTMLElement & { focus: (o?: unknown) => void };
+    const seen: unknown[] = [];
+    const realFocus = ta.focus.bind(ta);
+    ta.focus = (o?: unknown): void => {
+      seen.push(o);
+      realFocus();
+    };
+    // Row press.
+    const row = els(".editor-line")[1]!;
+    row.dispatchEvent({ type: "mousedown", currentTarget: row, clientX: 0, clientY: 20 } as unknown as Event);
+    document.dispatchEvent({ type: "mouseup" } as unknown as Event);
+    await tick();
+    // Background press (the empty-area handler on the viewport itself).
+    const viewport = el(".editor-viewport");
+    viewport.dispatchEvent({ type: "mousedown", currentTarget: viewport } as unknown as Event);
+    document.dispatchEvent({ type: "mouseup" } as unknown as Event);
+    await tick();
+    expect(seen.length).toBe(2);
+    for (const opts of seen) {
+      expect((opts as { preventScroll?: boolean }).preventScroll).toBe(true);
+    }
+    // Focus still lands where it must: the capture textarea.
+    expect(document.activeElement).toBe(ta as unknown as Element);
+  });
 });
 
 // Live region: the terminal matrix and the teardown. This describe runs LAST

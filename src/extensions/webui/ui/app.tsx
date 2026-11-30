@@ -203,6 +203,8 @@ import {
   onChatKeydown,
   onProfileChange,
   onModelChange,
+  onReasoningChange,
+  REASONING_EFFORTS,
   onCancelSession,
   viewedWorkerTask,
 } from "./composer/composer.ts";
@@ -528,6 +530,7 @@ function startChat(): void {
     getChat()!.sessionIdAtom,
     getChat()!.modelsAtom,
     getChat()!.currentModelAtom,
+    getChat()!.reasoningEffortAtom,
     getChat()!.profilesAtom,
     getChat()!.currentProfileAtom,
     getChat()!.tasksAtom,
@@ -766,6 +769,9 @@ function App() {
   // (syncSelects) was exactly this job and is gone).
   const currentProfile = getChat()?.currentProfileAtom() ?? "";
   const currentModel = getChat()?.currentModelAtom() ?? "";
+  // null (unset) displays as the command's own "unset" option: same pick
+  // re-sends nothing, and the value round-trips through /reasoning unset.
+  const reasoningEffort = getChat()?.reasoningEffortAtom() ?? null;
   // The composer's working posture is the ATTACHED session's (literally
   // true since the pane IS the session): the
   // worker-row attach answers `working` with the task's inRun (the live
@@ -1122,6 +1128,18 @@ function App() {
                       value={currentModel}
                       options={getChat()?.modelsAtom() ?? []}
                       onSelect={onModelChange}
+                    />
+                  </label>
+                )}
+                {subagentView ? null : (
+                  <label id="reasoning-selector" className="reasoning-selector">
+                    <span className="visually-hidden">Reasoning</span>
+                    <Combobox
+                      id="reasoning-select"
+                      label="Reasoning"
+                      value={reasoningEffort ?? "unset"}
+                      options={REASONING_EFFORTS}
+                      onSelect={onReasoningChange}
                     />
                   </label>
                 )}

@@ -602,6 +602,16 @@ export function onModelChange(modelName: string): void {
   getChat()?.sendSlashCommand(`/model ${modelName}`);
 }
 
+/** Effort vocabulary mirroring the core /reasoning command's valid list
+ *  (command-handlers.ts, plus its "unset"). The server validates; the list
+ *  only paints the option rows. */
+export const REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "unset"];
+
+export function onReasoningChange(level: string): void {
+  if (!level) return;
+  getChat()?.sendSlashCommand(`/reasoning ${level}`);
+}
+
 export function onCancelSession(sessionId: string, armStopped: () => void): void {
   // A Stop on the ATTACHED running session arms the "Work stopped"
   // marker BEFORE the working flips (the optimistic one and chat.cancel's)

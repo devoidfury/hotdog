@@ -62,6 +62,12 @@ export type ProfileInfo = {
 const profilesAtom = reactiveState<Record<string, ProfileInfo>>({});
 const currentProfileAtom = reactiveState<string>("default");
 
+// Reasoning effort override (server truth: the Agent's /reasoning state,
+// carried by sessionCreated and sessionState key "reasoningEffort").
+// null = unset: effort omitted from requests. The composer's Reasoning pill
+// displays/switches this via the /reasoning slash command.
+const reasoningEffortAtom = reactiveState<string | null>(null);
+
 // Server has an STT backend configured (mirrors the sttEnabled flag carried
 // by every sessionCreated payload; drives the push-to-talk button).
 const sttEnabledAtom = reactiveState<boolean>(false);
@@ -370,6 +376,7 @@ export interface ChatController {
   sessionTitleAtom: Atom<string | null>;
   currentModelAtom: Atom<string>;
   modelsAtom: Atom<string[]>;
+  reasoningEffortAtom: Atom<string | null>;
   profilesAtom: Atom<Record<string, ProfileInfo>>;
   currentProfileAtom: Atom<string>;
   connectedAtom: Atom<boolean>;
@@ -733,6 +740,7 @@ export function createChat({
         if (data.models && data.models.length > 0) {
           modelsAtom(data.models);
         }
+        reasoningEffortAtom(typeof data.reasoningEffort === "string" ? data.reasoningEffort : null);
         sttEnabledAtom(Boolean(data.sttEnabled));
         toolExecAtom(data.toolExec ?? "");
         // Reconnect identity: remember the session for the next reconnect.
@@ -819,6 +827,7 @@ export function createChat({
           sessionIdAtom(null);
           sessionTitleAtom(null);
           currentModelAtom("");
+          reasoningEffortAtom(null);
           // The remembered session is gone: the next reconnect takes the
           // default attach, not a dead id.
           saveSessionId(null);
@@ -1357,6 +1366,10 @@ export function createChat({
         }
         if (data.key === "models") {
           modelsAtom(data.value as string[]);
+        }
+        if (data.key === "reasoningEffort") {
+          // null (or a JSON-dropped value) = unset.
+          reasoningEffortAtom(typeof data.value === "string" ? data.value : null);
         }
         if (data.key === "profile") {
           currentProfileAtom(data.value as string);
@@ -2170,6 +2183,7 @@ export function createChat({
     sessionTitleAtom,
     currentModelAtom,
     modelsAtom,
+    reasoningEffortAtom,
     profilesAtom,
     currentProfileAtom,
     connectedAtom,

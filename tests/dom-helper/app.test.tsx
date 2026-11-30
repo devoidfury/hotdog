@@ -1251,6 +1251,68 @@ describe("profile / model comboboxes (searchable dropdowns)", () => {
     // Put the fixture back for the sections behind this one.
     await attach();
   });
+
+  it("reasoning pill: unset baseline, picks ride /reasoning ONCE, server pushes repaint", async () => {
+    await attach();
+    // No reasoningEffort on the attach payload: the pill shows the command's
+    // own "unset" (the value round-trips: /reasoning unset is the CLI verb).
+    const trigger = el("#reasoning-select");
+    expect(trigger.localName).toBe("button");
+    expect(trigger.getAttribute("aria-label")).toBe("Reasoning");
+    expect(trigger.textContent).toBe("unset");
+    clearSent();
+    trigger.click();
+    await tick();
+    expect(comboOptions("reasoning-select").map((o) => o.textContent)).toEqual([
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+      "unset",
+    ]);
+    const opt = comboOptions("reasoning-select")[4]!; // "high"
+    opt.dispatchEvent({ type: "mousedown", preventDefault: () => {} } as unknown as Event);
+    await tick();
+    const cmds = sent<{ command: string }>("command");
+    expect(cmds).toHaveLength(1);
+    expect(cmds[0]!.command).toBe("/reasoning high");
+    expect(comboOpen()).toBeNull();
+    // Display follows the SERVER echo, not the click.
+    expect(el("#reasoning-select").textContent).toBe("unset");
+    ws.fireMessage({ type: "sessionState", sessionId: SID, key: "reasoningEffort", value: "high" });
+    await tick();
+    expect(el("#reasoning-select").textContent).toBe("high");
+    // null (and a JSON-dropped value) lands back on "unset".
+    ws.fireMessage({ type: "sessionState", sessionId: SID, key: "reasoningEffort", value: null });
+    await tick();
+    expect(el("#reasoning-select").textContent).toBe("unset");
+  });
+
+  it("reasoning effort rides the attach payload; re-picking the current value is a no-op", async () => {
+    ws.fireMessage({
+      type: "sessionCreated",
+      sessionId: SID,
+      profile: "manager",
+      currentModel: "m1",
+      models: ["m1"],
+      reasoningEffort: "medium",
+    });
+    await tick();
+    expect(el("#reasoning-select").textContent).toBe("medium");
+    clearSent();
+    el("#reasoning-select").click();
+    await tick();
+    // Enter on the entered-highlight (the current value) closes WITHOUT a wire.
+    key(comboFilter(), "Enter");
+    await tick();
+    expect(sent("command")).toHaveLength(0);
+    expect(comboOpen()).toBeNull();
+    // Put the fixture back for the sections behind this one.
+    await attach();
+  });
 });
 
 describe("composer send steering", () => {

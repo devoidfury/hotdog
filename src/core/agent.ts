@@ -225,7 +225,7 @@ export class Agent implements AgentLike {
   iterationCount: number;
   maxToolCallsPerIteration: number;
   maxEmptyRetries: number;
-  reasoningEffort: string | undefined;
+  #reasoningEffort: string | undefined;
   #isRestoring: boolean;
   #running: boolean;
   abortSignal: AbortSignal | null;
@@ -398,6 +398,22 @@ export class Agent implements AgentLike {
     this.hooks.notifyHooks(HOOKS.MODEL_CHANGE, { agent: this, oldModel, newModel: v });
     if (this.sink) {
       this.sink.emit({ type: OUTPUT_EVENT.SESSION_STATE, key: "model", value: v });
+    }
+  }
+
+  get reasoningEffort(): string | undefined {
+    return this.#reasoningEffort;
+  }
+  set reasoningEffort(v: string | undefined) {
+    // Same-value set is silent (the model-setter idiom): resume and
+    // applyProfile re-attest values that never changed. null on the wire
+    // (not undefined, which JSON would drop) means "unset: effort omitted
+    // from requests".
+    const old = this.#reasoningEffort;
+    if (v === old) return;
+    this.#reasoningEffort = v;
+    if (this.sink) {
+      this.sink.emit({ type: OUTPUT_EVENT.SESSION_STATE, key: "reasoningEffort", value: v ?? null });
     }
   }
 

@@ -1611,6 +1611,10 @@ describe('Agent — model setter same-value guard', () => {
     const changes: unknown[] = [];
     hooks.on(HOOKS.MODEL_CHANGE, (d: unknown) => { changes.push(d); });
     agent.reasoningEffort = 'high';
+    // The effort set above rides its own sessionState frame (the webui
+    // Reasoning pill's sync); this pin is about the model-setter, so start
+    // the emission count after it.
+    emitted.length = 0;
 
     agent.model = 'prov/old-model';
 
@@ -1674,6 +1678,47 @@ describe('Agent — model setter same-value guard', () => {
     );
     expect(modelStates).toHaveLength(1);
     expect(modelStates[0]!.value).toBe('prov/new-model');
+  });
+});
+
+describe('Agent — reasoningEffort setter state sync', () => {
+  function effortFixture() {
+    const emitted: OutputEvent[] = [];
+    const { agent } = createFixture({
+      model: 'prov/m',
+      modelRegistry: { 'prov/m': { name: 'm', contextLimit: 128000 } },
+      sink: { emit: (e: OutputEvent) => { emitted.push(e); } },
+    });
+    return { agent, emitted };
+  }
+  const efforts = (emitted: OutputEvent[]) =>
+    emitted.filter(
+      (e): e is SessionStateEvent => e.type === OUTPUT_EVENT.SESSION_STATE && e.key === 'reasoningEffort',
+    );
+
+  it('a real change emits one reasoningEffort sessionState; same-value and unset-to-unset are silent', () => {
+    const { agent, emitted } = effortFixture();
+    // The model-setter describe pins this shape; here the unset baseline
+    // (boot assigned undefined with nothing on the wire).
+    expect(efforts(emitted)).toHaveLength(0);
+
+    agent.reasoningEffort = 'high';
+    const states = efforts(emitted);
+    expect(states).toHaveLength(1);
+    expect(states[0]!.value).toBe('high');
+
+    agent.reasoningEffort = 'high'; // same-value set: silent
+    expect(efforts(emitted)).toHaveLength(1);
+  });
+
+  it('unsetting pushes null, not a dropped value', () => {
+    const { agent, emitted } = effortFixture();
+    agent.reasoningEffort = 'low';
+    agent.reasoningEffort = undefined;
+    const states = efforts(emitted);
+    expect(states).toHaveLength(2);
+    expect(states[1]!.value).toBeNull();
+    expect(agent.reasoningEffort).toBeUndefined();
   });
 });
 

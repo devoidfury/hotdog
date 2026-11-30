@@ -1588,6 +1588,7 @@ body.logs-resizing .sidebar-header-resize {
 }
 
 .input-area.read-only .model-selector,
+.input-area.read-only .reasoning-selector,
 .input-area.read-only .profile-selector {
     opacity: 0.5;
 }
@@ -1599,6 +1600,7 @@ body.logs-resizing .sidebar-header-resize {
    narrows -- a viewport media query cannot see a narrow column on a wide
    screen (without this the nowrap Stop/Send cluster overflowed the row). */
 .model-selector,
+.reasoning-selector,
 .profile-selector {
     color: var(--text-muted);
     font-size: 0.845rem;
@@ -1617,6 +1619,7 @@ body.logs-resizing .sidebar-header-resize {
 }
 
 #model-select,
+#reasoning-select,
 #profile-select {
     /* The combobox trigger: a button now, so it sheds the UA button face
        but keeps the transparent/mono/pointer language of the native selects
@@ -1641,6 +1644,7 @@ body.logs-resizing .sidebar-header-resize {
 /* Caret from two hairline borders in currentColor (hover's ink shift
    carries it for free) -- pure CSS adds no text to the accessible name. */
 #model-select::after,
+#reasoning-select::after,
 #profile-select::after {
     content: "";
     flex: none;
@@ -1662,21 +1666,25 @@ body.logs-resizing .sidebar-header-resize {
 /* Honest disabled posture: the pill already dims; the trigger must stop
    claiming pointer, or the disabled chip still begs to be clicked. */
 #model-select:disabled,
+#reasoning-select:disabled,
 #profile-select:disabled {
     cursor: default;
 }
 
 .model-selector:hover,
+.reasoning-selector:hover,
 .profile-selector:hover {
     border-color: var(--border-strong);
 }
 
 .model-selector:hover #model-select,
+.reasoning-selector:hover #reasoning-select,
 .profile-selector:hover #profile-select {
     color: var(--text-primary);
 }
 
 .model-selector:focus-within,
+.reasoning-selector:focus-within,
 .profile-selector:focus-within {
     border-color: var(--accent);
 }
@@ -4555,11 +4563,13 @@ body.workbench-resizing {
     }
 
     .model-selector,
+    .reasoning-selector,
     .profile-selector {
         min-width: 0;
     }
 
     #model-select,
+    #reasoning-select,
     #profile-select {
         /* Tighter chip cap on phones; the value span's ellipsis (base rule)
            does the clipping inside the flex trigger. */
@@ -5760,9 +5770,9 @@ body.workbench-resizing {
 
 /* Composer phone tiers: the row gives up its OPTIONAL segments before it
    becomes a garbled pile -- the mic first (its "● Recording" text is the
-   widest transient), then the profile pill. Survivors at the floor: attach,
-   the model pill (value ellipsizes through .combobox-value), Stop/Send --
-   the message path itself never collapses. */
+   widest transient), then the profile and reasoning pills. Survivors at
+   the floor: attach, the model pill (value ellipsizes through
+   .combobox-value), Stop/Send -- the message path itself never collapses. */
 @media (max-width: 480px) {
     .composer-actions .mic-btn {
         display: none;
@@ -5770,6 +5780,7 @@ body.workbench-resizing {
 }
 
 @media (max-width: 400px) {
+    .composer-actions .reasoning-selector,
     .composer-actions .profile-selector {
         display: none;
     }

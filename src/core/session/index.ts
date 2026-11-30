@@ -21,6 +21,8 @@ import { ResolvedConfig } from "@core/extensions/types.ts";
 export interface AgentLike {
   sessionId: string;
   model: string;
+  /** Reasoning effort override; absent/null = unset (omitted from requests). */
+  reasoningEffort?: string;
   profileName: string | undefined;
   hooks: HookSystem;
   sink: OutputSink | null;

@@ -166,7 +166,7 @@ render as `[U+XXXX]` tokens, raw bytes never reach the terminal.
 /thinking          Toggle thinking display
 /theme <name>      Set theme (dark, light, monochrome)
 /regenerate        Regenerate system prompt
-/reasoning <level> Set reasoning effort (none/minimal/low/high/xhigh/max/unset)
+/reasoning <level> Set reasoning effort (none/minimal/low/medium/high/xhigh/max/unset)
 /fence on|off|status  Runtime exec-fence toggle for THIS session (worker plane)
 ```
 

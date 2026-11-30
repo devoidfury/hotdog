@@ -28,6 +28,8 @@ interface SessionCreatedMessage {
   title?: string | null;
   currentModel?: string;
   models?: string[];
+  /** Reasoning effort override; null/absent = unset (omitted from requests). */
+  reasoningEffort?: string | null;
   /** Server has an STT backend configured (drives the mic affordance). */
   sttEnabled?: boolean;
   /** Tool-exec plane posture for the status strip; "" when the server said nothing. */

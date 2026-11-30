@@ -37,6 +37,9 @@ export function sessionCreatedPayload(
     title: meta?.title ?? getSessionRow(sessionId)?.title ?? null,
     currentModel: agent?.model || meta?.model || "?",
     models: Object.keys(agent?.modelRegistry || {}),
+    // Effort override rides the attach burst (null = unset); live changes
+    // arrive as sessionState key "reasoningEffort" from the Agent setter.
+    reasoningEffort: agent?.reasoningEffort ?? null,
     sttEnabled: registry.sttEnabled,
     toolExec: registry.toolExecLabel(sessionId),
     // Client-facing vocabulary (the row's birth attribute

@@ -106,7 +106,7 @@ Status markers: entries tagged **(planned)** are design intent -- nothing in the
 
 - **Commands**: User-triggered operations. Never LLM-triggered. Commands are the abstract concept; how they are invoked is a UI implementation detail.
 - **Slash Commands**: The interactive CLI implements commands using `/` prefix syntax (e.g., `/quit`, `/compact`). This is one UI implementation for invoking commands.
-- **Core commands** (`Command` enum): `help`, `quit`, `clear`, `tools`, `thinking`, `tokens`, `regenerate`, `reasoning`, `sessions`, `attach`, `detach`, `switch`, `undo`, `rewind`, `fork`, `unknown`.
+- **Core commands** (`Command` const in `src/core/commands.ts`): `help`, `quit`, `redraw`, `clear`, `tools`, `thinking`, `tokens`, `regenerate`, `reasoning`, `sessions`, `attach`, `detach`, `switch`, `undo`, `rewind`, `fork`, `fence`, `unknown`.
 - **Custom commands**: Extensions register commands via `CommandRegistry` using the `COMMANDS_REGISTER` hook (e.g., `compact`, `model`, `skill`).
 - **Channel-level commands**: `quit`, `help`, `sessions`, `attach`, `detach`, `switch` are handled locally by the `Channel` (UI connection abstraction) and never reach the agent. All other commands are routed to the current session's agent.
 

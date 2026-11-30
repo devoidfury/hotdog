@@ -21,8 +21,8 @@ bun bin/hotdog prompt "hello"
 - **`--hook-trace`** — trace hook execution (see below)
 - **`--no-log`** — disable JSONL session logging
 - **`--tokens`** — show token usage at the end of the session
-- **`--show-tools`** — show tool calls (overrides `hideTools`)
-- **`--hide-tools`** — hide tool calls (default: hidden)
+- **`--show-tools`** — show tool calls (now the default; overrides `hideTools`)
+- **`--hide-tools`** — hide tool calls (default: shown)
 - **`--show-thinking`** — show thinking output (default: shown)
 - **`--hide-thinking`** — hide thinking output
 - **`--toolfmt <fmt>`** — custom tool call format string

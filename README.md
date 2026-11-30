@@ -45,7 +45,7 @@ hotdog -m "qwen3.8-flash-next" -p "See if you can improve the test coverage. @pa
 
 ### Install from npm (optional)
 
-The same source tree is published as `@read-receipt/hotdog`. From v0.13.0 every npm version is published from a tagged GitHub release with npm provenance.
+The same source tree is published as `@read-receipt/hotdog`. Every npm version is published from a tagged GitHub release with npm provenance.
 
 ```sh
 # global: links `hotdog` into ~/.bun/bin (already on your PATH if bun's installer set it up)
@@ -150,7 +150,7 @@ Full list of subcommands, CLI flags, and interactive slash commands: [CLI refere
 
 This hotdog comes with minimal guardrails by default. A dedicated host, a vm, or at least a container is recommended. See [examples/](examples/).
 
-What ships on by default: the tool execution plane (`toolExec: "worker"`) runs the tagged tools (`bash`, `read`, `grep`) in pooled out-of-process executors, so a tool crash cannot take down your session, and provider keys never enter the process that executes agent-authored commands (unless you turn scrubbing off with `envScrubbing: false`, which opts the whole plane into your full environment). On Linux with bubblewrap installed, each session's executor additionally runs in a jail: no `$HOME`, no config files, read-write only inside your workspace roots (`execFence: "probe"`). Run `hotdog info` to see the posture (`Tools Exec: worker (fence: bwrap | off | none -- probe failed)`); an unavailable fence is always reported, never assumed. See [SECURITY.md](SECURITY.md) for the boundary and its honest limits.
+What ships on by default: the tool execution plane (`toolExec: "worker"`) runs the tagged tools (`bash`, `read`, `grep`, `find`, `project_info`) in pooled out-of-process executors, so a tool crash cannot take down your session, and provider keys never enter the process that executes agent-authored commands (unless you turn scrubbing off with `envScrubbing: false`, which opts the whole plane into your full environment). On Linux with bubblewrap installed (macOS with seatbelt), each session's executor additionally runs in a jail: no `$HOME`, no config files, read-write only inside your workspace roots (`execFence: "probe"`). Run `hotdog info` to see the posture (`Tools Exec: worker (fence: bwrap | seatbelt | off | none -- probe failed)`, or `inline (unfenced)`); an unavailable fence is always reported, never assumed. See [SECURITY.md](SECURITY.md) for the boundary and its honest limits.
 
 When you want the agent reined in further:
 

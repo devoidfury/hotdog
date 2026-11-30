@@ -68,7 +68,7 @@ Minimal Agent class that runs the LLM loop and delegates behavior to hooks. Key 
 
 ### Commands (`src/core/commands.ts`)
 Command parsing — commands are the abstract concept, slash commands (/cmd) are one UI implementation. Key exports:
-- `Command` enum: `Command.Help`, `Command.Quit`, `Command.Clear`, `Command.Tools`, `Command.Thinking`, `Command.Tokens`, `Command.Regenerate`, `Command.Reasoning`, `Command.Sessions`, `Command.Attach`, `Command.Detach`, `Command.Switch`, `Command.Unknown`
+- `Command` const object (string values): `Command.Help`, `Command.Quit`, `Command.Redraw`, `Command.Clear`, `Command.Tools`, `Command.Thinking`, `Command.Tokens`, `Command.Regenerate`, `Command.Reasoning`, `Command.Sessions`, `Command.Attach`, `Command.Detach`, `Command.Switch`, `Command.Undo`, `Command.Rewind`, `Command.Fork`, `Command.Fence`, `Command.Unknown`
 - `parseCommand(cmd, registry)` — parses raw command string into typed command object
 
 ### Session Management (`src/core/session/index.ts`)
@@ -155,7 +155,7 @@ Composes `MessageLog`, `TokenTracker`, and `SystemPromptBuilder` behind a single
 
 ### Command Handlers (`src/core/command-handlers.ts`)
 Built-in command handler implementations for core commands. Extracted from `agent.ts` so the agent only does generic dispatch. Key exports:
-- `CORE_COMMAND_HANDLERS` — Map of Command enum values to handler functions: `handleClear`, `handleQuit`, `handleHelp`, `handleTokens`, `handleTools`, `handleThinking`, `handleRegenerate`, `handleReasoning`
+- `CORE_COMMAND_HANDLERS` — Record of Command values to `{ handler, description, mutatesSession }`: `handleClear`, `handleQuit`, `handleHelp`, `handleRedraw`, `handleTokens`, `handleTools`, `handleThinking`, `handleRegenerate`, `handleUndo`, `handleRewind`, `handleFork`, `handleFence`, `handleReasoning`
 - Each handler is `(agent, value, cmd) => { content?, error? }`
 
 ### Tool Executor (`src/core/tool-executor.ts`)
@@ -268,6 +268,7 @@ Each extension has:
 | `fetch-tool` | Fetch tool -- make HTTP requests |
 | `question-tool` | Question tool -- ask interactive questions |
 | `model-switch` | Model switching tool + `/model` slash commands |
+| `profile-switch` | List and switch profiles at runtime via the `/profile` slash command |
 | `compaction` | Compaction strategies: pass-the-baton, summarize, summarize-short, drop, token-aware, trim |
 | `mcp-client` | MCP server connections (HTTP + stdio); server-initiated elicitations bridge onto the question seam (`elicitation.ts`) |
 | `skills` | Skills discovery and loading |
@@ -276,6 +277,7 @@ Each extension has:
 | `ui-session-review-cli` | `sessions` CLI subcommand (show, delete, cleanup) + `review` tool |
 | `ui-info-cli` | Info, show-prompt, and profiles CLI subcommands |
 | `ui-one-shot` | One-shot prompt mode (`-p`/`--prompt` flag, `prompt` subcommand) |
+| `ui-rpc` | Machine interface: `hotdog rpc` subcommand (versioned JSONL records over stdin/stdout) |
 | `ui-interactive-cli` | Interactive CLI session with readline loop |
 | `subagents` | Subagent tools for task delegation (manager-only) |
 | `workflows` | Multi-agent workflow (DAG) artifacts from `*.workflow.yaml` graphs: `workflow validate|render|run|list|status|reconcile|cancel` CLI, manager tools (`workflow_validate`/`dispatch`/`status`/`followup`/`control` -- control retires ownerless interrupted runs (`skip`), re-dispatches them (`resume`), and cancels in-process runs/nodes (`cancel`); run outcomes: succeeded/failed/cancelled/skipped), and `/workflow` + `/followup` slash commands. Built on `TaskManager` |
@@ -285,6 +287,7 @@ Each extension has:
 | `file-attachment` | Expands @filepath references in user input to file contents |
 | `handoff-tool` | Plan-execute handoff tool — clears context and restarts with a prepared plan |
 | `loop` | `/loop` slash command — repeatedly run a prompt until cancelled |
+| `loop-detect` | Detects stuck tool-call loops (identical repeats, ping-pong) and escalates: nudge, stronger nudge, stop the run |
 | `web-search` | Web search tool — search the web for information |
 | `websocket` | WebSocket server for agent session management — core backend utility for UI extensions |
 | `webui` | Web UI for agent interaction — login, chat, session management |

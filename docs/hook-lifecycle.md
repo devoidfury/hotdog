@@ -248,6 +248,7 @@ Each tool call goes through a dedicated sub-pipeline:
 |---------------|------|---------|------|
 | `CONTEXT_MESSAGE` | `context:message` | notify (fire-and-forget) | A message added to agent context (sync call site) |
 | `CONTEXT_REPLACED` | `context:replaced` | notify (fire-and-forget) | Entire context replaced (compaction, reset) |
+| `CONTEXT_REWOUND` | `context:rewound` | notify (fire-and-forget) | After `context:replaced`, only when the replacement is a deliberate rewind (`/undo`, `/rewind`, `/clear`). Session persistence checkpoints the log on this one (reset + re-append kept entries); ordinary replacements (compaction write-back, interrupted tool-call repair) must not checkpoint |
 | `MESSAGES_AFTER_LLM` | `messages:afterLLM` | awaited notify | After LLM response received |
 | `LOOP_DETECTED` | `loop:detected` | notify (fire-and-forget) | Emitted by the `loop-detect` extension on each escalation level (1 nudge, 2 stronger nudge, 3 run cancelled) when a tool-call loop is detected |
 
@@ -302,6 +303,7 @@ The `LlmProtocol` (selected by the `protocol` field on the model or provider ent
 | Hook Constant | Name | Pattern | When |
 |---------------|------|---------|------|
 | `MODEL_CHANGE` | `model:change` | notify (fire-and-forget) | Agent model changed (sync setter) |
+| `PROFILE_SWITCH` | `profile:switch` | notify (fire-and-forget) | Session's active profile changed at runtime (`/profile`, webui switch). session-log fsyncs a `profile_switch` record so a cold-log resume restores the session with the profile it ended on |
 
 ### CLI / Commands
 

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-`hotdog show-prompt` renders and prints the system prompt and tool definitions to stdout, then exits — without connecting to any LLM or running the agent loop.
+`hotdog show-prompt` renders and prints the system prompt and tool definitions to stdout, then exits — without connecting to any LLM or running the agent loop. The interactive CLI has a `/show-prompt` slash command that renders the live agent's prompt the same way (both share one renderer).
 
 ## Usage
 
@@ -20,21 +20,16 @@ bun bin/hotdog show-prompt --model qwen3.5-0.8b
 ## Output Format
 
 ```
-[rendered system prompt with {model}, {cwd}, {platform}, {date} placeholders filled]
+[rendered system prompt]
 
 # Tools
 
-Note: actual format of these may be different depending on provider.
+Note: actual format of tools prompt may be different than this output depending on provider.
 
 ## ToolName
 description
 
-{compact config json}
-
-## AnotherTool
-description
-
-{compact config json}
+{"type":"object","properties":{...}}   (compact JSON of the tool's parameter schema)
 ```
 
 ## Implementation Details

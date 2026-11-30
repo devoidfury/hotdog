@@ -115,7 +115,8 @@ render as `[U+XXXX]` tokens, raw bytes never reach the terminal.
     --no-markdown            Disable markdown highlighting of assistant prose on the split renderer (config uiInteractiveCli.markdown; on by default)
 -l, --loud                   Print full JSON API responses
 --json                       Output as JSON for the subcommands that support it (info, profiles,
-                               sessions, rescue); stdout carries only the JSON, diagnostics go to stderr
+                               sessions, rescue, extension validate/install/update/list); stdout
+                               carries only the JSON, diagnostics go to stderr
     --json-schema <json|path>  One-shot structured output: a JSON Schema (inline or file path); the run ends when the model returns a valid payload, printed as bare JSON
     --json-events              One-shot machine-readable event stream on stdout (JSONL, see docs/machine-rpc.md);
                                ends with a terminal {"type":"result"} record; not combinable with --json-schema
@@ -166,6 +167,7 @@ render as `[U+XXXX]` tokens, raw bytes never reach the terminal.
 /thinking          Toggle thinking display
 /theme <name>      Set theme (dark, light, monochrome)
 /regenerate        Regenerate system prompt
+/show-prompt       Show the rendered system prompt with tool definitions (live agent; the `show-prompt` subcommand renders a throwaway agent)
 /reasoning <level> Set reasoning effort (none/minimal/low/medium/high/xhigh/max/unset)
 /fence on|off|status  Runtime exec-fence toggle for THIS session (worker plane)
 ```

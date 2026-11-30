@@ -16,7 +16,7 @@
   - `bun bin/hotdog rpc` — machine interface: JSONL commands/events over stdin/stdout (docs/machine-rpc.md)
 - Run Tests: `bun run test` (expected runtime < 10 seconds)
   - with Coverage report: `bun run coverage`
-  - NOTE: uses `--only-failures`, which runs all tests, prints failures, and supresses green test output.
+  - NOTE: uses `--only-failures`, which runs all tests, prints failures, and suppresses green test output.
 
 ## Evals
 
@@ -82,11 +82,11 @@ a violation ever ships anyway.
 
 ### Centralized Defaults
 The source of truth for all configurable values in core is `src/core/core.config.json`.
-Defaults are exported from `src/core/config/defaults.ts` for use by the config resolution layer (`getDefaultConfig()`).
-Keys in user's `defaults.json` are camelCased, supports camelCased, kebab-cased, snake_cased.
-Components (`Agent`, `LlmClient`, `TaskManager`, etc.) receive resolved values from callers -- do not import `DEFAULT_*` constants in components.
+Config defaults are derived from the schema: `getDefaultConfig()` (`src/core/config/index.ts`) is built via `schemaDefaults()`, not hand-written; `src/core/config/defaults.ts` exports no default values -- only the static path constants, the runtime fallback template, and the config-dir resolver.
+Keys in user's `defaults.json` are camelCased, supports camelCased, kebab-cased, snake_cased -- except `env` objects (`bashTool.env`, `mcpServers[].env`) and `modelPricing` model ids, which pass through un-normalized.
+Components (`Agent`, `LlmClient`, `TaskManager`, etc.) receive resolved values from callers -- do not re-derive defaults or import `DEFAULT_*` constants in components.
 Static path constants (`DEFAULT_PROFILES_SUBPATH`, `DEFAULT_CONFIG_FILENAME`, `DEFAULT_SYSTEM_PROMPT_FILENAME`)
-and runtime fallbacks (`DEFAULT_SYSTEM_PROMPT_TEMPLATE`) are exempt from this rule.
+and runtime fallbacks (`DEFAULT_SYSTEM_PROMPT_TEMPLATE`) in `src/core/config/defaults.ts` are exempt from this rule.
 
 Extensions may also define configSchema in the same way via `src/extensions/*/extension.json` file.
 

@@ -1325,6 +1325,19 @@ Extensions register their own configuration namespaces. Each extension's config 
 { "codeMode": { "enabled": false } }
 ```
 
+### `showMe`
+
+[Show Me](../src/experimental/show-me) — **Experimental**: not loaded by default; add `@experimental` to `extensionPaths` (keeping `@extensions` too — the setting replaces the default). The `show_me` tool and `/show-me` command generate images through an image-output model (OpenAI Images API on the model's provider endpoint, `response_format=b64_json`).
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | `boolean` | `true` | Enable/disable the extension. |
+| `imageModel` | `string` | `""` | Model used for image generation (registry key or bare name); must declare output modalities including `"image"`. Empty = auto-select the first registry model declaring text input and image output. |
+
+```json
+{ "showMe": { "imageModel": "ai365/sdxl-turbo" } }
+```
+
 ### `handoffTool`
 
 [Handoff Tool](../src/extensions/handoff-tool) — Plan-execute handoff for multi-phase tasks.
@@ -1796,6 +1809,7 @@ These extensions expose a single config knob, `{ "<key>": { "enabled": <boolean,
 | `stringLength` | `string-length` | `string_length` tool |
 | `uiInfoCli` | `ui-info-cli` | `info`, `show-prompt`, `profiles` subcommands |
 | `uiOneShot` | `ui-one-shot` | One-shot prompt mode (`-p` / `prompt`) |
+| `uiRpc` | `ui-rpc` | `rpc` subcommand (machine interface) |
 | `uiSessionReviewCli` | `ui-session-review-cli` | `sessions` subcommand + `review` tool |
 
 ```json
@@ -1827,6 +1841,8 @@ These extensions expose a single config knob, `{ "<key>": { "enabled": <boolean,
 | `HOTDOG_WEBUI_API_KEY` | `webui.apiKey` | WebUI API key for login authentication. |
 | `HOTDOG_STT_URL` | `sttUrl` | OpenAI-compatible audio transcriptions endpoint (enables speech-to-text). |
 | `HOTDOG_STT_MODEL` | `sttModel` | Model name sent to the STT endpoint. |
+| `HOTDOG_EXTENSIONS_DIR` | `extensionPaths` | Override the tree installable `extensionPaths` specifiers land in (default `~/.hotdog/extensions`). Env-only: it resolves during config loading. |
+| `HOTDOG_FETCH_ALLOW_PRIVATE_HOSTS` | `fetchTool.allowPrivateHosts` | Truthy/falsy cast (`1`/`0`/`true`/`false`/`on`/`off`) overriding the config file for a single process. |
 
 ---
 

@@ -62,12 +62,11 @@ One session per connection in v1; `hello` names it. Multi-attach (`/attach`) rid
 | `tool_call` | `toolName`, `input` (raw JSON string), `toolCallId` |
 | `tool_result` | `toolName`, `input`, `content`, `toolCallId`, `error?`, `images?` |
 | `tool_call_delta` | `index`, `name`, `args` (accumulated), `argsDelta` -- live-only, mid-stream preview; the settled `tool_call` follows |
-| `token_usage` | session/turn token totals, `contextWindow`, `durationMs?` |
+| `token_usage` | session/turn token totals, `contextWindow`, `estimatedContextTokens?`, `durationMs?` |
 | `session_state` | `key` (e.g. `"working"`), `value`, `sessionId` |
 | `compacting` | `message?` |
 | `compaction_result` | `messagesCompacted`, `tokensBefore`, `tokensAfter`, `strategy`, `summary?` |
 | `command_result` | `content` (slash-command output) |
-| `system_message` | `content` |
 | `task_progress` | `taskId`, `status`, `message?` |
 | `question` | `questions` -- display only; answer via the paired `ask` record |
 | `queue_update` | `pending`, `preview` -- live-only queue chip state |

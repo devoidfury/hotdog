@@ -31,15 +31,15 @@ The skills path is computed dynamically via the config schema's `joinConfigDir:s
 Extension-specific defaults (e.g., `bashTool` timeouts, `coreTools` search limits, compaction settings) are defined in each extension's `extension.json` configSchema.
 
 ### Config Resolution
-- **`loadConfig(configPath, cliConfigDir, extParams)`**: loads config from file, falls back to resolved config dir (CLI `--config-dir` > `HOTDOG_CONFIG_DIR` env > `./config` > `/etc/hotdog` > XDG). Merges extension defaults.
+- **`loadConfig(configPath, cliConfigDir, extParams)`**: loads config from file, else the config file at the resolved config dir (CLI `--config-dir` > `HOTDOG_CONFIG_DIR` env > `/etc/hotdog` > `~/.config/hotdog` XDG > bundled `examples/minimal-config/config` last resort; CWD `./config` auto-discovery removed). Merges extension defaults.
 - **`buildConfig(cli)`**: single entry point for config resolution. Returns `{ resolved, modelRegistry, providers }`. Resolves each config key through its declared layers (CLI, config file, env, provider, profile, default).
 - **`mergeExtensionConfigDefaults(defaultConfig, extParams)`**: merges extension-registered config defaults into base config
-- **`normalizeConfigKeys(obj)`**: converts snake_case to camelCase
+- **`normalizeConfigKeys(obj)`**: normalizes config keys to camelCase (snake_case and kebab-case both accepted, recursively); `env` objects (`bashTool.env`, `mcpServers[].env`) and `modelPricing` model ids pass through un-normalized (normalizing would rename env-var names and model ids; modelPricing rate entries still normalize)
 - **`validateConfig(config, extensionSchemas)`**: validates config against core schema and extension schemas
 - Schema numeric properties may declare `"minimum"`: a layer value below the bound is treated like a failed cast and resolution falls through to the next layer (see `uploadLimits.*` in `core.config.json`)
 
 ### Providers
-Models are declared inside providers. Each provider has `name`, `url`, optional `api_key`, and a list of `models`. The active provider is selected via `--provider` CLI flag or `default_provider` config key.
+Models are declared inside providers. Each provider has `name`, `url`, optional `apiKey`, and a list of `models`. The active provider is selected via the `--provider` CLI flag or the `defaultProvider` config key (`api_key`/`default_provider` work too: keys normalize to camelCase).
 
 ### Example Config
 ```json
@@ -48,7 +48,7 @@ Models are declared inside providers. Each provider has `name`, `url`, optional 
     {
       "name": "ai365",
       "url": "http://ai365.home:9292",
-      "api_key": "sk-...",
+      "apiKey": "sk-...",
       "models": [
         {
           "name": "qwen3.5-4b",
@@ -65,7 +65,7 @@ Models are declared inside providers. Each provider has `name`, `url`, optional 
       ]
     }
   ],
-  "default_provider": "ai365",
+  "defaultProvider": "ai365",
   "defaultMaxToolDifficulty": 2,
   "toolCallDisplayFormat": "Tool [{}] {}",
   "tool_output_fmt": "  → {}",

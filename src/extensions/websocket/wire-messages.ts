@@ -619,8 +619,9 @@ export function toS2CMessage(
       return { type: S2C.SESSION_STATE, sessionId, key: event.key, value: event.value };
     default:
       // Frame-only events stay off the wire; write() drops what maps to null.
-      // QUEUE_UPDATE is the remaining one (the tool-call delta does ride now,
-      // as the live-only `streamingToolCall` frame above).
+      // queue_update (the live chip) and approval (the verdict journal, which
+      // rides the session log instead) are the frame-only pair; the tool-call
+      // delta does ride now, as the live-only `streamingToolCall` frame above.
       return null;
   }
 }

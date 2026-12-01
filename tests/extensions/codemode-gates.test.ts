@@ -106,13 +106,30 @@ describe("whole-script gate (user-gate + codemode case)", () => {
     expect(seam.asked).toHaveLength(0);
   });
 
-  it("a tool-level codemode allow does NOT admit a script even under the permissive default", async () => {
+  it('the "allow" posture runs the script without a prompt; "ask" holds it at the prompt', async () => {
+    // Posture allow is "everything except the deny list" -- the tool-level-allow
+    // guard exists to stop an ask/deny config over-reading a grant, not to
+    // outvote an explicit trust posture.
+    const open = newSeam("deny");
+    const runs = await makeGate({ enabled: true, default: "allow" })(cmPayload({ code: SCRIPT }, open));
+    expect(open.asked).toHaveLength(0);
+    expect(runs.action).toBeUndefined();
+
+    const vetoed = newSeam("deny");
+    const blocked = await makeGate({
+      enabled: true,
+      default: "allow",
+      deny: ["codemode"],
+    })(cmPayload({ code: SCRIPT }, vetoed));
+    expect(vetoed.asked).toHaveLength(0);
+    expect(blocked.action).toBe("block");
+
     const seam = newSeam("deny");
-    const gate = makeGate({ enabled: true, default: "allow", allow: ["codemode"] });
-    const r = await gate(cmPayload({ code: SCRIPT }, seam));
-    // It PROMPTED (the allow was not consent) and the human's deny decided.
-    expect(seam.asked).toHaveLength(1);
-    expect(r.action).toBe("block");
+    const asked = await makeGate({ enabled: true, default: "ask", allow: ["codemode"] })(
+      cmPayload({ code: SCRIPT }, seam),
+    );
+    expect(seam.asked).toHaveLength(1); // a tool-level grant is not consent here
+    expect(asked.action).toBe("block");
     expect(seam.asked[0]!.prompt).toContain("Approve this tool call? (codemode)");
   });
 
@@ -154,7 +171,7 @@ describe("whole-script gate (user-gate + codemode case)", () => {
     expect(seam.asked).toHaveLength(2); // session B must be asked again
   });
 
-  it("the prompt shows a truncated echo: two scripts sharing the visible prefix are separate asks", async () => {
+  it("the prompt shows the whole script: two scripts sharing a prefix are separate asks", async () => {
     const seam = newSeam("allow for session");
     const gate = makeGate({ enabled: true, default: "ask" });
     const pad = "const pad = '" + "z".repeat(460) + "'; // ";
@@ -163,14 +180,14 @@ describe("whole-script gate (user-gate + codemode case)", () => {
     await gate(cmPayload({ code: a }, seam));
     expect(seam.asked).toHaveLength(1);
     const prompt = seam.asked[0]!.prompt;
-    const targetsLine = prompt.split("\n").find((l) => l.trimStart().startsWith("targets:")) ?? "";
-    expect(targetsLine).toContain("…"); // the ECHO is display-truncated
-    expect(targetsLine).not.toContain("MARK_ONE"); // the tail lives only in the key
-    // (The why/hint lines carry the full value by house design -- the
-    // persistence hint must print the exact rule that would admit it.)
+    // No display truncation: the bytes that distinguish this script are the
+    // bytes consent covers, so the human must be able to read them.
+    expect(prompt).toContain("MARK_ONE");
+    expect(prompt).not.toContain("MARK_TWO");
     await gate(cmPayload({ code: b }, seam));
-    // Same visible prefix, different bytes: the memo must NOT swallow it.
+    // Same long prefix, different tail: its own prompt, its own memo entry.
     expect(seam.asked).toHaveLength(2);
+    expect(seam.asked[1]!.prompt).toContain("MARK_TWO");
   });
 
   it("spoofed script text quoting approval phrases renders via spoofSafe", async () => {

@@ -42,6 +42,12 @@ export const LOG_SOURCE = {
    */
   QUESTION_ASKED: "question_asked",
   /**
+   * Audit record: one userGate verdict, joined to its `question_asked` row by
+   * tool_call_id. Fsynced fire-and-forget; never replayed as a message, never
+   * mirrored into index state (a verdict never parks a session).
+   */
+  APPROVAL: "approval",
+  /**
    * Durability record: written when a session log is resumed into a fresh
    * agent (restoreSessionIntoAgent). The livelock cap's counter: the log is
    * the system of record, the session index only mirrors it, so deleting the
@@ -832,6 +838,7 @@ export function replayEntriesIntoContext(
       // audit for the parent call, never a tool message of its own.
       case LOG_SOURCE.TOOL_STARTED:
       case LOG_SOURCE.QUESTION_ASKED:
+      case LOG_SOURCE.APPROVAL:
       case LOG_SOURCE.NESTED_TOOL_RESULT:
       case LOG_SOURCE.RESUME_ATTEMPT:
       case LOG_SOURCE.SESSION_START:

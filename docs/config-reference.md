@@ -1240,6 +1240,35 @@ When both a config profile and a `.profile.md` file profile exist for the same n
 | `group` | Config file (`defaults.json`) |
 | All other fields | Config file |
 
+### Posture presets
+
+[examples/posture-presets](../examples/posture-presets) ships three named boot postures that bundle the approval gate with the execution plane: `locked-down` (allowlist), `baseline` (the shipped defaults, named so it can be diffed against), and `headless-automated` (unattended). Each preset is a **config directory** -- `defaults.json` plus its own `profiles/` entry -- because `userGate.*`, `toolExec`, and `execFence` resolve from the config layer only. A `.profile.md` front-matter bag "rides along unread" (`src/core/config/profiles.ts`): a profile file applies body, model, tool filters, and the `codeMode` bool, and nothing else. So a preset that *was* only a profile file could not carry the gate at all; shipping one as a drop-in directory is what makes "the safe pairing ships as data" true instead of decorative.
+
+| Knob | `locked-down` | `baseline` | `headless-automated` |
+|------|----------|--------|---------|
+| `userGate.enabled` | `true` | `true` | `true` |
+| `userGate.default` | `"deny"` | `"allow"` | `"allow"` |
+| `userGate.allow` | curated allow list (read/grep/find, `git`/`bun`/`ls`, edits under `src`/`docs`/`tests`) | omitted | omitted |
+| `userGate.deny` | shipped list restated verbatim | omitted (= the shipped list) | shipped list + `mkfs`/`shutdown`/`reboot`/`ssh`/`scp`/`aws` + `.env*`/`.ssh`/`.aws` floors over `bash.path` and every file-tool param (`read`/`write`/`edit`/`append.paths`) |
+| `workspace.deny` | default | default | shipped list restated verbatim (freezes the enforcement floor) |
+| `toolExec` | `"worker"` | `"worker"` | `"worker"` |
+| `execFence` | `"probe"` | `"probe"` | `"probe"` |
+| profile file extras | body only | body only | blacklists `question`; `codeMode: false` |
+
+How these knobs compose, and where they stop composing:
+
+- **`execFence` composes only with `toolExec: "worker"`.** The fence jails pooled executor entries; under `"inline"` nothing is pooled and `execFence` is inert. All three presets ship `worker` + `probe`. A failed probe spawns plain and the posture line says so (`bun bin/hotdog info` prints `fence: none -- probe failed`) -- a preset never claims a jail that is not there.
+- **`default: "deny"` makes every prompt-side knob moot.** A deny verdict never reaches the question seam, so `websocket.questionStrategy` and any prompt-wait behavior cannot stall `locked-down`. This is the headless shape: the config *is* the capability list, and a block carries the exact `allow` line that would have matched, so an unattended transcript is self-diagnosing. Pin `extensions`/`mcpServers` alongside it -- an allow list goes stale when a server connects mid-session.
+- **`default: "allow"` composes with a deny list, and it is silent.** Allow runs whatever deny did not refuse -- including the calls the analyzer could not read -- so `baseline` has nothing to answer and `headless-automated` has nothing to stall on. What you veto is what you get: name the tools and variables in `deny` (`agent_browser`, `codemode`, `bash.env=LD_PRELOAD=*`) because no prompt is coming to catch them. Switch a preset to `default: "ask"` if you want the capability-list-and-prompt shape instead. `locked-down` restates the shipped deny list verbatim so its floor stays frozen even if the shipped default later drifts; `baseline` omits `deny` so it tracks the shipped list instead of freezing it.
+- **The two path layers are complementary.** `workspace.deny` stops file tools inside `resolveSafe`; `userGate` path rules (`read`/`write`/`edit`/`append.paths`, `bash.path`) are the same dialect over the call surface the gate sees -- file-tool params and bash argv/redirection targets that never pass through `resolveSafe`. `headless-automated` bundles both floors on `.env*`/`.ssh`/`.aws` (and restates the shipped `workspace.deny` verbatim so its floor freezes like `locked-down`'s deny list), so one posture sets both planes.
+- **A `/profile` switch does not move the gate.** Profile switching applies body, model, and tool filters; `userGate`/`toolExec`/`execFence` were resolved at boot. For that reason the preset profile files are deliberately not `visible-worker`: delegating a task to a posture-named profile must not imply a security posture that did not move with it.
+
+Why each preset is safe to ship as bundled:
+
+- **`locked-down`** fails closed on everything the list does not name -- including unrecognized tools and commands the bash analyzer bailed on. The restated deny floor survives a later `default: "allow"` flip, and the fence degrades loudly, never silently.
+- **`baseline`** is byte-for-byte the shipped defaults. Adopting it changes no behavior; its whole job is to name that default so the other two are reviewable diffs.
+- **`headless-automated`** never pends a human and never trusts blindly: the `question` tool is blacklisted at the profile (nothing to stall on) and the `"allow"` posture issues no asks, so the run cannot park -- the deny additions refuse credential-carrying egress (`ssh`, `scp`, `aws`), host-state damage (`mkfs`, `shutdown`, `reboot`), and the secret directories -- on the gate side for every file tool param (`read`/`write`/`edit`/`append.paths`) and bash, on the enforcement side via the verbatim-frozen `workspace.deny` -- while a build/test loop (`git`, `bun`) stays unimpeded. `codeMode: false` opts the profile out of model-authored JS that could only ever block headless anyway.
+
 ---
 
 ## Extension Settings
@@ -1303,7 +1332,7 @@ Extensions register their own configuration namespaces. Each extension's config 
 
 ### `agentBrowser`
 
-[Agent Browser](../src/experimental/agent-browser) — **Experimental**: not loaded by default; add `@experimental` to `extensionPaths` (keeping `@extensions` too — the setting replaces the default). The `agent_browser` tool drives headless browser views (`Bun.WebView`, forced-spawn Chromium — it never attaches to your running browser) for one session: named views that survive across tool calls (cap 3 per session, ephemeral storage, closed on session end), with `open`/`navigate`/`snapshot`/`click`/`type`/`press`/`screenshot`/`evaluate`/`close`/`list`. Navigation is admission-checked (https/http only, hosts resolved and private ranges blocked) and re-checked after redirects; this fences navigation only, not a page's own requests — see the extension README. The `evaluate` action runs model-authored JavaScript and prompts through `userGate` (a tool-level allow cannot admit it); it is refused outright when no approval UI exists.
+[Agent Browser](../src/experimental/agent-browser) — **Experimental**: not loaded by default; add `@experimental` to `extensionPaths` (keeping `@extensions` too — the setting replaces the default). The `agent_browser` tool drives headless browser views (`Bun.WebView`, forced-spawn Chromium — it never attaches to your running browser) for one session: named views that survive across tool calls (cap 3 per session, ephemeral storage, closed on session end), with `open`/`navigate`/`snapshot`/`click`/`type`/`press`/`screenshot`/`evaluate`/`close`/`list`. Navigation is admission-checked (https/http only, hosts resolved and private ranges blocked) and re-checked after redirects; this fences navigation only, not a page's own requests — see the extension README. The `evaluate` action runs model-authored JavaScript through `userGate`: under the shipped `default: "allow"` posture it runs (veto it with `"deny": ["agent_browser"]`), and under `"ask"`/`"deny"` a tool-level allow cannot admit it -- only a rule naming the script does, and an ask with no approval UI blocks.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -1578,8 +1607,13 @@ Also registers a `TOOL_CALL` gate fence that hard-blocks hallucinated file-proxy
 
 [User Gate](../src/extensions/user-gate) — Tool-call approvals: whether a tool call runs at all. Registers a `TOOL_CALL`
 gate handler that allows the call, blocks it, or asks the human through the existing question-tool input seam (no second
-prompt channel). **Off by default**: with `default: "ask"` an on-by-default gate would prompt every existing user on every
-tool call.
+prompt channel). **On by default, posture `default: "allow"` with a shipped deny list**: the deny list is the whole
+mediation surface of that posture. Everything else runs -- a command the analyzer could not read, a newly connected MCP
+tool, and model-authored code (`agent_browser` `evaluate`, `codemode`). Set `default: "ask"` to want those calls at the
+prompt instead: under `"ask"` and `"deny"` a blanket tool-level allow is never consent to model-authored code, and only a
+matching PARAM rule admits it. Set `enabled: false` to load nothing: the gate registers no hooks,
+so no prompts and no deny enforcement either. A disabled extension has no effects; the exec fence and `workspace.deny`
+are the enforcement planes.
 
 It sits ABOVE the spawn boundary. **This is convenience triage over what the model is about to do, not an
 enforcement boundary.** The bash analysis is best-effort by construction (see the bail list below): everything it cannot
@@ -1594,6 +1628,7 @@ Rule grammar, for `allow` and `deny` entries:
 | `bash.cmd=git` | a bash segment whose command basename is `git` |
 | `edit.paths=src` | a file-tool path argument (any of `path`, `paths`, `file_path`, `filePath`, `dir`, `directory`), matched in the `workspace.deny` dialect -- component sequence at any depth, `*`/`?` inside one component -- against BOTH the absolute and the workspace-relative path |
 | `bash.path=/etc/passwd` | a path-shaped bash argument or redirection target (same dialect) |
+| `bash.env=LD_PRELOAD=/tmp/e.so` | a `NAME=value` assignment in **command position**; the matched value is the whole `NAME=value` text, so `bash.env=LD_PRELOAD=*` covers every value of that variable |
 | `fetch.url=https://docs.example.com/*` | any other named parameter, as a plain `*`/`?` glob over the whole value |
 
 Malformed entries are a startup `ConfigError`, and while the config stays malformed **every** tool call is blocked -- a
@@ -1604,11 +1639,13 @@ Precedence is **deny > allow > `default`**. A deny blocks with no prompt and no 
 
 | `default` | Unmatched call | Unrecognized tool | Bash analysis bailed | Use |
 |-----------|----------------|-------------------|----------------------|-----|
-| `"ask"` (default) | prompt | prompt | prompt | interactive sessions |
-| `"allow"` | run | **prompt** | prompt | lockdown-by-deny-list: broad trust, specific vetoes |
+| `"ask"` | prompt | prompt | prompt | interactive sessions, prompt on everything uncovered |
+| `"allow"` (default) | run | run | run | deny-list-only: blanket trust, specific vetoes |
 | `"deny"` | block, no prompt | block | block | allowlist-only, and the only shape that works with nobody at the keyboard |
 
-(`"allow"` deliberately does not rescue unrecognized tools: a newly connected MCP server should not inherit blanket trust.)
+(`"allow"` is blanket trust, deliberately: a newly connected MCP server inherits it. Veto what you do not want it to
+have with a deny rule -- `"deny": ["mcp__*"]`, `["agent_browser"]`, `["codemode"]` -- rather than expecting the posture to
+ask first. The withholds for unreadable calls belong to `"ask"` and `"deny"`.)
 
 So with `"deny"` the config *is* the capability list, and the block text carries the exact `allow` line that would have
 matched -- the transcript of a headless run is then self-diagnosing. The hazard to accept with it: the tool surface is not
@@ -1619,42 +1656,110 @@ question. Pin `extensions`/`mcpServers` alongside it if you want the list to sta
 Only the interactive CLI and the websocket front ends provide a prompt seam. On a one-shot run (`-p`) `"ask"` therefore
 blocks everything -- the fail-closed rule working, not a missing prompt -- which is exactly the case `"deny"` exists for.
 
-The prompt offers `allow once` / `allow for session` / `deny` (`deny` is the default answer), and prompts queue
-one-at-a-time process-wide. A session allow is in-memory only -- keyed on the tool plus every extracted value, so an allow
-for `git status` never covers `git push --force` -- and it prints the config line that would make it permanent. Nothing is
-ever written to config from a prompt. Fail-closed everywhere: no input seam, a non-interactive session, a
-throwing/rejecting UI, a cancelled run, or an empty answer all block, carrying the reason and that config line so the model
-can tell the human what to add. Only the interactive CLI and the websocket front ends provide that seam, so with the gate
-enabled on a one-shot run (`-p`) every tool call blocks -- that is the fail-closed rule working, not a missing prompt.
+The prompt offers `allow once` / `allow for session` / `allow and save rule` (only when a rule is safe to persist, see below) / `deny` / `cancel turn` (`deny` is the default answer). Free text
+is also accepted and reads as **deny with an instruction**: the call blocks and the human's words ride back to the model
+("denied by user: ..."), the channel for "not this -- do that instead". `cancel turn` is the emergency brake: it raises
+the same interrupt an Esc or a webui stop raises (the run is cancelled; the model never plans over a synthetic denial).
+Prompts queue one-at-a-time **per session** -- an unattended hold in one session no longer stalls another session's
+approvals. `askTimeoutSecs` bounds the human wait (0 holds forever); on expiry the call denies with
+"approval window expired" and no grant is written. A hold that settles *without an answer* -- an RPC disconnect, a
+worker whose answerer went away -- is recorded as "no human decision (interrupted/disconnected)", not as a human veto,
+and drops the "Do not re-attempt it." line from the block text. A session allow is in-memory only -- keyed on the tool
+plus every extracted value, so an allow for `git status` never covers `git push --force` -- and it prints the config
+line that would make it permanent. It is now also **visible and undoable**: over the machine RPC,
+`status.sessionGrants` lists the live memos per session (`{key, addedAt}`) and `revoke` drops one or all of them
+(docs/machine-rpc.md). Precedence, honestly: `decide` runs *before* the memo, so a deny rule already binds and a
+saved allow already covers -- revoking removes the *prompt suppression*, it never retroactively denies a call that
+already ran. `allow and save rule` is the one answer that DOES write config: it appends the rule the prompt printed
+(`to persist:`) into `userGate.allow` through the webui panel's own write chain (edit lock, compile-before-write,
+verify, rollback) plus the live re-resolve/apply, so the saved rule decides the NEXT call without a restart, and the
+verdict log prints the file it landed in. The offer is withheld unless the rule is safe to persist: never for
+model-authored code (`codemode`, `agent_browser` `evaluate` -- what would persist is a wildcard over code), never a
+bare tool- or `cmd`-level rule whose program is on the banned list (`sh`, `bash`, `zsh`, `python`, `python3`, `node`,
+`bun`, `npm`, `sudo`, `env` -- the basename is not consent when its arguments pick the program), never for a compound
+command line (any `;`, `&&`, `||`, `|`, `&`, or newline), and the candidate is dry-run against the current rules --
+one that still lands behind a deny, or that the flag-value check keeps asking, is not offered. A failed save still
+runs the already-approved call (as allow-once) and says so plainly. Fail-closed everywhere: no input
+seam, a non-interactive session, a throwing/rejecting UI, a cancelled run, an expired window, or an empty answer all
+block, carrying the reason and that config line so the model can tell the human what to add. Only the interactive CLI
+and the websocket front ends provide that seam, so on a one-shot run (`-p`) every tool call that reaches the prompt
+blocks -- that is the fail-closed rule working, not a missing prompt. Under the default `"allow"` posture that is the
+deny list and nothing else; under `"ask"` it is every uncovered call, including the calls the layer cannot read. Every ask is also *evented* (the same question event the `question` tool emits, carrying the tool-call
+id): a webui sees the approval card on first hold, and the session log journals it durably. Every verdict the gate
+actively renders follows on an `approval` output event with the same tool-call id -- tool, targets, the rule
+and layer that decided, `allow`/`deny`, and the answer scope (`once` / `session` / `persisted`) -- which the session
+log fsyncs as an `approval` record joined to the ask.
+
+The prompt itself shows the **whole call**: every argument on its own line with the value verbatim (multi-line strings
+included, nested values as raw JSON), every extracted target in full, and the `env` assignments an otherwise clean argv0
+would hide. The summarizing fold the transcript rows use has a budget, and a byte past that budget is exactly the byte
+consent would be missing -- the two scripts that share a visible prefix must not share a question. The durable `approval`
+row keeps its bounded echoes (six targets, 200 chars each): the row indexes the call, whose own rows carry its bytes. Silent auto-allows adopt no verdict and journal nothing; an
+asked row with no verdict row means the process died mid-hold.
 
 Bash command lines are segmented on `;`, `&&`, `||`, `|`, `&` and newlines (every segment must pass; `cd` retargets the
-base for later segments and bails when it leaves the workspace roots). The analysis **bails -- which means ask --** on
+base for later segments and bails when it leaves the workspace roots). The analysis **bails -- which withholds the call
+under `"ask"` (a prompt) and `"deny"` (a block), while the `"allow"` posture runs it** -- on
 `$(...)`, backticks, `${...}`/`$VAR`, `(`/`)`, `{`/`}`, unquoted globs, here-documents/here-strings, `xargs`, `eval`,
 `env`, command wrappers that hide the real program (`time`, `nohup`, `command`, `exec`, `sudo`, `doas`, `nice`, `setsid`,
 `timeout`, `stdbuf`, `watch`, `parallel`), `find -exec`/`-execdir`/`-delete`, and inline-code interpreters (`sh -c`,
 `bash -c`, `python -c`, `node -e`/`-p`/`--print`, `perl -e`/`-E`, `ruby -e`, `awk`) in every shape: bundled one-letter
 flags (`bash -lc '...'`, `perl -le '...'`, `ruby -ne '...'`) and flags glued to their operand (`python -c'print(1)'`)
-bail like the plain flag. Flags and non-path words never demand an allow. A bare filename
+bail like the plain flag. A bailed line still faces the deny floor: analyzed segments and the bailing argv0 ride along,
+and a line the tokenizer refuses outright (globs, expansions, groups, an unbalanced quote) SALVAGES each segment's
+leading argv0 from the raw bytes -- quote-aware, heredoc bodies skipped (an `rm` line inside a `cat <<EOF` script is
+data, not this call's program), always denyOnly (a salvaged name can never demand an allow or lift a withhold). That is
+how the shipped `bash.cmd=rm` vetoes `rm -rf *` instead of letting the `*` erase the floor; the floor stays basename-scoped --
+words behind wrappers, flags, or redirections stay invisible. Flags and non-path words never demand an allow. A glued
+`--flag=/path` hides an operand: its value splits at the first `=` and gets path treatment. An EXEC-shaped flag -- `-c`,
+`--rcfile`, `-exec`, tar's `-x*`, bare or glued (`--rcfile=x`) -- is an exec shadow: under `"ask"`/`"deny"` an allow earned
+by a bare tool- or `cmd`-level rule alone steps back to ask ("flag value cannot be verified"), because the basename says
+nothing about the program that flag selects. A glued DATA flag (`ls --color=auto`, `git log --format=%h`) is NOT a shadow:
+its value is data, and a check that fired on any `=` would hold half of all commands at the prompt. A bare filename
 (a word with no `/`) is not an allow-demanded path -- `git checkout main` needs no rule for `main` -- but it IS matched,
 resolved against the segment's directory, by `bash.path` deny rules: deny is the one verdict that must never miss a file
 name.
 
+A `NAME=value` word in **command position** is the environment, not the program: bash runs the first word after the
+assignments with those variables set, and the analysis agrees. It consumes the assignments (they never demand an allow, so
+`CI=true make` needs no rule), names the program behind them, and keeps each assignment as an `env` target for rules. This
+is what the shipped floor depends on: without it `FOO=x rm -rf /` has `FOO=x` as its command basename and `bash.cmd=rm`
+watches it walk past. Values are split the way their variables split (whitespace for `LD_PRELOAD`, `:` for `PATH`) so each
+path-shaped piece reaches `bash.path` denies. A handful of variables have values that ARE code or a search path the program
+trusts -- `LD_PRELOAD`, `LD_LIBRARY_PATH`, `DYLD_*`, `PATH`, `BASH_ENV`, `ENV`, `PROMPT_COMMAND`, `NODE_OPTIONS`,
+`PYTHONPATH`, `PERL5OPT`, `RUBYOPT`, `GIT_SSH_COMMAND`, `GIT_CONFIG_GLOBAL`, `GIT_EXEC_PATH` -- and one of those is an exec
+shadow: under `"ask"`/`"deny"`, an allow earned by a bare tool- or `cmd`-level rule alone steps back to ask ("flag value
+cannot be verified"); under `"allow"` the posture runs it, so veto the variable itself (`"deny": ["bash.env=LD_PRELOAD=*"]`). A
+rule naming the value lifts it (`bash.env=NODE_OPTIONS=--require ./preload.js`), as does `bash.env=NODE_OPTIONS=*` if you
+mean every value. A quoted NAME is not an assignment to bash (`'LD_PRELOAD'=x` is a command literally named `LD_PRELOAD=x`),
+and since one word of quoting cannot be resolved here, that bails; a quoted VALUE is an assignment, as in bash.
+
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `enabled` | `boolean` | `false` | Turn approvals on. |
-| `default` | `string` | `"ask"` | What an unmatched call does: `ask` prompts, `allow` runs, `deny` blocks without prompting (allowlist-only; also denies unrecognized tools and unanalyzable bash). |
+| `enabled` | `boolean` | `true` | Gate on. Set `false` to load nothing: no prompts, no deny enforcement, no hooks. Boot-owned: toggling it is restart-required. |
+| `default` | `string` | `"allow"` | The posture after deny and allow: `allow` runs everything the deny list does not veto (the default, nothing prompts), `ask` prompts on everything the allow list does not cover (and on anything unreadable), `deny` blocks it without prompting (allowlist-only; also denies unrecognized tools and unanalyzable bash). |
 | `tools` | `object` | `{}` | Extra tool patterns and which of their params are approval targets, e.g. `{ "mcp__db__query": ["statement"] }`. Naming a tool also marks it recognized, so it follows `default` instead of always asking. |
+| `askTimeoutSecs` | `number` | `0` | How long an approval prompt holds for a human before it expires into a deny ("approval window expired (no human answer within Ns)"; never an allow, never a grant). `0` holds forever. Precedence vs `websocket.questionStrategy`/`questionTimeoutSecs`: the gate timer applies on **every** surface and the two race -- whichever fires first settles the hold, and both settle toward deny (`questionStrategy: "default"` resolves the question with its default, which for an approval is `deny`; `"cancel"` additionally interrupts the session). The timer is live-configurable under the `userGate` root. |
 | `allow` | `string[]` | `[]` | Rules that silence the ask. |
-| `deny` | `string[]` | `[]` | Rules that block without prompting; deny beats allow. |
+| `deny` | `string[]` | `["bash.cmd=rm", "bash.cmd=curl", "bash.cmd=wget", "bash.cmd=nc", "bash.cmd=sudo", "bash.cmd=dd"]` | Rules that block without prompting; deny beats allow. Ships with a default list vetoing the classic destructive/exfiltrating commands; `[]` restores broad trust. |
+
+The default posture is the second shape below: broad trust, specific vetoes.
+
+Interactive -- prompt on everything uncovered, name the commands you trust to run without a prompt (`default: "ask"`):
 
 ```json
 {
   "userGate": {
     "enabled": true,
+    "default": "ask",
     "allow": ["bash.cmd=git", "bash.cmd=gh", "read", "edit.paths=src", "fetch.url=https://docs.example.com/*"]
   }
 }
 ```
+
+The default -- broad trust, a deny list of specific vetoes (`default: "allow"`). Nothing prompts in this posture, so the
+list is doing all the work; `agent_browser`/`codemode` are vetoed by naming them (`"deny": ["codemode"]`) rather than by
+waiting for a prompt:
 
 ```json
 {
@@ -1769,7 +1874,7 @@ When DuckDuckGo serves a CAPTCHA challenge (rate limiting), the tile solve page 
 | `enabled` | `boolean` | `true` | Enable/disable the extension. |
 | `sessionTimeoutMin` | `number` | `30` | Idle session cleanup timeout (minutes). |
 | `questionTimeoutSecs` | `number` | `300` | Default question timeout (seconds). Applies to interactive sessions only -- task-worker questions never arm a timer (see `questionStrategy`). |
-| `questionStrategy` | `string` | `"wait"` | What happens when a question is unanswered. `wait` = hold until a client answers (no timeout); `default` = after `questionTimeoutSecs`, resolve with each question's default; `cancel` = after `questionTimeoutSecs`, interrupt the session. Both can be overridden per session at `createSession`. Task workers (subagents) are exempt: their questions always run `wait` -- no worker-facing timer -- and an inherited `default`/`cancel` is coerced to `wait` with a warn line. A cancelled manager releases its workers' held questions immediately as unanswered ("answerer gone, proceed"); the answer path is the delegating manager's `task_followup`. |
+| `questionStrategy` | `string` | `"wait"` | What happens when a question is unanswered. `wait` = hold until a client answers (no timeout); `default` = after `questionTimeoutSecs`, resolve with each question's default; `cancel` = after `questionTimeoutSecs`, interrupt the session. Both can be overridden per session at `createSession`. Task workers (subagents) are exempt: their questions always run `wait` -- no worker-facing timer -- and an inherited `default`/`cancel` is coerced to `wait` with a warn line. A cancelled manager releases its workers' held questions immediately as unanswered ("answerer gone, proceed"); the answer path is the delegating manager's `task_followup`. Approval prompts additionally race the gate's own `userGate.askTimeoutSecs` timer when set -- whichever fires first settles the hold, and both settle toward deny (see `userGate`). |
 
 ```json
 { "websocket": { "sessionTimeoutMin": 60 } }

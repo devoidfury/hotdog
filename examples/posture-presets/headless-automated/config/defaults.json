@@ -1,0 +1,58 @@
+{
+  "profile": "headless-automated",
+  "userGate": {
+    "enabled": true,
+    "default": "allow",
+    "deny": [
+      "bash.cmd=rm",
+      "bash.cmd=curl",
+      "bash.cmd=wget",
+      "bash.cmd=nc",
+      "bash.cmd=sudo",
+      "bash.cmd=dd",
+      "bash.cmd=mkfs",
+      "bash.cmd=shutdown",
+      "bash.cmd=reboot",
+      "bash.cmd=ssh",
+      "bash.cmd=scp",
+      "bash.cmd=aws",
+      "read.paths=.env*",
+      "read.paths=.ssh",
+      "read.paths=.aws",
+      "write.paths=.env*",
+      "write.paths=.ssh",
+      "write.paths=.aws",
+      "edit.paths=.env*",
+      "edit.paths=.ssh",
+      "edit.paths=.aws",
+      "append.paths=.env*",
+      "append.paths=.ssh",
+      "append.paths=.aws",
+      "bash.path=.ssh",
+      "bash.path=.aws",
+      "bash.path=.env*"
+    ]
+  },
+  "workspace": {
+    "deny": [
+      ".ssh",
+      ".config",
+      ".git",
+      ".aws",
+      ".azure",
+      ".docker",
+      ".gnupg",
+      ".kube",
+      ".*profile",
+      ".*rc",
+      "*.local*",
+      ".env*",
+      "!.env.example"
+    ]
+  },
+  "toolExec": "worker",
+  "execFence": "probe",
+  "extensionPaths": ["@extensions"],
+  "extensionAutoload": true,
+  "providers": []
+}

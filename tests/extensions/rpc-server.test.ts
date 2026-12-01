@@ -4,6 +4,7 @@
 
 import { describe, it, expect, mock } from "bun:test";
 import { RpcQuestionSeam, RpcServer } from "@extensions/ui-rpc/rpc-server.ts";
+import type { UserGateGrantsService } from "@extensions/user-gate/index.ts";
 import type { ChannelSessionManager } from "@core/channel.ts";
 import { OUTPUT_EVENT, type OutputEvent } from "@core/context/output.ts";
 import { unansweredReason } from "@core/context/input.ts";
@@ -26,13 +27,14 @@ function createMockSessionManager(overrides: Partial<ChannelSessionManager> = {}
   return { manager, handlers };
 }
 
-function createServer(overrides: Partial<ChannelSessionManager> = {}) {
+function createServer(overrides: Partial<ChannelSessionManager> = {}, grants?: UserGateGrantsService) {
   const { manager, handlers } = createMockSessionManager(overrides);
   const lines: string[] = [];
   const server = new RpcServer({
     sessionManager: manager,
     sessionId: "s1",
     writeLine: (line) => lines.push(line),
+    grants,
   });
   const records = () => lines.map((l) => JSON.parse(l));
   return { server, manager, handlers, lines, records };
@@ -221,5 +223,52 @@ describe("RpcServer base-channel surface", () => {
       event: "assistant_message",
       data: { content: "hi" },
     });
+  });
+});
+
+// ── gate rework (user-gate-persist node): item 10, grant list + revoke ───────
+
+describe("RpcServer session grants (status + revoke)", () => {
+  it("status mirrors the live session memos when a grants surface is attached", async () => {
+    const { server, records } = createServer({}, {
+      list: () => [{ sessionId: "s1", grants: [{ key: "bash\u0000cmd=git", addedAt: 1234 }] }],
+      revoke: () => 0,
+    });
+    await server.handleLine('{"id":9,"cmd":"status"}');
+    const reply = records()[0];
+    expect(reply.ok).toBe(true);
+    expect(reply.data.sessionGrants).toEqual([
+      { sessionId: "s1", grants: [{ key: "bash\u0000cmd=git", addedAt: 1234 }] },
+    ]);
+  });
+
+  it("status omits sessionGrants entirely when this host has none (absent, not empty)", async () => {
+    const { server, records } = createServer();
+    await server.handleLine('{"id":9,"cmd":"status"}');
+    expect(records()[0].data.sessionGrants).toBeUndefined();
+  });
+
+  it("revoke passes key and session through and reports how many memos went", async () => {
+    const seen: Array<[string, string | undefined]> = [];
+    const { server, records } = createServer({}, {
+      list: () => [],
+      revoke: (sessionId, key) => {
+        seen.push([sessionId, key]);
+        return key === undefined ? 2 : 1;
+      },
+    });
+    await server.handleLine('{"id":1,"cmd":"revoke","key":"k1"}');
+    expect(seen[0]).toEqual(["s1", "k1"]); // defaults to the connection's session
+    expect(records()[0]).toMatchObject({ ok: true, data: { session: "s1", revoked: 1 } });
+    await server.handleLine('{"id":2,"cmd":"revoke","session":"other"}');
+    expect(seen[1]).toEqual(["other", undefined]); // no key: the whole set
+    expect(records()[1]).toMatchObject({ ok: true, data: { session: "other", revoked: 2 } });
+  });
+
+  it("revoke answers an honest error when no gate serves grants here", async () => {
+    const { server, records } = createServer();
+    await server.handleLine('{"id":3,"cmd":"revoke","key":"k"}');
+    expect(records()[0].ok).toBe(false);
+    expect(records()[0].error).toContain("no userGate session grants");
   });
 });

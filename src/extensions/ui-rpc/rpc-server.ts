@@ -26,6 +26,7 @@ import {
   replyRecord,
   type RpcCommand,
 } from "./protocol.ts";
+import type { UserGateGrantsService } from "../user-gate/index.ts";
 
 /**
  * Blocks on `collectAnswers` until a matching `answer` command lands, the run
@@ -91,11 +92,16 @@ export interface RpcServerOptions {
   sessionId: string;
   writeLine: (line: string) => void;
   model?: string;
+  /** The live userGate session-grants surface, when the gate is loaded on
+   *  this host (status lists its memos, `revoke` drops them). Absent: the
+   *  status reply omits `sessionGrants` and `revoke` answers an honest no. */
+  grants?: UserGateGrantsService;
 }
 
 export class RpcServer extends Channel {
   #writeLine: (line: string) => void;
   #seam: RpcQuestionSeam;
+  #grants?: UserGateGrantsService;
   #seq = 0;
   #subscriptions = new Map<string, () => void>();
   #finished: Promise<void>;
@@ -106,6 +112,7 @@ export class RpcServer extends Channel {
   constructor(options: RpcServerOptions) {
     super({ sessionManager: options.sessionManager });
     this.#writeLine = options.writeLine;
+    this.#grants = options.grants;
     this.#seam = new RpcQuestionSeam((askId, questions) => {
       this.#writeLine(JSON.stringify(askRecord(askId, questions, this.currentSessionId)) + "\n");
     });
@@ -192,6 +199,11 @@ export class RpcServer extends Channel {
                 current: this.currentSessionId,
                 sessions,
                 pendingAsks: this.#seam.pendingAskIds(),
+                // Live "allow for session" memos -- what the gate is
+                // silencing now and what `revoke` acts on. Absent when no
+                // grants surface is registered. Precedence (decide before
+                // memo) is documented in docs/machine-rpc.md.
+                ...(this.#grants ? { sessionGrants: this.#grants.list() } : {}),
               },
             }),
           ) + "\n",
@@ -204,6 +216,28 @@ export class RpcServer extends Channel {
           JSON.stringify(
             replyRecord(id, ok, ok ? undefined : { error: `unknown or completed ask: ${command.askId}` }),
           ) + "\n",
+        );
+        return false;
+      }
+      case "revoke": {
+        // Drop one memo (key) or a session's whole set. `revoked` is the count
+        // REMOVED; revoking nothing returns ok with 0 (idempotent, not an error).
+        if (!this.#grants) {
+          this.#write(
+            JSON.stringify(replyRecord(id, false, { error: "this host has no userGate session grants (the gate is not loaded or not enabled)" })) + "\n",
+          );
+          return false;
+        }
+        const target = command.session ?? this.currentSessionId;
+        if (!target) {
+          this.#write(
+            JSON.stringify(replyRecord(id, false, { error: "revoke needs a session: none is attached and none was named" })) + "\n",
+          );
+          return false;
+        }
+        const revoked = this.#grants.revoke(target, command.key);
+        this.#write(
+          JSON.stringify(replyRecord(id, true, { data: { session: target, revoked } })) + "\n",
         );
         return false;
       }

@@ -22,6 +22,7 @@ export const OUTPUT_EVENT = {
   QUEUE_UPDATE: 16,
   TOOL_CALL_DELTA: 17,
   STREAM_RESET: 18,
+  APPROVAL: 19,
 } as const;
 
 export type OutputEventType = (typeof OUTPUT_EVENT)[keyof typeof OUTPUT_EVENT];
@@ -44,6 +45,7 @@ export const EVENT_NAME_MAP: Record<string, OutputEventType> = {
   queue_update: OUTPUT_EVENT.QUEUE_UPDATE,
   tool_call_delta: OUTPUT_EVENT.TOOL_CALL_DELTA,
   stream_reset: OUTPUT_EVENT.STREAM_RESET,
+  approval: OUTPUT_EVENT.APPROVAL,
 };
 
 export type EventName = keyof typeof EVENT_NAME_MAP;
@@ -231,6 +233,31 @@ export interface StreamResetEvent {
   type: typeof OUTPUT_EVENT.STREAM_RESET;
 }
 
+/**
+ * One approval verdict from the user gate, emitted for every verdict the gate
+ * renders (block, human allow, grant-suppressed allow; silent auto-allows
+ * record nothing). Joins its ask (the `question` event) by `toolCallId` -- a
+ * `question_asked` with no `approval` row means the process died mid-hold.
+ * Frame-only: fsynced to the session log, never replayed as a message, not
+ * on the websocket wire.
+ */
+export interface ApprovalEvent {
+  type: typeof OUTPUT_EVENT.APPROVAL;
+  /** The gated tool call's id; joins to the ask's `question_asked` row. */
+  toolCallId: string;
+  tool: string;
+  /** Bounded "param: value" echoes (display truncation, like the prompt). */
+  targets: string[];
+  /** Who said so: the matched rule(s) with their layer, "posture default",
+   *  or "session grant" for a memo-suppressed prompt. */
+  provenance: string;
+  verdict: "allow" | "deny";
+  /** The human's answer scope; only present when a human (or a grant a prior
+   *  human answer left) decided. */
+  scope?: "once" | "session" | "persisted";
+  reason: string;
+}
+
 export type OutputEvent =
   | UserMessageEvent
   | AssistantMessageEvent
@@ -249,7 +276,8 @@ export type OutputEvent =
   | SystemMessageEvent
   | QueueUpdateEvent
   | ToolCallDeltaEvent
-  | StreamResetEvent;
+  | StreamResetEvent
+  | ApprovalEvent;
 
 /** Base sink; the Agent only depends on this interface, never on a specific UI. */
 export class OutputSink {

@@ -1,0 +1,31 @@
+{
+  "profile": "locked-down",
+  "userGate": {
+    "enabled": true,
+    "default": "deny",
+    "allow": [
+      "read",
+      "grep",
+      "find",
+      "bash.cmd=git",
+      "bash.cmd=bun",
+      "bash.cmd=ls",
+      "edit.paths=src",
+      "edit.paths=docs",
+      "edit.paths=tests"
+    ],
+    "deny": [
+      "bash.cmd=rm",
+      "bash.cmd=curl",
+      "bash.cmd=wget",
+      "bash.cmd=nc",
+      "bash.cmd=sudo",
+      "bash.cmd=dd"
+    ]
+  },
+  "toolExec": "worker",
+  "execFence": "probe",
+  "extensionPaths": ["@extensions"],
+  "extensionAutoload": true,
+  "providers": []
+}

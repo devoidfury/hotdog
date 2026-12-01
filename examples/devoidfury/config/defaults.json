@@ -1,7 +1,7 @@
 {
   "log_level": "warn",
   "log_target": "stderr",
-  "default_model": "ai365/qwen3.8-flash-next",
+  "default_model": "mf-ai/qwen3.8-flash-next",
   "tool_call_display_format": " 🔧 {} {}",
   "show-token-use": true,
   "extension-paths": ["@extensions", "@experimental"],
@@ -53,33 +53,17 @@
   },
   "providers": [
     {
-      "name": "ai365",
-      "fetch-models": true
-    },
-    {
       "name": "mf-ai",
       "fetch-models": true,
       "apiKey": "$HOTDOG_ALT_KEY",
-      "url": "$HOTDOG_ALT_URL"
-    },
-    {
-      "name": "openrouter",
-      "url": "https://openrouter.ai/api/",
-      "apiKey": "$OPENROUTER_API_KEY",
-      "models": [
-        {
-          "name": "cohere/north-mini-code:free",
-          "contextLimit": 256000
-        },
-        {
-          "name": "dots-studio/dots-3-note-preview:free",
-          "contextLimit": 512000
-        },
-        {
-          "name": "nvidia/nemotron-3-ultra-550b-a55b:free",
-          "contextLimit": 1048576
-        }
-      ]
+      "url": "$HOTDOG_ALT_URL",
+      "taskLanes": 2
     }
-  ]
+  ],
+  "codeMode": {
+    "enabled": false
+  },
+  "userGate": {
+    "enabled": true
+  }
 }

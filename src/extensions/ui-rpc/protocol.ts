@@ -29,6 +29,7 @@ export const RPC_COMMANDS = [
   "interrupt",
   "status",
   "answer",
+  "revoke",
   "shutdown",
 ] as const;
 export type RpcCommandName = (typeof RPC_COMMANDS)[number];
@@ -45,6 +46,8 @@ export interface RpcCommand {
   askId?: string;
   /** answer: the answers object handed verbatim to the question seam */
   answers?: Record<string, unknown>;
+  /** revoke: which "allow for session" memo to drop (omit = the session's whole set) */
+  key?: string;
 }
 
 export interface RpcRecord {
@@ -197,6 +200,9 @@ export function parseCommandLine(line: string): ParseResult {
   if (raw.session !== undefined && typeof raw.session !== "string") {
     return { ok: false, error: "session must be a string", id };
   }
+  if (raw.key !== undefined && typeof raw.key !== "string") {
+    return { ok: false, error: "key must be a string", id };
+  }
   if (cmd === "answer") {
     if (typeof raw.askId !== "string" || raw.askId === "") {
       return { ok: false, error: "answer requires askId", id };
@@ -215,6 +221,7 @@ export function parseCommandLine(line: string): ParseResult {
       ...(typeof raw.session === "string" ? { session: raw.session } : {}),
       ...(typeof raw.askId === "string" ? { askId: raw.askId } : {}),
       ...(isPlainObject(raw.answers) ? { answers: raw.answers } : {}),
+      ...(typeof raw.key === "string" ? { key: raw.key } : {}),
     },
   };
 }

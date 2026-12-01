@@ -2,27 +2,33 @@
   "name": "user-gate",
   "provides": [],
   "loadOrder": 2,
-  "description": "Tool-call approvals: ask before a tool call runs (opt-in; convenience triage, not enforcement)",
+  "description": "Tool-call approvals: ask before a tool call runs (on by default; convenience triage, not enforcement)",
   "configSchema": {
     "userGate": {
       "type": "object",
       "properties": {
         "enabled": {
           "type": "boolean",
-          "default": false,
-          "description": "OFF by default: with default \"ask\" a default-on gate would prompt on every tool call. Set true to turn approvals on."
+          "default": true,
+          "description": "ON by default. With the default posture `default: \"allow\"`, the deny list is the only thing that holds a call: everything else runs, including a command the bash analyzer could not read, an unrecognized tool, and model-authored code (agent_browser evaluate, codemode). Set `default: \"ask\"` to make the allow list the capability list (what it omits prompts, and so does anything unreadable), or `\"deny\"` for an allowlist-only run. Set false to load nothing: no hooks, no prompts, no deny enforcement. Toggling this field is boot-owned (restart-required)."
         },
         "default": {
           "type": "string",
           "enum": ["ask", "allow", "deny"],
-          "default": "ask",
-          "description": "What an unmatched tool call does. \"ask\" prompts (interactive); \"allow\" runs (the lockdown style is \"allow\" plus a deny list); \"deny\" blocks without prompting -- allowlist-only, and the only shape usable headless (one-shot/CI): a call the allow list forgot fails with the exact line to add in its own block text. Under \"deny\" an unrecognized tool and a command the bash analyzer bailed on both deny too -- unverifiable is not allowed."
+          "default": "allow",
+          "description": "The posture, applied after deny and allow. \"allow\" (the default) means deny, then run: nothing else prompts -- not a bail, not an unrecognized tool, not model-authored code. \"ask\" makes the allow list the capability list: what it omits prompts, and so does anything the layer could not read (a bail, an unrecognized tool, model-authored code that no param rule names). \"deny\" blocks without prompting -- allowlist-only, and the only shape usable headless (one-shot/CI): a call the allow list forgot fails with the exact line to add in its own block text, and an unreadable call denies too (unverifiable is not allowed)."
         },
         "tools": {
           "type": "object",
           "default": {},
           "description": "Extra tool patterns and which of their params are approval targets, e.g. { \"mcp__db__query\": [\"statement\"] }. Naming a tool here also marks it recognized (so it follows \"default\" instead of always asking).",
           "additionalProperties": { "type": "array", "items": { "type": "string" } }
+        },
+        "askTimeoutSecs": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "How long an approval prompt holds for a human answer before it expires into a deny (\"approval window expired (no human answer within Ns)\"; no session grant is written). 0 (default) holds forever, the pre-knob behavior. The gate timer runs on every surface and never expires toward an allow; on a websocket-hosted session it races websocket.questionStrategy/questionTimeoutSecs -- whichever timer fires first settles the hold, and both settle toward deny."
         },
         "allow": {
           "type": "array",
@@ -32,8 +38,8 @@
         },
         "deny": {
           "type": "array",
-          "default": [],
-          "description": "Rules that block without prompting and cannot be overridden mid-run. Same grammar; deny beats allow.",
+          "default": ["bash.cmd=rm", "bash.cmd=curl", "bash.cmd=wget", "bash.cmd=nc", "bash.cmd=sudo", "bash.cmd=dd"],
+          "description": "Rules that block without prompting and cannot be overridden mid-run. Same grammar; deny beats allow. Ships with a default list vetoing the classic destructive/exfiltrating commands (rm, curl, wget, nc, sudo, dd) -- an empty list (\"[]\") restores broad trust, or replace it to veto your own set.",
           "items": { "type": "string" }
         }
       },

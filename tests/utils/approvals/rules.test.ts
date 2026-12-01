@@ -3,11 +3,13 @@
 // no UI, no filesystem.
 
 import { describe, it, expect } from "bun:test";
+import { readFileSync } from "node:fs";
 import { ConfigError } from "@core/error.ts";
 import {
   compileApprovalRules,
   decide,
   parseRule,
+  SHIPPED_DENY_RULES,
   type ApprovalCall,
   type ApprovalTarget,
   type ResolvedUserGateConfig,
@@ -142,8 +144,9 @@ describe("decide precedence", () => {
   it("unrecognized tools ask unless an allow entry names them", () => {
     const unknown = call("mcp__github__create", [{ param: "query", value: "hi" }], { recognized: false });
     expect(decide(unknown, compileApprovalRules({ default: "ask" })).verdict).toBe("ask");
-    // default "allow" does not rescue an unrecognized tool.
-    expect(decide(unknown, compileApprovalRules({ default: "allow" })).verdict).toBe("ask");
+    // "allow" DOES rescue it: that posture's promise is "only the deny list
+    // holds a call", so a newly connected MCP tool runs until something vetoes it.
+    expect(decide(unknown, compileApprovalRules({ default: "allow" })).verdict).toBe("allow");
     expect(decide(unknown, compileApprovalRules({ default: "ask", allow: ["mcp__*"] })).verdict).toBe("allow");
     expect(decide(unknown, compileApprovalRules({ default: "ask", allow: ["mcp__github__create.query=hi"] })).verdict).toBe(
       "allow",
@@ -154,11 +157,13 @@ describe("decide precedence", () => {
     );
   });
 
-  it("an unrecognized tool with nothing to match still asks", () => {
+  it("an unrecognized tool with nothing to match asks under ask, runs under allow", () => {
     const bare = call("mcp__weird__poke", [], { recognized: false });
-    const d = decide(bare, compileApprovalRules({ default: "allow" }));
+    const d = decide(bare, compileApprovalRules({ default: "ask" }));
     expect(d.verdict).toBe("ask");
     expect(d.reasons[0]).toContain("not recognized");
+    expect(decide(bare, compileApprovalRules({ default: "allow" })).verdict).toBe("allow");
+    expect(decide(bare, compileApprovalRules({ default: "deny" })).verdict).toBe("deny");
   });
 
   it("a recognized tool with no targets follows the default", () => {
@@ -166,18 +171,83 @@ describe("decide precedence", () => {
     expect(decide(call("info"), compileApprovalRules({ default: "allow" })).verdict).toBe("allow");
   });
 
-  it("a bail asks, but a tool-level rule still decides", () => {
+  it("a bail asks under ask, denies under deny, runs under allow", () => {
     const bail = call("bash", [], { bailReason: "command substitution" });
     const d = decide(bail, compileApprovalRules({ default: "ask" }));
     expect(d.verdict).toBe("ask");
     expect(d.reasons[0]).toContain("command substitution");
     expect(decide(bail, compileApprovalRules({ default: "ask", allow: ["bash"] })).verdict).toBe("allow");
     expect(decide(bail, compileApprovalRules({ default: "ask", deny: ["bash"] })).verdict).toBe("deny");
+    // The allow posture is not a fallback to be talked out of by an unreadable
+    // command: only a deny rule (the parsed names ride along) holds it.
+    expect(decide(bail, compileApprovalRules({ default: "allow" })).verdict).toBe("allow");
+    expect(
+      decide(call("bash", [{ param: "cmd", value: "curl" }], { bailReason: "x" }), compileApprovalRules({ default: "allow", deny: ["bash.cmd=curl"] }))
+        .verdict,
+    ).toBe("deny");
   });
 
   it("rules for other tools never apply", () => {
     expect(decide(bashGit, compileApprovalRules({ default: "ask", allow: ["write"] })).verdict).toBe("ask");
     expect(decide(bashGit, compileApprovalRules({ default: "ask", deny: ["write.paths=.env"] })).verdict).toBe("ask");
+  });
+});
+
+describe("the three postures (the contract)", () => {
+  // "allow": deny, then run. "ask": the allow list and the deny list, then ask.
+  // "deny": the allow list, then block. Every withhold for a call the layer
+  // could not fully read belongs to the ask/deny postures; none of them
+  // outvotes an explicit trust posture.
+  const cases: Array<[string, () => ApprovalCall]> = [
+    [
+      "a bash bail",
+      () => call("bash", [{ param: "cmd", value: "bash" }], { bailReason: "'bash' is running inline code" }),
+    ],
+    [
+      "model-authored code (bailOnToolAllow)",
+      () => call("agent_browser", [{ param: "script", value: "alert(1)" }], { bailOnToolAllow: true }),
+    ],
+    ["an unrecognized tool", () => call("mcp__x__y", [{ param: "q", value: "1" }], { recognized: false })],
+    [
+      "an exec-flag shadow under a cmd-only allow",
+      () =>
+        call("bash", [
+          { param: "cmd", value: "tar" },
+          { param: "arg", value: "-c", denyOnly: true, execFlag: true },
+        ]),
+    ],
+    ["a plain uncovered call", () => call("read", [{ param: "paths", value: "/etc/passwd", pathy: true }])],
+  ];
+
+  for (const [name, make] of cases) {
+    it(`${name}: allow runs it, ask prompts it, deny blocks it`, () => {
+      expect(decide(make(), compileApprovalRules({ default: "allow" })).verdict).toBe("allow");
+      expect(decide(make(), compileApprovalRules({ default: "ask" })).verdict).toBe("ask");
+      expect(decide(make(), compileApprovalRules({ default: "deny" })).verdict).toBe("deny");
+    });
+  }
+
+  it("deny outranks the posture everywhere, and a covering allow lifts ask/deny", () => {
+    const plain = call("read", [{ param: "paths", value: "/etc/passwd", pathy: true }]);
+    for (const posture of ["allow", "ask", "deny"] as const) {
+      expect(
+        decide(plain, compileApprovalRules({ default: posture, deny: ["read.paths=/etc/passwd"] })).verdict,
+      ).toBe("deny");
+    }
+    for (const posture of ["ask", "deny"] as const) {
+      expect(
+        decide(plain, compileApprovalRules({ default: posture, allow: ["read.paths=/etc/passwd"] })).verdict,
+      ).toBe("allow");
+    }
+    // Under "allow" a cmd rule cannot be out-argued by a shadow either.
+    const shadowed = call("bash", [
+      { param: "cmd", value: "tar" },
+      { param: "arg", value: "-c", denyOnly: true, execFlag: true },
+    ]);
+    expect(decide(shadowed, compileApprovalRules({ default: "allow", allow: ["bash.cmd=tar"] })).verdict).toBe(
+      "allow",
+    );
+    expect(decide(shadowed, compileApprovalRules({ default: "ask", allow: ["bash.cmd=tar"] })).verdict).toBe("ask");
   });
 });
 
@@ -311,9 +381,14 @@ describe("bailOnToolAllow (agent_browser evaluate)", () => {
     expect(d.matched).toEqual(["agent_browser.script=alert(*)"]);
   });
 
-  it("the permissive default is not consent either: ask, never a silent allow", () => {
-    const d = decide(evaluate(), compileApprovalRules({ default: "allow" }));
-    expect(d.verdict).toBe("ask");
+  it('the "allow" posture outvotes the guard: deny is the only thing that holds it there', () => {
+    expect(decide(evaluate(), compileApprovalRules({ default: "allow" })).verdict).toBe("allow");
+    expect(
+      decide(evaluate(), compileApprovalRules({ default: "allow", deny: ["agent_browser"] })).verdict,
+    ).toBe("deny");
+    // Under "ask" the guard is fully armed: a tool-level grant and the
+    // unmatched posture both leave the call at the prompt.
+    expect(decide(evaluate(), compileApprovalRules({ default: "ask" })).verdict).toBe("ask");
   });
 
   it("under the allowlist default it denies", () => {
@@ -336,5 +411,210 @@ describe("bailOnToolAllow (agent_browser evaluate)", () => {
   it("ordinary agent_browser calls keep normal tool-level semantics", () => {
     const open = call("agent_browser", [{ param: "url", value: "https://example.com/" }]);
     expect(decide(open, compileApprovalRules({ default: "ask", allow: ["agent_browser"] })).verdict).toBe("allow");
+  });
+});
+
+describe("flag-value demotion (item 3: an allow the flags outrun)", () => {
+  const shadowed = (shadow: ApprovalTarget) => [
+    { param: "cmd", value: "git" },
+    shadow,
+  ];
+
+  it("an execFlag arg shadow demotes a tool-level allow to ask", () => {
+    const d = decide(
+      call("bash", shadowed({ param: "arg", value: "--rcfile=evil", denyOnly: true, execFlag: true })),
+      compileApprovalRules({ default: "ask", allow: ["bash"] }),
+    );
+    expect(d.verdict).toBe("ask");
+    expect(d.reasons.join(" ")).toContain("flag value cannot be verified");
+    expect(d.matched).toEqual(["bash"]);
+  });
+
+  it('a bare "=" in an arg is NOT a shadow: no demotion without execFlag', () => {
+    // The regression pin: matching any arg containing `=` held every glued
+    // DATA flag (`--color=auto`, `--format=%h`) at the prompt forever.
+    const d = decide(
+      call("bash", shadowed({ param: "arg", value: "core.pager=cat", denyOnly: true })),
+      compileApprovalRules({ default: "ask", allow: ["bash"] }),
+    );
+    expect(d.verdict).toBe("allow");
+  });
+
+  it("an execFlag-marked shadow demotes a cmd-only coverage", () => {
+    const d = decide(
+      call("bash", shadowed({ param: "arg", value: "-c", denyOnly: true, execFlag: true })),
+      compileApprovalRules({ default: "ask", allow: ["bash.cmd=git"] }),
+    );
+    expect(d.verdict).toBe("ask");
+    expect(d.reasons.join(" ")).toContain("flag value cannot be verified");
+    expect(d.matchedRules?.map((r) => r.raw)).toEqual(["bash.cmd=git"]);
+  });
+
+  it("a param rule naming the shadow's exact value lifts the tool-level demotion", () => {
+    // The config line the prompt prints for an env shadow, adopted verbatim,
+    // must actually lift it: consent that names the value IS informed consent.
+    const d = decide(
+      call("bash", [
+        { param: "cmd", value: "git" },
+        { param: "env", value: "NODE_OPTIONS=--require ./p.js", denyOnly: true, execFlag: true },
+      ]),
+      compileApprovalRules({ default: "ask", allow: ["bash", "bash.env=NODE_OPTIONS=--require ./p.js"] }),
+    );
+    expect(d.verdict).toBe("allow");
+  });
+
+  it("a non-cmd param rule is informed consent: no demotion", () => {
+    const d = decide(
+      call("bash", [
+        { param: "cmd", value: "tar" },
+        { param: "path", value: "/tmp/out.cpio", pathy: true },
+        { param: "arg", value: "--output=/tmp/out.cpio", denyOnly: true },
+      ]),
+      compileApprovalRules({ default: "ask", allow: ["bash.cmd=tar", "bash.path=/tmp/out.cpio"] }),
+    );
+    expect(d.verdict).toBe("allow");
+  });
+
+  it("a default-posture allow is not a rule and keeps its allow (scoped to rule-driven allows)", () => {
+    const d = decide(
+      call("bash", shadowed({ param: "arg", value: "-c", denyOnly: true, execFlag: true })),
+      compileApprovalRules({ default: "allow" }),
+    );
+    expect(d.verdict).toBe("allow");
+  });
+
+  it("an execFlag env shadow demotes the same way; a data assignment does not", () => {
+    // The mark, not the param name, is what decides: a command-position
+    // assignment of LD_PRELOAD is an exec shadow, `CI=true` is data.
+    const preloaded = call(
+      "bash",
+      shadowed({ param: "env", value: "LD_PRELOAD=/tmp/e.so", denyOnly: true, execFlag: true }),
+    );
+    expect(decide(preloaded, compileApprovalRules({ default: "ask", allow: ["bash.cmd=git"] })).verdict).toBe("ask");
+    expect(
+      decide(preloaded, compileApprovalRules({ default: "ask", allow: ["bash.cmd=git", "bash.env=LD_PRELOAD=*"] }))
+        .verdict,
+    ).toBe("allow");
+    expect(
+      decide(
+        call("bash", shadowed({ param: "env", value: "CI=true", denyOnly: true })),
+        compileApprovalRules({ default: "ask", allow: ["bash.cmd=git"] }),
+      ).verdict,
+    ).toBe("allow");
+  });
+
+  it("a call whose every target is deny-matchable demands no rule", () => {
+    // An assignments-only segment runs no program.
+    const d = decide(
+      call("bash", [{ param: "env", value: "FOO=x", denyOnly: true }]),
+      compileApprovalRules({ default: "ask" }),
+    );
+    expect(d.verdict).toBe("allow");
+    expect(d.reasons.join(" ")).toContain("no target in this call demands an allow rule");
+  });
+
+  it("deny outranks the demotion, and bailOnToolAllow calls are untouched by it", () => {
+    const d = decide(
+      call("bash", shadowed({ param: "arg", value: "-c", denyOnly: true, execFlag: true })),
+      compileApprovalRules({ default: "ask", allow: ["bash.cmd=git"], deny: ["bash.cmd=git"] }),
+    );
+    expect(d.verdict).toBe("deny");
+    // script target, no arg shadow: the param-rule allow stands.
+    expect(
+      decide(
+        call("codemode", [{ param: "script", value: "return 1" }], { bailOnToolAllow: true }),
+        compileApprovalRules({ default: "ask", allow: ["codemode.script=return 1"] }),
+      ).verdict,
+    ).toBe("allow");
+  });
+});
+
+describe("conversational tools (item 6: no prompt-about-a-prompt)", () => {
+  const question = () => call("question", [], { recognized: false });
+
+  it("allows question under every posture, with its own reason", () => {
+    for (const posture of ["ask", "allow", "deny"] as const) {
+      const d = decide(question(), compileApprovalRules({ default: posture }));
+      expect(d.verdict, posture).toBe("allow");
+      expect(d.reasons[0]).toContain("conversational tool, no side-effect surface");
+      expect(d.matchedRules).toBeUndefined();
+    }
+  });
+
+  it("a deny rule still vetoes it (deny floors win first)", () => {
+    const d = decide(question(), compileApprovalRules({ default: "allow", deny: ["question"] }));
+    expect(d.verdict).toBe("deny");
+    expect(d.deniedBy).toBe("rule");
+  });
+
+  it("work-spawners stay gated under ask/deny: they act, they do not ask", () => {
+    for (const tool of ["delegate_task", "handoff"]) {
+      expect(decide(call(tool, [], { recognized: false }), compileApprovalRules({ default: "ask" })).verdict).toBe("ask");
+      expect(decide(call(tool, [], { recognized: false }), compileApprovalRules({ default: "deny" })).verdict).toBe("deny");
+      // The exemption is `question`'s alone; under the trust posture these run
+      // because that posture runs everything the deny list does not name.
+      expect(decide(call(tool, [], { recognized: false }), compileApprovalRules({ default: "allow" })).verdict).toBe("allow");
+      expect(decide(call(tool, [], { recognized: false }), compileApprovalRules({ default: "allow", deny: ["delegate_task", "handoff"] })).verdict).toBe("deny");
+    }
+  });
+
+  it("a malformed call bails before the conversational exemption (ask/deny postures)", () => {
+    const malformed = () => call("question", [], { recognized: false, bailReason: "not valid JSON" });
+    const d = decide(malformed(), compileApprovalRules({ default: "ask" }));
+    expect(d.verdict).toBe("ask");
+    expect(d.reasons[0]).toContain("not valid JSON");
+    expect(decide(malformed(), compileApprovalRules({ default: "deny" })).verdict).toBe("deny");
+    // Under "allow" there is nothing to bail past: the posture runs it, and the
+    // tool itself rejects the garbage arguments.
+    expect(decide(malformed(), compileApprovalRules({ default: "allow" })).verdict).toBe("allow");
+  });
+});
+
+describe("provenance (item 9: every verdict names its owner)", () => {
+  it("compileApprovalRules labels each rule list", () => {
+    const rules = compileApprovalRules({
+      default: "ask",
+      allow: ["bash.cmd=git"],
+      deny: ["bash.cmd=rm", "bash.cmd=mytool"],
+    });
+    expect(rules.allow[0]?.source).toBe("userGate.allow");
+    expect(rules.deny[0]?.source).toBe("shipped-default");
+    expect(rules.deny[1]?.source).toBe("userGate.deny");
+  });
+
+  it("SHIPPED_DENY_RULES mirrors the userGate.deny schema default in extension.json", () => {
+    const extPath = new URL("../../../src/extensions/user-gate/extension.json", import.meta.url);
+    const ext = JSON.parse(readFileSync(extPath, "utf8"));
+    const schemaDefault = ext.configSchema.userGate.properties.deny.default as string[];
+    expect([...SHIPPED_DENY_RULES]).toEqual(schemaDefault);
+  });
+
+  it("decide hands back the matched rule objects, shipped list included", () => {
+    const rm = call("bash", [{ param: "cmd", value: "rm" }]);
+    // The shipped six (as production passes them): provenance says "shipped-default".
+    const shipped = compileApprovalRules({ default: "allow", deny: [...SHIPPED_DENY_RULES] });
+    const d = decide(rm, shipped);
+    expect(d.verdict).toBe("deny");
+    expect(d.matched).toEqual(["bash.cmd=rm"]);
+    expect(d.matchedRules?.[0]).toMatchObject({ raw: "bash.cmd=rm", source: "shipped-default" });
+    // An allow names its config layer.
+    const a = decide(rm, compileApprovalRules({ default: "ask", allow: ["bash.cmd=rm"] }));
+    expect(a.verdict).toBe("allow");
+    expect(a.matchedRules?.[0]?.source).toBe("userGate.allow");
+    // A posture allow came from no rule.
+    const p = decide(rm, compileApprovalRules({ default: "allow" }));
+    expect(p.matchedRules).toBeUndefined();
+  });
+
+  it("a demoted ask still carries the rule that WOULD have allowed (audit debuggability)", () => {
+    const d = decide(
+      call("bash", [
+        { param: "cmd", value: "git" },
+        { param: "arg", value: "-c", denyOnly: true, execFlag: true },
+      ]),
+      compileApprovalRules({ default: "ask", allow: ["bash.cmd=git"] }),
+    );
+    expect(d.verdict).toBe("ask");
+    expect(d.matchedRules?.map((r) => `${r.raw} (${r.source})`)).toEqual(["bash.cmd=git (userGate.allow)"]);
   });
 });

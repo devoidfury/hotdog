@@ -5,10 +5,12 @@
 
 import { describe, it, expect, afterAll } from "bun:test";
 import { HookSystem, HOOKS, type GateAction } from "@core/hooks.ts";
+import { markAnswersUnanswered } from "@core/context/input.ts";
 import type { CoreContext, HookPayloads } from "@core/extensions/types.ts";
 import { Workspace } from "@utils/workspace.ts";
-import { create as createUserGate } from "@extensions/user-gate/index.ts";
-import type { UserGateConfig } from "@utils/approvals/rules.ts";
+import { create as createUserGate, USER_GATE_GRANTS_SERVICE, type UserGateGrantsService } from "@extensions/user-gate/index.ts";
+import { SHIPPED_DENY_RULES, type UserGateConfig } from "@utils/approvals/rules.ts";
+import { extractTargets } from "@utils/approvals/index.ts";
 
 // Sequential-run isolation: every enabled create() registers live-config
 // hooks in a process-wide table, and `bun test` runs all files in ONE
@@ -95,7 +97,9 @@ async function run(
 }
 
 describe("user-gate TOOL_CALL handler", () => {
-  it("registers nothing unless explicitly enabled", () => {
+  it("registers nothing when the raw block does not enable the gate", () => {
+    // No `enabled` in the raw block: the schema default (true) is NOT merged
+    // in this bare-core double, so the gate's `enabled !== true` guard holds.
     const hooks = new HookSystem();
     const off = create({ hooks, config: {} } as unknown as CoreContext);
     expect(Object.keys(off.hooks ?? {})).toEqual([]);
@@ -457,16 +461,27 @@ describe("fail-closed matrix", () => {
     expect(r.result).toContain("ctx exploded");
   });
 
-  it("forces an ask for unparseable arguments, even under default allow", async () => {
-    const { input } = answerWith("allow once");
+  it("unparseable arguments follow the posture: run, ask, or block", async () => {
+    // Under "allow" the posture is the answer -- the tool itself rejects the
+    // garbage args. Under "ask" the bail forces the prompt; under "deny" it blocks.
+    const { input, asked } = answerWith("allow once");
     const r = await run(
       { enabled: true, default: "allow" },
       payload({ input: "{not json", inputOverride: input } as never),
     );
-    // the bail forces an ask, and the human still has to say yes
     expect(r.action).toBeUndefined();
+    expect(asked).toHaveLength(0);
 
-    const blocked = await run({ enabled: true, default: "allow" }, payload({ input: "{not json" } as never));
+    const prompter = answerWith("deny");
+    const prompted = await run(
+      { enabled: true, default: "ask" },
+      payload({ input: "{not json", inputOverride: prompter.input } as never),
+    );
+    expect(prompted.action).toBe("block");
+    expect(prompter.asked).toHaveLength(1);
+    expect(prompter.asked[0]!).toContain("not valid JSON");
+
+    const blocked = await run({ enabled: true, default: "deny" }, payload({ input: "{not json" } as never));
     expect(blocked.action).toBe("block");
     expect(blocked.result).toContain("not valid JSON");
   });
@@ -712,11 +727,11 @@ describe("agent_browser evaluate through the gate", () => {
     expect(evalNoUi.result).toContain("no interactive UI");
   });
 
-  it("huge script targets are truncated in the prompt line, but the session memo keeps the full script", async () => {
-    // Two multi-KB scripts identical until deep past the display budget:
-    // the human-facing targets line must stay bounded AND the two calls must
-    // still be separate asks with separate allow-for-session grants (the
-    // memo key keeps the FULL raw value, so truncation cannot collapse them).
+  it("huge scripts are shown whole in the prompt, and the memo keeps them separate", async () => {
+    // Two multi-KB scripts identical until deep past any display budget: the
+    // prompt must carry each one in full (no budget may hide the difference),
+    // and the two calls must still be separate asks with separate
+    // allow-for-session grants (the memo key holds the FULL raw value).
     const hooks = new HookSystem();
     const core = { hooks, config: { userGate: { enabled: true, default: "ask" } } } as unknown as CoreContext;
     const instance = create(core);
@@ -740,21 +755,19 @@ describe("agent_browser evaluate through the gate", () => {
 
     const head = `run(${JSON.stringify("p".repeat(3000))} + `;
     const scriptA = `${head}"A")`;
-    const scriptB = `${head}"B")`; // differs from A only past the truncation point
+    const scriptB = `${head}"B")`; // differs from A only in its last character
 
     await through(scriptA);
     expect(prompts).toHaveLength(1);
     await through(scriptA);
     expect(prompts).toHaveLength(1); // memo hit: same session, same exact script
 
-    const targetsLine = (p: string) =>
-      p.split("\n").find((l) => l.trimStart().startsWith("targets:")) ?? "";
-    expect(targetsLine(prompts[0]!)).toContain("…");
-    expect(targetsLine(prompts[0]!).length).toBeLessThan(300); // bounded, not multi-KB
+    expect(prompts[0]!).toContain(`${head}"A")`); // whole, tail included
+    expect(prompts[0]!).not.toContain("\u2026"); // no display truncation anywhere
 
     await through(scriptB);
     expect(prompts).toHaveLength(2); // its own prompt: the memo did NOT collapse it
-    expect(targetsLine(prompts[1]!)).toBe(targetsLine(prompts[0]!)); // same visible prefix
+    expect(prompts[1]!).toContain(`${head}"B")`);
     await through(scriptB);
     await through(scriptA);
     expect(prompts).toHaveLength(2); // BOTH grants live side by side: distinct memo entries
@@ -806,14 +819,15 @@ describe("approval prompt shows the declared diff (approve what you can read)", 
     });
     const lines = prompt.split("\n");
     expect(lines[0]).toBe("Approve this tool call? (edit)");
-    // The string args the block shows drop out of the echo; what is left is
-    // the shared k: v fold, so the question stays readable.
-    expect(lines[1]).toBe("  args: path: src/app.ts · replace_all: false");
-    expect(lines[2]).toBe("  will change src/app.ts +1 \u22121");
-    expect(lines[3]).toBe("      1 function hello() {");
-    expect(lines[4]).toBe("  -   2   return 1;");
-    expect(lines[5]).toBe("  +   2   return 2;");
-    expect(lines[6]).toBe("      3 }");
+    // The string args the block shows drop out of the echo; what remains is
+    // echoed whole, one entry per line (no fold, no cap).
+    expect(lines[1]).toBe("  args: path: src/app.ts");
+    expect(lines[2]).toBe("replace_all: false");
+    expect(lines[3]).toBe("  will change src/app.ts +1 \u22121");
+    expect(lines[4]).toBe("      1 function hello() {");
+    expect(lines[5]).toBe("  -   2   return 1;");
+    expect(lines[6]).toBe("  +   2   return 2;");
+    expect(lines[7]).toBe("      3 }");
     // No result fact exists before the call runs: the gutter numbers the
     // snippet, and the block is labeled as the proposal it is.
     expect(prompt).not.toContain("META");
@@ -843,8 +857,11 @@ describe("approval prompt shows the declared diff (approve what you can read)", 
       expect(r.action).toBeUndefined();
       const prompt = asked[asked.length - 1]!;
       expect(prompt).not.toContain("will change");
-      // The raw args echo is the unchanged posture for an undeclared tool.
-      expect(prompt).toContain('"oldString":"a"');
+      // Undeclared tool: no diff block, but the args are echoed in full
+      // (parsed -> `k: value` lines; the raw JSON string only when parsing
+      // failed, which is what payload.input carries).
+      expect(prompt).toContain("oldString: a");
+      expect(prompt).toContain("newString: b");
     }
   });
 
@@ -867,5 +884,638 @@ describe("approval prompt shows the declared diff (approve what you can read)", 
     expect(r.action).toBe("block");
     expect(asked).toHaveLength(1);
     expect(asked[0]).not.toContain("will change");
+  });
+});
+
+// ── gate rework: item 1 (event the ask) ─────────────────────────────────────
+
+describe("the approval ask is an event (webui sees it on first hold)", () => {
+  it("emits OUTPUT_EVENT.QUESTION with the real toolCallId before parking on the seam", async () => {
+    // Same event and payload shape the question tool emits: wire-messages.ts
+    // maps it to S2C.QUESTION (the card without a refresh), session-log
+    // fsyncs question_asked by the carried toolCallId. The verdict that
+    // follows rides the APPROVAL event with the same toolCallId (item 12).
+    const { input } = answerWith("allow once");
+    const emitted: Array<{ type: string; data: unknown }> = [];
+    const p = payload({
+      inputOverride: input,
+      agent: {
+        sessionId: "s",
+        emitOutput: (type: string, data: unknown) => emitted.push({ type, data }),
+      },
+    } as never);
+    const r = await run({ enabled: true, default: "ask" }, p);
+    expect(r.action).toBeUndefined();
+    expect(emitted).toHaveLength(2);
+    expect(emitted[0]!.type).toBe("question");
+    const d = emitted[0]!.data as {
+      toolCallId?: string;
+      questions?: Array<{ key?: string; options?: string[]; allowOther?: boolean; default?: string }>;
+    };
+    expect(d.toolCallId).toBe("call-1"); // the REAL call id, not a fresh one
+    expect(d.questions).toHaveLength(1);
+    expect(d.questions![0]!.key).toBe("approve");
+    expect(d.questions![0]!.options).toEqual(["allow once", "allow for session", "deny", "cancel turn"]);
+    expect(d.questions![0]!.default).toBe("deny");
+    expect(d.questions![0]!.allowOther).toBe(true);
+    // The verdict journal: same join key, allow with the once scope (this
+    // double has no config store, so the save option is not on offer).
+    expect(emitted[1]!.type).toBe("approval");
+    const v = emitted[1]!.data as Record<string, unknown>;
+    expect(v.toolCallId).toBe("call-1");
+    expect(v.tool).toBe("bash");
+    expect(v.verdict).toBe("allow");
+    expect(v.scope).toBe("once");
+    expect(String(v.provenance)).toContain('posture default "ask"');
+    expect((v.targets as string[]).join("|")).toContain("cmd: git");
+  });
+
+  it("emits no question when the ask never reaches a seam; the deny still journals", async () => {
+    // Fail-closed deny (no interactive UI): there is no ask to event, so no
+    // question row -- but the block IS a verdict the gate rendered, and the
+    // journal records it (toolCallId, deny, provenance, reason).
+    const emitted: Array<{ type: string; data: unknown }> = [];
+    const p = payload({
+      agent: { sessionId: "s", emitOutput: (t: string, data: unknown) => emitted.push({ type: t, data }) },
+    } as never);
+    const r = await run({ enabled: true, default: "ask" }, p); // no input seam
+    expect(r.action).toBe("block");
+    expect(emitted.map((e) => e.type)).toEqual(["approval"]);
+    const v = emitted[0]!.data as Record<string, unknown>;
+    expect(v.toolCallId).toBe("call-1");
+    expect(v.verdict).toBe("deny");
+    expect(v.scope).toBeUndefined();
+    expect(String(v.reason)).toContain("no interactive UI");
+  });
+});
+
+// ── gate rework: item 4 (per-session lanes + in-lane grant re-check) ────────
+
+describe("prompt lanes are per session", () => {
+  function boot() {
+    const hooks = new HookSystem();
+    const core = { hooks, config: { userGate: { enabled: true, default: "ask" } } } as unknown as CoreContext;
+    const instance = create(core);
+    for (const [name, handler] of Object.entries(instance.hooks ?? {})) {
+      hooks.on(name, handler as never, "user-gate");
+    }
+    return hooks;
+  }
+
+  it("two parallel identical calls answer once: the second rides the first's session grant", async () => {
+    const hooks = boot();
+    let asked = 0;
+    const input = {
+      isInteractive: () => true,
+      collectAnswers: () => {
+        asked++;
+        return { approve: "allow for session" };
+      },
+    };
+    const p1 = payload({ inputOverride: input } as never);
+    const p2 = payload({ inputOverride: input } as never);
+    await Promise.all([
+      hooks.runHookPipeline<GateAction, "tool:call">(HOOKS.TOOL_CALL, p1, { failOnError: true }),
+      hooks.runHookPipeline<GateAction, "tool:call">(HOOKS.TOOL_CALL, p2, { failOnError: true }),
+    ]);
+    // The grant is written inside the acquired slot, so the queued second
+    // task re-checks it and never prompts -- one human answer covers both.
+    expect(asked).toBe(1);
+    expect(p1.action).toBeUndefined();
+    expect(p2.action).toBeUndefined();
+  });
+
+  it("a held approval in one session does not stall another session's prompt", async () => {
+    // The old process-global tail made every session queue behind a
+    // stranger's unattended hold. Lanes are per session now.
+    const hooks = boot();
+    const release: Array<() => void> = [];
+    const input = {
+      isInteractive: () => true,
+      collectAnswers: () =>
+        new Promise<Record<string, unknown>>((res) => {
+          release.push(() => res({ approve: "allow once" }));
+        }),
+    };
+    const pA = payload({ agent: { sessionId: "lane-A" }, inputOverride: input, input: JSON.stringify({ command: "ls" }) } as never);
+    const pB = payload({ agent: { sessionId: "lane-B" }, inputOverride: input, input: JSON.stringify({ command: "pwd" }) } as never);
+    const rA = hooks.runHookPipeline<GateAction, "tool:call">(HOOKS.TOOL_CALL, pA, { failOnError: true });
+    await new Promise((r) => setTimeout(r, 10));
+    const rB = hooks.runHookPipeline<GateAction, "tool:call">(HOOKS.TOOL_CALL, pB, { failOnError: true });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(release.length).toBe(2); // B prompted while A still held
+    release[0]!();
+    release[1]!();
+    await Promise.all([rA, rB]);
+    expect(pA.action).toBeUndefined();
+    expect(pB.action).toBeUndefined();
+  });
+});
+
+// ── gate rework: item 5 (deny-with-instruction + cancel turn) ───────────────
+
+describe("deny-with-instruction and cancel turn", () => {
+  it("free text on the approval question denies WITH the human's words", async () => {
+    const { input } = answerWith("use bun, not npm");
+    const r = await run({ enabled: true, default: "ask" }, payload({ inputOverride: input } as never));
+    expect(r.action).toBe("block");
+    expect(r.result).toContain("denied by user: use bun, not npm");
+    // Fail-closed polarity unchanged: still a block with the persist hint.
+    expect(r.result).toContain("to persist:");
+  });
+
+  it("magic words keep their exact meaning under allowOther:true", async () => {
+    for (const [answer, allowed] of [
+      ["ALLOW ONCE", true],
+      [" allow for session ", true],
+      ["DENY", false],
+    ] as const) {
+      const { input } = answerWith(answer);
+      const r = await run({ enabled: true, default: "ask" }, payload({ inputOverride: input } as never));
+      expect(r.action).toBe(allowed ? undefined : "block");
+    }
+  });
+
+  it("'cancel turn' interrupts the run through the agent's cancel seam, not just the block", async () => {
+    // The judge note: runSignal only READS the abort. The interrupt WRITE is
+    // agent.cancel() -- the primitive websocket/ui-rpc interrupts converge on
+    // (SessionManager.interrupt -> bus.interrupt -> agent.cancel).
+    let cancelled = 0;
+    const { input } = answerWith("cancel turn");
+    const p = payload({
+      inputOverride: input,
+      agent: { sessionId: "s", cancel: () => cancelled++ },
+    } as never);
+    const r = await run({ enabled: true, default: "ask" }, p);
+    expect(cancelled).toBe(1);
+    expect(r.action).toBe("block");
+    expect(r.result).toContain("turn cancelled");
+    // Not a human veto on the call itself: no do-not-re-attempt line.
+    expect(r.result).not.toContain("Do not re-attempt it.");
+  });
+
+  it("'cancel turn' with a double that has no cancel seam still blocks cleanly", async () => {
+    const { input } = answerWith("cancel turn");
+    const r = await run({ enabled: true, default: "ask" }, payload({ inputOverride: input } as never));
+    expect(r.action).toBe("block");
+    expect(r.result).toContain("turn cancelled");
+  });
+});
+
+// ── gate rework: item 7 (bounded human wait) ────────────────────────────────
+
+describe("askTimeoutSecs", () => {
+  it("an unattended ask expires into an explicit deny, and no grant is written", async () => {
+    const hooks = new HookSystem();
+    const core = {
+      hooks,
+      config: { userGate: { enabled: true, default: "ask", askTimeoutSecs: 0.1 } },
+    } as unknown as CoreContext;
+    const instance = create(core);
+    for (const [name, handler] of Object.entries(instance.hooks ?? {})) {
+      hooks.on(name, handler as never, "user-gate");
+    }
+    const release: Array<() => void> = [];
+    let asked = 0;
+    const input = {
+      isInteractive: () => true,
+      collectAnswers: () => {
+        asked++;
+        return new Promise<Record<string, unknown>>((res) => {
+          release.push(() => res({ approve: "allow for session" }));
+        });
+      },
+    };
+    const p = payload({ inputOverride: input } as never);
+    await hooks.runHookPipeline<GateAction, "tool:call">(HOOKS.TOOL_CALL, p, { failOnError: true });
+    expect(p.action).toBe("block");
+    expect(p.result).toContain("approval window expired (no human answer within 0.1s)");
+    release[0]!(); // settle the abandoned collect
+
+    // Expiry wrote NO grant: the identical call is its own fresh ask.
+    const p2 = payload({ inputOverride: input } as never);
+    const r2 = hooks.runHookPipeline<GateAction, "tool:call">(HOOKS.TOOL_CALL, p2, { failOnError: true });
+    await new Promise((r) => setTimeout(r, 10)); // let the lane's next task reach the seam
+    release[1]!();
+    await r2;
+    expect(asked).toBe(2);
+    expect(p2.action).toBeUndefined(); // allowed by the late answer
+  });
+
+  it("default 0 holds forever (no timer races the answer)", async () => {
+    // The pre-knob posture stays: every other test in this file waits on
+    // human answers that arrive whenever they arrive; an armed timer at
+    // default 0 would have flipped several of them.
+    const { input } = answerWith("allow once");
+    const cfg = { enabled: true, default: "ask", askTimeoutSecs: 0 } as unknown as UserGateConfig;
+    const r = await run(cfg, payload({ inputOverride: input } as never));
+    expect(r.action).toBeUndefined();
+  });
+
+  it("an expired ask aborts the seam signal so the held prompt is released", async () => {
+    // Expiry must close the prompt, not just stop listening: the interactive
+    // CLI holds readline takeover while collectAnswers is pending, so an
+    // expired ask would otherwise orphan a live prompt in front of the next.
+    const hooks = new HookSystem();
+    const core = {
+      hooks,
+      config: { userGate: { enabled: true, default: "ask", askTimeoutSecs: 0.1 } },
+    } as unknown as CoreContext;
+    const instance = create(core);
+    for (const [name, handler] of Object.entries(instance.hooks ?? {})) {
+      hooks.on(name, handler as never, "user-gate");
+    }
+    let seen: AbortSignal | null | undefined;
+    const input = {
+      isInteractive: () => true,
+      collectAnswers: (_qs: unknown, signal?: AbortSignal | null) => {
+        seen = signal;
+        return new Promise<Record<string, unknown>>(() => {}); // no answer ever comes
+      },
+    };
+    const p = payload({ inputOverride: input } as never);
+    await hooks.runHookPipeline<GateAction, "tool:call">(HOOKS.TOOL_CALL, p, { failOnError: true });
+    expect(p.result).toContain("approval window expired");
+    expect(seen).toBeTruthy();
+    expect(seen!.aborted).toBe(true);
+  });
+
+  it("the run's abort reaches the seam through the window signal", async () => {
+    // With a window armed the seam no longer sees the raw run signal -- so
+    // the forwarding must hold: interrupting the run releases the prompt
+    // exactly like the unwrapped (askTimeoutSecs: 0) wiring does.
+    const hooks = new HookSystem();
+    const core = {
+      hooks,
+      config: { userGate: { enabled: true, default: "ask", askTimeoutSecs: 60 } },
+    } as unknown as CoreContext;
+    const instance = create(core);
+    for (const [name, handler] of Object.entries(instance.hooks ?? {})) {
+      hooks.on(name, handler as never, "user-gate");
+    }
+    const ac = new AbortController();
+    let seen: AbortSignal | null | undefined;
+    const input = {
+      isInteractive: () => true,
+      collectAnswers: (_qs: unknown, signal?: AbortSignal | null) => {
+        seen = signal;
+        return new Promise<Record<string, unknown>>(() => {}); // hangs until abort
+      },
+    };
+    const p = payload({ inputOverride: input } as never);
+    const ctx = p.toolCtx as { get(k: string): unknown };
+    (p as unknown as { toolCtx: { get(k: string): unknown } }).toolCtx = {
+      get: (k: string) => (k === "abortSignal" ? ac.signal : ctx.get(k)),
+    };
+    const run_ = hooks.runHookPipeline<GateAction, "tool:call">(HOOKS.TOOL_CALL, p, { failOnError: true });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(seen).toBeTruthy();
+    expect(seen!.aborted).toBe(false); // the window is open; the prompt is live
+    ac.abort();
+    await run_;
+    expect(p.result).toContain("cancelled while awaiting approval");
+    expect(seen!.aborted).toBe(true);
+  });
+});
+
+// ── gate rework: item 8 (interrupted is not denied) ─────────────────────────
+
+describe("interrupted is not denied", () => {
+  it("an unanswered-marker settle says 'no human decision' and drops the veto line", async () => {
+    // RPC EOF/shutdown and answerer-gone releases stamp QUESTION_UNANSWERED;
+    // the transcript must not record a human veto ("Do not re-attempt it.")
+    // for a decision nobody cast.
+    const input = {
+      isInteractive: () => true,
+      collectAnswers: () => markAnswersUnanswered({ approve: "deny" }, "connection closed"),
+    };
+    const r = await run({ enabled: true, default: "ask" }, payload({ inputOverride: input } as never));
+    expect(r.action).toBe("block"); // still fail-closed
+    expect(r.result).toContain("no human decision (interrupted/disconnected): connection closed");
+    expect(r.result).not.toContain("Do not re-attempt it.");
+    expect(r.result).not.toContain("user denied");
+  });
+
+  it("a real answer keeps the veto line (the marker is the only branch that drops it)", async () => {
+    const { input } = answerWith("deny");
+    const r = await run({ enabled: true, default: "ask" }, payload({ inputOverride: input } as never));
+    expect(r.result).toContain("Do not re-attempt it.");
+  });
+});
+
+// ── gate rework: item 11 (enabled:false is fully inert) ─────────────────────
+
+describe("enabled:false is fully inert", () => {
+  it("registers nothing: shipped vetoes run unasked, no prompt, no verdict", async () => {
+    const { input, asked } = answerWith("allow once");
+    const cfg: UserGateConfig = { enabled: false, default: "allow", deny: [...SHIPPED_DENY_RULES] };
+    const rm = await run(cfg, payload({ input: JSON.stringify({ command: "rm -rf /tmp/x" }), inputOverride: input } as never));
+    expect(rm.action).toBeUndefined();
+    expect(asked).toHaveLength(0);
+  });
+
+  it("garbage rules in an OFF gate are inert too (fail-closed belongs to the ON gate)", async () => {
+    const { input, asked } = answerWith("allow once");
+    const r = await run(
+      { enabled: false, default: "allow", allow: ["oops."] } as unknown as UserGateConfig,
+      payload({ inputOverride: input } as never),
+    );
+    expect(r.action).toBeUndefined();
+    expect(asked).toHaveLength(0);
+  });
+});
+
+describe("deny reaches a bailed call (gate ON)", () => {
+  it("sudo bails the analyzer; the carried argv0 still hits bash.cmd=sudo", async () => {
+    const { input, asked } = answerWith("allow once");
+    const r = await run(
+      { enabled: true, default: "allow", deny: [...SHIPPED_DENY_RULES] },
+      payload({ input: JSON.stringify({ command: "sudo reboot" }), inputOverride: input } as never),
+    );
+    expect(r.action).toBe("block");
+    expect(r.result).toContain("bash.cmd=sudo");
+    expect(asked).toHaveLength(0);
+  });
+});
+
+// ── gate rework (user-gate-persist node): item 12 (journal the verdict) ─────
+
+describe("verdicts are journaled (OUTPUT_EVENT.APPROVAL)", () => {
+  it("a rule deny journals the rule and its layer, with no ask to join", async () => {
+    const emitted: Array<{ type: string; data: unknown }> = [];
+    const p = payload({
+      input: JSON.stringify({ command: "ls" }),
+      agent: { sessionId: "s", emitOutput: (t: string, d: unknown) => emitted.push({ type: t, data: d }) },
+    } as never);
+    const r = await run({ enabled: true, default: "ask", deny: ["bash.cmd=ls"] }, p);
+    expect(r.action).toBe("block");
+    expect(emitted.map((e) => e.type)).toEqual(["approval"]); // no question: never asked
+    const v = emitted[0]!.data as Record<string, unknown>;
+    expect(v.verdict).toBe("deny");
+    expect(v.provenance).toBe("bash.cmd=ls (userGate.deny)");
+    expect(v.scope).toBeUndefined();
+    expect(String(v.reason)).toContain("deny rule");
+  });
+
+  it("a silent auto-allow journals nothing (the gate adopts no verdict)", async () => {
+    const emitted: string[] = [];
+    const p = payload({
+      agent: { sessionId: "s", emitOutput: (t: string) => emitted.push(t) },
+    } as never);
+    const r = await run({ enabled: true, default: "allow" }, p); // git status, recognized
+    expect(r.action).toBeUndefined();
+    expect(emitted).toEqual([]);
+  });
+
+  it("a grant-suppressed allow journals scope session, provenance 'session grant'", async () => {
+    const hooks = new HookSystem();
+    const core = { hooks, config: { userGate: { enabled: true, default: "ask" } } } as unknown as CoreContext;
+    const instance = create(core);
+    for (const [name, handler] of Object.entries(instance.hooks ?? {})) {
+      hooks.on(name, handler as never, "user-gate");
+    }
+    const { input } = answerWith("allow for session");
+    const emitted: Array<{ type: string; data: unknown }> = [];
+    const agent = {
+      sessionId: "s",
+      emitOutput: (t: string, d: unknown) => emitted.push({ type: t, data: d }),
+    };
+    await hooks.runHookPipeline<GateAction, "tool:call">(
+      HOOKS.TOOL_CALL,
+      payload({ inputOverride: input, agent } as never),
+      { failOnError: true },
+    );
+    expect(emitted.map((e) => e.type)).toEqual(["question", "approval"]);
+    emitted.length = 0;
+    // Second identical call: no ask, but the memo-suppressed verdict journals.
+    await hooks.runHookPipeline<GateAction, "tool:call">(
+      HOOKS.TOOL_CALL,
+      payload({ inputOverride: input, agent } as never),
+      { failOnError: true },
+    );
+    expect(emitted).toHaveLength(1);
+    const v = emitted[0]!.data as Record<string, unknown>;
+    expect(v.verdict).toBe("allow");
+    expect(v.scope).toBe("session");
+    expect(v.provenance).toBe("session grant");
+    expect(v.toolCallId).toBe("call-1");
+  });
+});
+
+// ── item 10 (list and revoke session grants) ─────────────────────────────────
+
+describe("session grants are listable and revocable", () => {
+  async function bootWithService() {
+    const { ServiceRegistry } = await import("@core/extensions/service-registry.ts");
+    const services = new ServiceRegistry();
+    const hooks = new HookSystem();
+    const core = {
+      hooks,
+      services,
+      config: { userGate: { enabled: true, default: "ask" } },
+    } as unknown as CoreContext;
+    const instance = create(core);
+    for (const [name, handler] of Object.entries(instance.hooks ?? {})) {
+      hooks.on(name, handler as never, "user-gate");
+    }
+    return {
+      hooks,
+      grants: services.get(USER_GATE_GRANTS_SERVICE) as UserGateGrantsService,
+    };
+  }
+
+  it("an allow-for-session registers a {key, addedAt} row the service lists", async () => {
+    const { hooks, grants } = await bootWithService();
+    const { input } = answerWith("allow for session");
+    await hooks.runHookPipeline<GateAction, "tool:call">(
+      HOOKS.TOOL_CALL,
+      payload({ inputOverride: input } as never),
+      { failOnError: true },
+    );
+    const list = grants.list();
+    expect(list).toHaveLength(1);
+    expect(list[0]!.sessionId).toBe("s");
+    expect(list[0]!.grants).toHaveLength(1);
+    expect(list[0]!.grants[0]!.key).toContain("cmd=git");
+    expect(list[0]!.grants[0]!.addedAt).toBeGreaterThan(0);
+  });
+
+  it("revoking a grant removes the prompt suppression: the next call asks again", async () => {
+    const { hooks, grants } = await bootWithService();
+    const { input, asked } = answerWith("allow for session");
+    await hooks.runHookPipeline<GateAction, "tool:call">(
+      HOOKS.TOOL_CALL,
+      payload({ inputOverride: input } as never),
+      { failOnError: true },
+    );
+    const key = grants.list()[0]!.grants[0]!.key;
+    expect(grants.revoke("s", key)).toBe(1);
+    expect(grants.list()).toEqual([]);
+    await hooks.runHookPipeline<GateAction, "tool:call">(
+      HOOKS.TOOL_CALL,
+      payload({ inputOverride: input } as never),
+      { failOnError: true },
+    );
+    expect(asked).toHaveLength(2); // the second call is no longer memoed
+  });
+
+  it("revoke is honest arithmetic: whole-set revoke counts, unknown ids drop zero", async () => {
+    const { hooks, grants } = await bootWithService();
+    const { input } = answerWith("allow for session");
+    await hooks.runHookPipeline<GateAction, "tool:call">(
+      HOOKS.TOOL_CALL,
+      payload({ inputOverride: input } as never),
+      { failOnError: true },
+    );
+    expect(grants.revoke("nope", grants.list()[0]!.grants[0]!.key)).toBe(0);
+    expect(grants.revoke("nope")).toBe(0);
+    expect(grants.revoke("s", "never-granted")).toBe(0);
+    expect(grants.revoke("s")).toBe(1); // the whole set
+    expect(grants.list()).toEqual([]);
+  });
+});
+
+// ── item 2 ("allow and save rule"): offer vetting + degraded click ──────────
+
+describe("allow-and-save: the offer is only made for persistable rules", () => {
+  async function candidatesFor(
+    command: string,
+    block: Record<string, unknown> = { default: "ask", allow: [], deny: [] },
+  ): Promise<string[] | null> {
+    const { compileApprovalRules } = await import("@utils/approvals/rules.ts");
+    const { saveCandidates } = await import("@extensions/user-gate/persist.ts");
+    const rules = compileApprovalRules(block as never);
+    const call = extractTargets("bash", { command }, ws, rules);
+    return saveCandidates(call, block as never, command);
+  }
+
+  it("a safe basename earns the offer", async () => {
+    expect(await candidatesFor("git status")).toEqual(["bash.cmd=git"]);
+  });
+
+  it("never offered for model-authored-code calls (bailOnToolAllow)", async () => {
+    const { saveCandidates } = await import("@extensions/user-gate/persist.ts");
+    const call = {
+      tool: "codemode",
+      recognized: true,
+      targets: [{ param: "script", value: "console.log(1)" }],
+      bailOnToolAllow: true,
+      envelopeKey: "{}",
+    };
+    expect(saveCandidates(call, { default: "ask" } as never, undefined)).toBeNull();
+  });
+
+  it("never offered for a banned argv0 (interpreter/sudo class), bare cmd rules included", async () => {
+    for (const command of ["sh run.sh", "bash x", "python3 script.py", "node app.js", "sudo ls"]) {
+      expect(await candidatesFor(command)).toBeNull();
+    }
+    // The bare TOOL-level entry for the shell tool itself is banned too.
+    const { saveCandidates } = await import("@extensions/user-gate/persist.ts");
+    expect(saveCandidates({ tool: "bash", recognized: true, targets: [] }, { default: "ask" } as never, undefined)).toBeNull();
+  });
+
+  it("never offered for a compound command line", async () => {
+    for (const command of ["git status && git push", "cat f | wc -l", "ls; pwd"]) {
+      expect(await candidatesFor(command)).toBeNull();
+    }
+  });
+
+  it("never offered for a rule that lands behind a deny, or that the flag-value demotion keeps asking", async () => {
+    // A deny in front survives the dry-run: adding bash.cmd=git changes nothing.
+    expect(await candidatesFor("git status", { default: "ask", allow: [], deny: ["bash.cmd=git"] })).toBeNull();
+    // git -c: the basename cannot vouch for the glued value; the dry-run re-asks.
+    expect(await candidatesFor("git -c core.pager=cat log")).toBeNull();
+  });
+
+  it("the handler offers the option only on hosts that can persist", async () => {
+    // Bare double (no config store): the four-answer prompt, unchanged.
+    const askedOptions: unknown[][] = [];
+    const capture = {
+      isInteractive: () => true,
+      collectAnswers: (qs: Record<string, unknown>[]) => {
+        askedOptions.push((qs[0]?.options as unknown[] | undefined) ?? []);
+        return { approve: "allow once" };
+      },
+    };
+    await run({ enabled: true, default: "ask" }, payload({ inputOverride: capture } as never));
+    expect(askedOptions[0]).not.toContain("allow and save rule");
+
+    // A host with a store and a bound config dir sees the fourth answer.
+    const hooks = new HookSystem();
+    const core = {
+      hooks,
+      config: { userGate: { enabled: true, default: "ask" } },
+      configStore: {},
+      resolved: { configDir: "/tmp/hotdog-gate-offer-test" },
+    } as unknown as CoreContext;
+    const instance = create(core);
+    for (const [name, handler] of Object.entries(instance.hooks ?? {})) {
+      hooks.on(name, handler as never, "user-gate");
+    }
+    await hooks.runHookPipeline<GateAction, "tool:call">(
+      HOOKS.TOOL_CALL,
+      payload({ inputOverride: capture } as never),
+      { failOnError: true },
+    );
+    expect(askedOptions[1]).toContain("allow and save rule");
+  });
+
+  it("a save that cannot write still runs the call, as an honest allow-once", async () => {
+    // /tmp path that does not exist: the file half fails; the approved call
+    // must NOT be un-run, and the journal says "once" with the failure named.
+    const emitted: Array<{ type: string; data: unknown }> = [];
+    const hooks = new HookSystem();
+    const core = {
+      hooks,
+      config: { userGate: { enabled: true, default: "ask" } },
+      configStore: {}, // present so the offer lands; the save below fails on fs
+      resolved: { configDir: `/tmp/hotdog-save-fail-${process.pid}-nope` },
+    } as unknown as CoreContext;
+    const instance = create(core);
+    for (const [name, handler] of Object.entries(instance.hooks ?? {})) {
+      hooks.on(name, handler as never, "user-gate");
+    }
+    const { input } = answerWith("allow and save rule");
+    const agent = {
+      sessionId: "s",
+      emitOutput: (t: string, d: unknown) => emitted.push({ type: t, data: d }),
+    };
+    await hooks.runHookPipeline<GateAction, "tool:call">(
+      HOOKS.TOOL_CALL,
+      payload({ inputOverride: input, agent } as never),
+      { failOnError: true },
+    );
+    const verdicts = emitted.filter((e) => e.type === "approval");
+    expect(verdicts).toHaveLength(1);
+    const v = verdicts[0]!.data as Record<string, unknown>;
+    expect(v.verdict).toBe("allow");
+    expect(v.scope).toBe("once"); // NOT persisted: nothing landed
+    expect(String(v.reason)).toContain("save");
+  });
+});
+
+describe("the approval prompt shows the whole call", () => {
+  it("echoes the command verbatim, including the assignment an argv0 would hide", async () => {
+    const command = `LD_PRELOAD='/tmp/e.so' git commit -m '${"x".repeat(300)}'`;
+    const { input, asked } = answerWith("deny");
+    const r = await run({ enabled: true, default: "ask" }, payload({ input: JSON.stringify({ command }), inputOverride: input } as never));
+    expect(r.action).toBe("block");
+    const prompt = asked[0]!;
+    expect(prompt).toContain(`  args: command: ${command}`); // raw, unfolded, uncapped
+    expect(prompt).toContain("env: LD_PRELOAD=/tmp/e.so"); // the payload behind a clean argv0
+    expect(prompt).toContain("x".repeat(300));
+    expect(prompt).not.toContain("\u2026");
+  });
+
+  it("every argument is its own line, strings included with their newlines", async () => {
+    const { input, asked } = answerWith("deny");
+    const p = payload({
+      toolName: "write",
+      input: JSON.stringify({ path: "a.txt", content: "line one\nline two", mode: 420, append: false }),
+      inputOverride: input,
+    } as never);
+    await run({ enabled: true, default: "ask" }, p);
+    const prompt = asked[0]!;
+    expect(prompt).toContain("  args: path: a.txt\ncontent: line one\nline two\nmode: 420\nappend: false");
   });
 });

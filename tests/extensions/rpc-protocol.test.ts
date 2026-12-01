@@ -152,6 +152,45 @@ describe("parseCommandLine", () => {
     expect(session.ok).toBe(false);
     if (!session.ok) expect(session.error).toContain("session must be a string");
   });
+
+  it("parses the revoke command (key optional, must be a string when present)", () => {
+    const whole = parseCommandLine('{"id":1,"cmd":"revoke"}');
+    expect(whole.ok).toBe(true);
+    if (whole.ok) expect(whole.command.key).toBeUndefined();
+    const one = parseCommandLine('{"id":2,"cmd":"revoke","session":"s2","key":"k1"}');
+    expect(one.ok).toBe(true);
+    if (one.ok) {
+      expect(one.command.session).toBe("s2");
+      expect(one.command.key).toBe("k1");
+    }
+    const bad = parseCommandLine('{"id":3,"cmd":"revoke","key":7}');
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      expect(bad.error).toContain("key must be a string");
+      expect(bad.id).toBe(3);
+    }
+  });
+
+  it("names the approval event for the wire (journal rows ride the event stream)", () => {
+    // The gate's verdict rows reach the machine client as `approval` events;
+    // the name lives in EVENT_NAME_MAP and protocol.ts derives the reverse.
+    const record = eventRecord(
+      {
+        type: OUTPUT_EVENT.APPROVAL,
+        toolCallId: "c1",
+        tool: "bash",
+        targets: ["cmd: git"],
+        provenance: "posture",
+        verdict: "allow",
+        scope: "once",
+        reason: "approved by the human",
+      } as unknown as OutputEvent,
+      1,
+      "s1",
+    );
+    expect(record).toMatchObject({ type: "event", event: "approval" });
+    expect((record.data as Record<string, unknown>).verdict).toBe("allow");
+  });
 });
 
 describe("JsonlEventWriter", () => {

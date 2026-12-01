@@ -765,6 +765,45 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
           return;
         }
 
+        // APPROVAL verdict: one durable line per verdict, joined to its ask
+        // by tool_call_id (an ask row with no verdict row = died mid-hold).
+        // Fsynced, no index touch: a verdict never parks a session. Parented
+        // calls journal here too -- unlike the ask, this row is never
+        // replayed as a pending question.
+        if (type === "approval") {
+          const d = data as {
+            toolCallId?: unknown;
+            tool?: unknown;
+            targets?: unknown;
+            provenance?: unknown;
+            verdict?: unknown;
+            scope?: unknown;
+            reason?: unknown;
+          };
+          const toolCallId = typeof d.toolCallId === "string" ? d.toolCallId : "";
+          if (!toolCallId) return;
+          const sessionId = agent.sessionId || "unknown";
+          const logPath = resolveLogPath(sessionId);
+          if (!logPath) return;
+          const entry = stripNulls({
+            ts: new Date().toISOString(),
+            session_id: sessionId,
+            source: LOG_SOURCE.APPROVAL,
+            v: LOG_VERSION,
+            content: {
+              tool: typeof d.tool === "string" ? d.tool : "",
+              targets: Array.isArray(d.targets) ? d.targets : [],
+              provenance: typeof d.provenance === "string" ? d.provenance : "",
+              verdict: d.verdict === "allow" ? "allow" : "deny",
+              ...(typeof d.scope === "string" ? { scope: d.scope } : {}),
+              ...(typeof d.reason === "string" ? { reason: d.reason } : {}),
+            },
+            tool_call_id: toolCallId,
+          });
+          await queuedFsyncAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.APPROVAL, seq);
+          return;
+        }
+
         // Nested-call answer: the dispatcher's finalized result for a call
         // dispatched by another running call. Model-issued tool results
         // never come through here (CONTEXT_MESSAGE logs those when the tool

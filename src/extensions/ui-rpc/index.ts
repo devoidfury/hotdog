@@ -20,6 +20,7 @@ import { createAgentFactory } from "@core/agent-factory.ts";
 import { restoreSessionIntoAgent } from "@core/session/session-log.ts";
 import { getSessionRow } from "@core/session/session-index.ts";
 import { registerTaskManagerService } from "../subagents/index.ts";
+import { USER_GATE_GRANTS_SERVICE, type UserGateGrantsService } from "../user-gate/index.ts";
 import { RpcServer } from "./rpc-server.ts";
 import type { CoreContext, ExtensionInstance } from "@core/extensions/types.ts";
 import type { CoreConfigWithExtensions, CliArgv } from "@core/config/index.ts";
@@ -89,10 +90,18 @@ async function runRpcServer(cli: CliArgv, core: CoreContext): Promise<number> {
 
   const sessionId = sessionManager.sessionId()!;
   const info = sessionManager.getSessionInfo?.(sessionId);
+  // The gate's live session-grant memos, if this host loads the gate:
+  // status lists them, `revoke` drops them (same handshake shape as the
+  // task-manager service above).
+  const grants =
+    core.services?.has?.(USER_GATE_GRANTS_SERVICE) === true
+      ? (core.services.get(USER_GATE_GRANTS_SERVICE) as UserGateGrantsService)
+      : undefined;
   const server = new RpcServer({
     sessionManager,
     sessionId,
     writeLine: (line: string) => process.stdout.write(line),
+    grants,
   });
   currentServer = server;
   server.hello(info?.model);

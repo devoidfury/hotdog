@@ -1352,3 +1352,89 @@ describe("session-log extension user-input image sidecar", () => {
     }
   });
 });
+
+// ── gate rework (user-gate-persist node): item 12, the verdict journal ───────
+
+describe("session-log: approval verdict records", () => {
+  it("fsyncs an approval record joined to its ask by tool_call_id", async () => {
+    const sessionId = `test-approval-journal-${Date.now()}`;
+    try {
+      const ext = await create(createMockCore() as any) as any;
+      const hook = ext.hooks[HOOKS.OUTPUT_EVENT] as (ctx: any) => Promise<void>;
+
+      await hook({
+        type: "approval",
+        data: {
+          toolCallId: "call-7",
+          tool: "bash",
+          targets: ["cmd: git", "paths: src/a.ts"],
+          provenance: "bash.cmd=git (userGate.allow)",
+          verdict: "allow",
+          scope: "persisted",
+          reason: "approved by the human",
+        },
+        agent: { sessionId },
+      });
+
+      const entries = await readSessionEntries(sessionId);
+      expect(entries).toHaveLength(1);
+      expect(entries[0]!.source).toBe(LOG_SOURCE.APPROVAL);
+      // The join key: the ask journaled question_asked under the same id.
+      expect(entries[0]!.tool_call_id).toBe("call-7");
+      const c = entries[0]!.content as Record<string, unknown>;
+      expect(c.tool).toBe("bash");
+      expect(c.targets).toEqual(["cmd: git", "paths: src/a.ts"]);
+      expect(c.provenance).toBe("bash.cmd=git (userGate.allow)");
+      expect(c.verdict).toBe("allow");
+      expect(c.scope).toBe("persisted");
+      expect(c.reason).toBe("approved by the human");
+    } finally {
+      cleanupTestFile(sessionId);
+    }
+  });
+
+  it("drops an approval with no toolCallId, coerces an unknown verdict to deny, and omits an absent scope", async () => {
+    const sessionId = `test-approval-edge-${Date.now()}`;
+    try {
+      const ext = await create(createMockCore() as any) as any;
+      const hook = ext.hooks[HOOKS.OUTPUT_EVENT] as (ctx: any) => Promise<void>;
+
+      await hook({ type: "approval", data: { tool: "bash", verdict: "allow" }, agent: { sessionId } });
+      await hook({
+        type: "approval",
+        data: { toolCallId: "call-weird", tool: "edit", verdict: "maybe", provenance: "posture" },
+        agent: { sessionId },
+      });
+
+      const entries = await readSessionEntries(sessionId);
+      expect(entries).toHaveLength(1);
+      expect(entries[0]!.tool_call_id).toBe("call-weird");
+      const c = entries[0]!.content as Record<string, unknown>;
+      expect(c.verdict).toBe("deny"); // anything but allow reads as deny (fail-closed)
+      expect(c.scope).toBeUndefined();
+    } finally {
+      cleanupTestFile(sessionId);
+    }
+  });
+
+  it("an approval record never advances index state: the session is not parked", async () => {
+    const sessionId = `test-approval-noindex-${Date.now()}`;
+    try {
+      const ext = await create(createMockCore() as any) as any;
+      const hook = ext.hooks[HOOKS.OUTPUT_EVENT] as (ctx: any) => Promise<void>;
+      // question_asked moves the index to awaiting_question; an approval (the
+      // answer side of the same hold) must leave the index alone, or a
+      // answered session would look parked forever.
+      await hook({
+        type: "approval",
+        data: { toolCallId: "c1", tool: "bash", verdict: "allow", scope: "once", provenance: "p", targets: [] },
+        agent: { sessionId },
+      });
+      const entries = await readSessionEntries(sessionId);
+      expect(entries.filter((e) => e.source === LOG_SOURCE.QUESTION_ASKED)).toHaveLength(0);
+      expect(entries.filter((e) => e.source === LOG_SOURCE.APPROVAL)).toHaveLength(1);
+    } finally {
+      cleanupTestFile(sessionId);
+    }
+  });
+});

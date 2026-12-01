@@ -91,7 +91,7 @@ Then point it at your inference server (`HOTDOG_AI_URL`/`HOTDOG_API_KEY` or `pro
 - **Subagents and Workflow graphs** -- Delegate work to background task agents, workflows for long-horizon tasks with reviewed steps. Automatic fan out to all configured providers.
 - **Handoff tool** -- Clear context and restart with a prepared plan for multi-phase tasks
 - **Machine interface** -- `hotdog rpc`: versioned JSONL commands/events over stdin/stdout, plus one-shot `--json-events` streams ([spec](docs/machine-rpc.md))
-- **Tool-call approvals** -- Opt-in `userGate`: allow / deny / ask before a tool call runs
+- **Tool-call approvals** -- `userGate` (on by default, set `userGate.enabled: false` to opt out): allow / deny / ask before a tool call runs
 - **File attachments** -- Reference files inline with @filepath syntax in user input
 - **Session logging** -- JSONL session logs for debugging and auditing
 
@@ -155,7 +155,7 @@ What ships on by default: the tool execution plane (`toolExec: "worker"`) runs t
 When you want the agent reined in further:
 
 - `--sandbox` restricts the agent to tools with no side effects: no file writes, no network, no external commands.
-- `userGate` prompts you before risky tool calls: allow / deny / ask.
+- `userGate` is on by default. `default: "allow"` means the deny list -- which ships vetoing `rm`, `curl`, `wget`, `nc`, `sudo`, `dd` -- is the only thing that holds a call, so nothing prompts. Set `default: "ask"` to make the allow list the capability list (uncovered and unreadable calls prompt, including `agent_browser`/`codemode`), or `default: "deny"` for an allowlist-only run; `enabled: false` turns the whole gate off.
 - Disable the `bash` tool. Inside a working fence it can already only reach your workspace roots; unfenced (inline mode, no bwrap, macOS/Windows) it still runs with your own permissions and can do anything the user you run it as can do. Be careful what you give agents with `bash` access to.
 
 ## Extension Anatomy

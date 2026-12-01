@@ -1,0 +1,12 @@
+{
+  "profile": "baseline",
+  "userGate": {
+    "enabled": true,
+    "default": "allow"
+  },
+  "toolExec": "worker",
+  "execFence": "probe",
+  "extensionPaths": ["@extensions"],
+  "extensionAutoload": true,
+  "providers": []
+}

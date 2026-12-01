@@ -14,7 +14,7 @@
 import { resolve as resolveAbs } from "node:path";
 import type { Workspace } from "@utils/workspace.ts";
 import { parseCommandline } from "./bash.ts";
-import { matchesGlob } from "./rules.ts";
+import { matchesGlob, flagShadowTarget } from "./rules.ts";
 import type { ApprovalCall, ApprovalRules, ApprovalTarget } from "./rules.ts";
 
 /** Parameters whose value is a filesystem path (the recognition heuristic). */
@@ -99,7 +99,12 @@ export function extractTargets(
       return { tool: toolName, recognized, targets: [], bailReason: "no command string to inspect" };
     }
     const parsed = parseCommandline(command, workspace);
-    if (!parsed.ok) return { tool: toolName, recognized, targets: [], bailReason: parsed.reason };
+    if (!parsed.ok) {
+      // The bail's carry rides along (analyzed segments, the bailing argv0,
+      // and the salvaged segment-start names for tokenizer-refused lines):
+      // deny rules can veto a call the analysis could not finish.
+      return { tool: toolName, recognized, targets: parsed.targets ?? [], bailReason: parsed.reason };
+    }
     return { tool: toolName, recognized, targets: parsed.targets };
   }
 
@@ -188,6 +193,15 @@ export function suggestRuleLine(call: ApprovalCall): string {
   for (const t of required.slice(0, MAX_LISTED_TARGETS)) {
     const value = t.pathy ? (t.relative ?? t.value) : t.value;
     entries.push(`${call.tool}.${t.param}=${value}`);
+  }
+  // An exec-env shadow is the one demotion liftable by a printed line, and
+  // ONLY by its exact value: `bash.env=LD_PRELOAD=*` would be a skeleton key
+  // over the environment. Exec-shaped flags (`-c`, `--rcfile=x`, `-exec`)
+  // carry no liftable glob -- naming the flag without its value consents to
+  // any program it selects -- so they suggest nothing beyond the cmd line.
+  const shadow = flagShadowTarget(call);
+  if (shadow && shadow.param === "env") {
+    entries.push(`${call.tool}.env=${shadow.value}`);
   }
   if (entries.length === 0) entries.push(call.tool);
   if (required.length > MAX_LISTED_TARGETS) entries.push("...");

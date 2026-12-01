@@ -28,8 +28,9 @@ This is deliberately **not** the webui WebSocket protocol. That one is the webui
 | `prompt` | `text` (required, non-empty) | Non-`/` text is submitted like a terminal send: steers mid-run, queues at idle. `/`-prefixed text runs as a slash command (`/compact`, `/sessions`, `/attach ...`). |
 | `cancel` | `session` (optional; default: connection's session) | The Esc-equivalent: stop the current run. |
 | `interrupt` | `session` (optional) | Harder stop (same seam as the CLI interrupt). |
-| `status` | — | Reply `data`: `{ current, sessions: [{id, model?, profile?}], pendingAsks: [...] }`. |
+| `status` | — | Reply `data`: `{ current, sessions: [{id, model?, profile?}], pendingAsks: [...], sessionGrants?: [{sessionId, grants: [{key, addedAt}]}] }`. `sessionGrants` mirrors the live `userGate` "allow for session" memos (absent when no gate serves grants here). |
 | `answer` | `askId` (required), `answers` (required object) | Resolve a pending `ask` (see below). |
+| `revoke` | `session` (optional; default: connection's session), `key` (optional) | Drop one session approval memo (`key`) or the session's whole set (no `key`). Reply `data`: `{ session, revoked }` -- the count of memos REMOVED (revoking what was never granted replies ok with 0). Precedence, honestly: `decide` runs before the memo, so a deny rule already binds and a saved allow rule already covers; revoking removes the PROMPT SUPPRESSION, it never retroactively denies a call that ran. An error reply when no `userGate` grants surface exists on this host. |
 | `shutdown` | — | Acks, closes the connection, process exits 0. |
 
 `id` is an optional string/number echoed on the reply for correlation. Records without `id` still act, but you get no ack. A malformed line produces `{"type":"error"}`; a well-formed line with a readable `id` that fails validation produces `reply(ok:false, id)` so pipelining clients can correlate.
@@ -69,6 +70,7 @@ One session per connection in v1; `hello` names it. Multi-attach (`/attach`) rid
 | `command_result` | `content` (slash-command output) |
 | `task_progress` | `taskId`, `status`, `message?` |
 | `question` | `questions` -- display only; answer via the paired `ask` record |
+| `approval` | `toolCallId`, `tool`, `targets` (bounded echoes), `provenance`, `verdict` (`allow`/`deny`), `scope?` (`once`/`session`/`persisted`), `reason` -- one verdict from the approval gate, joined to its `question` event by `toolCallId`; durable where the session log is on (the `approval` record), a live trail otherwise |
 | `queue_update` | `pending`, `preview` -- live-only queue chip state |
 | `stream_reset` | `{}` (streaming buffer invalidated) |
 

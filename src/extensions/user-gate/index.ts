@@ -10,10 +10,18 @@
 // answer all become an explicit block carrying the reason and the config line that would have allowed it.
 // The handler never throws (TOOL_CALL pipeline is failOnError, throwing would surface as an execution error instead of a clean denial).
 //
-// Prompts are queued one-at-a-time process-wide: parallel tool calls ask in turn, so only one question is ever live in the UI.
+// Prompts are queued one-at-a-time PER SESSION: parallel tool calls of one session ask in turn,
+// so only one question per session is ever live; an unattended hold in one session no longer
+// stalls another session's approvals behind it.
 //
 // "Always allow" is a per-session memo (tool + required target values, keyed by
-// payload.agent.sessionId) plus a printed config line. Nothing is ever written to config from here.
+// payload.agent.sessionId; listable and revocable over ui-rpc) plus a printed
+// config line. "Allow and save rule" is the one answer that DOES write config:
+// the suggested rule appends to userGate.allow through the panel's own write
+// chain plus the live prepare/apply transaction (persist.ts), and only when
+// the rule is safe to persist.
+//
+// enabled:false (or missing): loads nothing. The gate enforces nothing unless it is on.
 
 import { HOOKS, type GateAction } from "@core/hooks.ts";
 import { canonEqual, registerConfigApplyHook } from "@core/config/apply-hooks.ts";
@@ -23,22 +31,23 @@ import {
   getExtensionConfig,
 } from "@core/extensions/types.ts";
 import type { HookPayloads } from "@core/extensions/types.ts";
-import type { QuestionSeam } from "@core/context/input.ts";
+import { unansweredReason, type QuestionDef, type QuestionSeam } from "@core/context/input.ts";
 import { formatError } from "@core/error.ts";
 import { logger } from "@utils/logger.ts";
 import {
   compileApprovalRules,
   decide,
   type ApprovalCall,
+  type ApprovalDecision,
   type ApprovalRules,
   type ResolvedUserGateConfig,
 } from "@utils/approvals/rules.ts";
 import { extractTargets, suggestRuleLine } from "@utils/approvals/index.ts";
-import { summarizeToolArgs } from "@core/extensions/tool-utils.ts";
 import type { ToolDisplaySpec } from "@core/extensions/tool-registry.ts";
 import { resolveCliDiff, renderCliDiff } from "@utils/cli/diff-render.ts";
 import { spoofSafe } from "@utils/spoof.ts";
 import { ABORTED, raceAbort } from "@utils/promise.ts";
+import { saveApprovalRule, saveCandidates } from "./persist.ts";
 
 type ToolCallPayload = HookPayloads["tool:call"];
 
@@ -46,34 +55,71 @@ type ToolCallPayload = HookPayloads["tool:call"];
 type InputLike = QuestionSeam;
 
 const ANSWER_KEY = "approve";
-const OPTIONS = ["allow once", "allow for session", "deny"];
-/** Args are echoed to the human, bounded so one call can't flood the prompt. */
-const MAX_ARGS_ECHO = 400;
-/**
- * Same bounded-echo posture for the targets line: an agent_browser evaluate
- * target is a whole model-authored script, and multi-KB is the normal size,
- * so raw values would bury the question under the very thing being approved.
- * DISPLAY TRUNCATION ONLY: rule matching and the allow-for-session memo key
- * (memoKey) keep the FULL raw value, so two scripts that share a visible
- * prefix are still separate asks and separate grants.
- */
+const OPTIONS = ["allow once", "allow for session", "deny", "cancel turn"];
+/** The fourth answer, inserted after "allow for session" only when a safe
+ *  rule can be persisted (see persist.ts's saveCandidates). */
+const SAVE_OPTION = "allow and save rule";
+/** The session log's bounded target echoes: the approval row is an index into
+ *  the call, and the full bytes already ride the call's own rows. The PROMPT
+ *  shows everything (see approvalPromptText); display truncation here only. */
 const MAX_TARGET_ECHO = 200;
 
 /** How the human answered an ask. */
 type AskOutcome =
-  | { action: "allow"; session: boolean }
-  | { action: "deny"; reason: string };
+  /** `viaGrant`: the slot's post-acquire re-check found a grant that landed while queued. */
+  | {
+      action: "allow";
+      session: boolean;
+      viaGrant?: boolean;
+      /** Chose "allow and save rule"; the entries ran through saveApprovalRule. */
+      save?: boolean;
+      /** The entries landed in the file (live or restart-bound -- the notices say). */
+      saved?: boolean;
+      savedPath?: string;
+      /** Non-null when the save did not fully land; the call still ran. */
+      saveError?: string;
+    }
+  /** `reattemptHint` false drops the "Do not re-attempt it." line (no human veto was cast). */
+  | { action: "deny"; reason: string; reattemptHint?: boolean };
+
+/** Sentinel the gate timer races in with when the human window closes. */
+const EXPIRED: unique symbol = Symbol("approval-window-expired");
+
+/** One visible "allow for session" memo: key + grant time (epoch ms). */
+export interface SessionGrantRow {
+  key: string;
+  addedAt: number;
+}
 
 /**
- * Process-wide one-at-a-time prompt queue. Anything that decides to prompt
- * (any session, any parallel tool call) takes its turn here, so the UI never
- * has two live questions.
+ * List/revoke surface for the in-memory session grants. Precedence: decide()
+ * runs BEFORE the memo, so a live deny already binds and a saved allow already
+ * covers -- revoking removes prompt suppression only, never retroactively.
  */
-let queueTail: Promise<unknown> = Promise.resolve();
+export interface UserGateGrantsService {
+  list(): Array<{ sessionId: string; grants: SessionGrantRow[] }>;
+  /** Drop one memo (key) or a whole session's set; returns how many went. */
+  revoke(sessionId: string, key?: string): number;
+}
 
-export function enqueuePrompt<T>(task: () => Promise<T>): Promise<T> {
-  const run = queueTail.then(task, task);
-  queueTail = run.catch(() => {});
+/** Registry name for the grants surface (ui-rpc status/revoke consume it;
+ *  same handshake shape as the subagents' TASK_MANAGER_SERVICE). */
+export const USER_GATE_GRANTS_SERVICE = "userGate.grants";
+
+/**
+ * One at-a-time prompt lane PER session (a held approval in session A must
+ * not stall session B behind it, as the old process-global tail did). No
+ * session id -> one shared fallback lane. SESSION_END drops dead lanes.
+ */
+const queueTails = new Map<string, Promise<unknown>>();
+let fallbackTail: Promise<unknown> = Promise.resolve();
+
+export function enqueuePrompt<T>(sessionId: string | null, task: () => Promise<T>): Promise<T> {
+  const prev = sessionId === null ? fallbackTail : (queueTails.get(sessionId) ?? Promise.resolve());
+  const run = prev.then(task, task);
+  const guard = run.catch(() => {}); // a failed ask must not poison the lane
+  if (sessionId === null) fallbackTail = guard;
+  else queueTails.set(sessionId, guard);
   return run;
 }
 
@@ -108,12 +154,20 @@ function memoKey(call: ApprovalCall): string {
   return `${call.tool}\u0000${parts.join("\u0001")}`;
 }
 
-/**
- * The args line when the prompt already carries a diff: the diff parts' OWN
- * string args drop out (their bytes are the block below, and echoing a 4 KB
- * oldString twice buries the question it belongs to) and what remains -- the
- * path, the flags -- reads as the shared `k: v` fold.
- */
+/** The args block, whole: every value verbatim (multi-line strings included,
+ * nested values as raw JSON). The shared summarizeToolArgs fold exists so a
+ * transcript ROW stays one line; a consent prompt is the human's only look at
+ * what they are agreeing to, so it gets the bytes instead of the fold. */
+function fullArgEcho(args: Record<string, unknown>): string {
+  return Object.entries(args)
+    .map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
+    .join("\n");
+}
+
+/** The args block when the prompt already carries a diff: the diff parts' OWN
+ *  string args drop out (their bytes are the block below, and echoing a 4 KB
+ *  oldString twice buries the question it belongs to); what remains -- the
+ *  path, the flags, an `LD_PRELOAD=` the diff never shows -- is echoed whole. */
 function diffArgEcho(args: Record<string, unknown>, display: ToolDisplaySpec[]): string {
   const rest = { ...args };
   for (const spec of display) {
@@ -122,7 +176,7 @@ function diffArgEcho(args: Record<string, unknown>, display: ToolDisplaySpec[]):
       if (key !== undefined) delete rest[key];
     }
   }
-  return summarizeToolArgs(rest);
+  return fullArgEcho(rest);
 }
 
 /**
@@ -160,7 +214,8 @@ function parentAttribution(agent: unknown, parentToolCallId: string): string {
     : `inner call from parent call <${parentToolCallId}>`;
 }
 
-/** What the human sees. Bounded, and always ends with the persistence hint.
+/** What the human sees: the whole call, nothing folded, and always the
+ * persistence hint.
  * `diffText` is the change itself -- the block `resolveCliDiff`/`renderCliDiff`
  * compose for this call's declaration: the human approves what they can read,
  * so a declared-diff call shows the same capped block the transcript commits,
@@ -174,16 +229,17 @@ function approvalPromptText(
   diffText: string | null,
   attribution: string | null,
 ): string {
+  // Whole, not folded: a command-position assignment (`LD_PRELOAD=…`), a flag
+  // the human has never seen, or the tail of a script past some budget is
+  // exactly what consent would be missing. env shadows ride despite denyOnly
+  // for the same reason -- they are the payload of an otherwise clean argv0.
   const targets = call.targets
-    .filter((t) => !t.denyOnly)
-    .slice(0, 6)
-    .map((t) =>
-      `${t.param}: ${t.value.length > MAX_TARGET_ECHO ? `${t.value.slice(0, MAX_TARGET_ECHO)}…` : t.value}`,
-    );
+    .filter((t) => !t.denyOnly || t.param === "env")
+    .map((t) => `${t.param}: ${t.value}`);
   const lines = [`Approve this tool call? (${call.tool})`];
   if (attribution) lines.push(`  ${attribution}`);
   if (argsEcho !== "") {
-    lines.push(`  args: ${argsEcho.length > MAX_ARGS_ECHO ? `${argsEcho.slice(0, MAX_ARGS_ECHO)}…` : argsEcho}`);
+    lines.push(`  args: ${argsEcho}`);
   }
   if (diffText) lines.push(diffText);
   if (targets.length > 0) lines.push(`  targets: ${targets.join(" | ")}`);
@@ -193,56 +249,234 @@ function approvalPromptText(
 }
 
 /**
+ * Event the ask on the output bus so surfaces SEE the hold: the webui's
+ * first-hold card, the session log's fsynced `question_asked`, and the
+ * index's awaiting_question state all ride this event (same shape the
+ * question tool emits; the answered side rides questionAnswered).
+ * Never throws: the prompt works without the event.
+ */
+function emitQuestionEvent(agent: unknown, toolCallId: string, question: QuestionDef): void {
+  const emit = (agent as { emitOutput?: (name: string, data: Record<string, unknown>) => void } | null | undefined)
+    ?.emitOutput;
+  if (typeof emit !== "function") return;
+  try {
+    emit.call(agent, "question", {
+      questions: [question],
+      ...(typeof toolCallId === "string" && toolCallId !== "" ? { toolCallId } : {}),
+    });
+  } catch {
+    // A surface that cannot take the event still gets the seam-rendered prompt.
+  }
+}
+
+/** The journal's bounded target echoes: the row is an index into the call, and
+ *  the call's own rows carry its bytes. Truncation is display-only; rule
+ *  matching and the memo key keep full values. env shadows ride despite
+ *  denyOnly -- they are the payload of an otherwise clean argv0. */
+function journalTargets(call: ApprovalCall): string[] {
+  return call.targets
+    .filter((t) => !t.denyOnly || t.param === "env")
+    .slice(0, 6)
+    .map((t) =>
+      `${t.param}: ${t.value.length > MAX_TARGET_ECHO ? `${t.value.slice(0, MAX_TARGET_ECHO)}…` : t.value}`,
+    );
+}
+
+/**
+ * Journal one verdict (OUTPUT_EVENT.APPROVAL): block, human allow
+ * (scope once/session/persisted), or grant-suppressed allow. Joins the ask
+ * by toolCallId. Silent auto-allows journal nothing -- a row per call would
+ * bury the audit trail. Never throws: the verdict stands regardless.
+ */
+function emitApprovalVerdict(
+  agent: unknown,
+  ev: {
+    toolCallId: string;
+    tool: string;
+    targets: string[];
+    provenance: string;
+    verdict: "allow" | "deny";
+    reason: string;
+    scope?: "once" | "session" | "persisted";
+  },
+): void {
+  const emit = (agent as { emitOutput?: (name: string, data: Record<string, unknown>) => void } | null | undefined)
+    ?.emitOutput;
+  if (typeof emit !== "function") return;
+  try {
+    emit.call(agent, "approval", { ...ev });
+  } catch {
+    // Same posture as emitQuestionEvent: the verdict stands regardless.
+  }
+}
+
+/** The real turn interrupt (the write; runSignal only reads). agent.cancel()
+ *  is what the websocket and ui-rpc interrupt paths converge on; the run ends
+ *  aborted, queued turns with it. Guarded: a double without cancel() still
+ *  blocks the call. */
+function cancelTurn(agent: unknown): void {
+  try {
+    (agent as { cancel?: () => void } | null | undefined)?.cancel?.();
+  } catch {
+    // Nothing else to do: the block below stops the call regardless.
+  }
+}
+
+/** Who said so, for the verdict log: "bash.cmd=rm (shipped-default)", a list
+ *  of matched rules, or the posture. Reads decide()'s provenance return. */
+function provenanceOf(decision: ApprovalDecision, rules: ApprovalRules): string {
+  const hits = decision.matchedRules ?? [];
+  if (hits.length > 0) return hits.map((r) => `${r.raw}${r.source ? ` (${r.source})` : ""}`).join(", ");
+  return `posture default "${rules.default}"`;
+}
+
+/** Everything one ask needs. One bag: the ask grew past a readable
+ *  positional list with the event, interrupt, and timeout. */
+interface AskContext {
+  call: ApprovalCall;
+  reasons: string[];
+  argsEcho: string;
+  diffText: string | null;
+  attribution: string | null;
+  input: InputLike | null | undefined;
+  signal: AbortSignal | null;
+  /** The payload's agent: emitOutput (the QUESTION event) + cancel (turn cancel). */
+  agent: unknown;
+  toolCallId: string;
+  /** 0 = hold forever (the pre-knob behavior). Deny-on-expiry, never allow. */
+  askTimeoutSecs: number;
+  /** The entries "allow and save rule" would persist; null = not offered. */
+  saveCandidates: string[] | null;
+}
+
+/**
  * One ask -> one prompt -> allow/deny. Never throws: every non-allow is a deny
  * with a reason, including a UI that explodes mid-prompt.
  */
-async function askUser(
-  call: ApprovalCall,
-  reasons: string[],
-  argsEcho: string,
-  diffText: string | null,
-  attribution: string | null,
-  input: InputLike | null | undefined,
-  signal: AbortSignal | null,
-): Promise<AskOutcome> {
+async function askUser(ctx: AskContext): Promise<AskOutcome> {
   try {
-    if (signal?.aborted) return { action: "deny", reason: "cancelled before the prompt" };
-    if (!input || !input.isInteractive()) {
-      return { action: "deny", reason: `no interactive UI to approve ${call.tool} (${reasons.join("; ")})` };
+    if (ctx.signal?.aborted) return { action: "deny", reason: "cancelled before the prompt" };
+    if (!ctx.input || !ctx.input.isInteractive()) {
+      return { action: "deny", reason: `no interactive UI to approve ${ctx.call.tool} (${ctx.reasons.join("; ")})` };
     }
 
-    const question = {
+    const question: QuestionDef = {
       key: ANSWER_KEY,
-      prompt: approvalPromptText(call, reasons, argsEcho, diffText, attribution),
-      options: OPTIONS,
+      prompt: approvalPromptText(ctx.call, ctx.reasons, ctx.argsEcho, ctx.diffText, ctx.attribution),
+      // The save option sits between the two allows, and only when a safe
+      // vetted rule exists -- persistability was decided before the ask.
+      options:
+        ctx.saveCandidates && ctx.saveCandidates.length > 0
+          ? ["allow once", "allow for session", SAVE_OPTION, "deny", "cancel turn"]
+          : OPTIONS,
       required: true,
       default: "deny",
-      allowOther: false,
+      // Free text is DENY WITH INSTRUCTION ("denied by user: ..."), not a
+      // hole. Magic words, default-deny, and fail-closed paths unchanged.
+      allowOther: true,
     };
+    emitQuestionEvent(ctx.agent, ctx.toolCallId, question);
 
-    // A prompt nobody will answer (run cancelled) must resolve toward deny
-    // rather than dangle: race the agent's run abort.
-    const outcome = await raceAbort(() => input.collectAnswers([question], signal), [signal]);
-    if (outcome === ABORTED) {
-      return { action: "deny", reason: "cancelled while awaiting approval" };
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    // With a bounded window the seam sees a forwarded signal, not the raw
+    // run signal: expiry must RELEASE the live prompt (the interactive CLI
+    // holds readline takeover for as long as collectAnswers is pending),
+    // not merely stop listening to its answer. The run abort forwards
+    // through, so the interrupt path stays what it was. No window (the
+    // default) -> the run signal passes through exactly as before.
+    let seamSignal = ctx.signal;
+    let detachForward: (() => void) | null = null;
+    const expiry = ctx.askTimeoutSecs > 0 ? new AbortController() : null;
+    if (expiry) {
+      seamSignal = expiry.signal;
+      if (ctx.signal) {
+        if (ctx.signal.aborted) expiry.abort();
+        else {
+          const forward = () => expiry.abort();
+          ctx.signal.addEventListener("abort", forward, { once: true });
+          detachForward = () => ctx.signal!.removeEventListener("abort", forward);
+        }
+      }
     }
+    try {
+      // A prompt nobody will answer must resolve toward deny, not dangle:
+      // race the run abort and, when set, the gate's own window. Whichever
+      // fires first wins; on a WS surface the bridge's questionStrategy timer
+      // may win the same race -- both settle toward deny, same polarity.
+      const collected = raceAbort(() => ctx.input!.collectAnswers([question], seamSignal), [ctx.signal]);
+      const outcome =
+        ctx.askTimeoutSecs > 0
+          ? await Promise.race([
+              collected,
+              new Promise<typeof EXPIRED>((res) => {
+                timer = setTimeout(() => {
+                  res(EXPIRED);
+                  // Release the un-answered prompt. Its later settle is
+                  // discarded: the window closing IS the deny.
+                  expiry!.abort();
+                }, ctx.askTimeoutSecs * 1000);
+              }),
+            ])
+          : await collected;
 
-    const answer = String((outcome as Record<string, unknown> | undefined)?.[ANSWER_KEY] ?? "")
-      .trim()
-      .toLowerCase();
-    if (answer === "allow once") return { action: "allow", session: false };
-    if (answer === "allow for session") return { action: "allow", session: true };
-    return { action: "deny", reason: `user denied (${answer || "no answer"})` };
+      if (outcome === EXPIRED) {
+        // No grant, no allow: the window closing is a deny like any other.
+        return {
+          action: "deny",
+          reason: `approval window expired (no human answer within ${ctx.askTimeoutSecs}s)`,
+        };
+      }
+      if (outcome === ABORTED) {
+        return { action: "deny", reason: "cancelled while awaiting approval" };
+      }
+
+      // Interrupted is not denied: an input that settled WITHOUT an answer
+      // (RPC EOF, worker answerer-gone) stamps the unanswered marker. "Do not
+      // re-attempt it" there records a veto nobody cast -- drop it and say
+      // what actually happened.
+      const notAnswered = unansweredReason(outcome);
+      if (notAnswered !== null) {
+        return {
+          action: "deny",
+          reason: `no human decision (interrupted/disconnected): ${notAnswered}`,
+          reattemptHint: false,
+        };
+      }
+
+      const text = String((outcome as Record<string, unknown> | undefined)?.[ANSWER_KEY] ?? "").trim();
+      const answer = text.toLowerCase();
+      if (answer === "allow once") return { action: "allow", session: false };
+      if (answer === "allow for session") return { action: "allow", session: true };
+      if (answer === SAVE_OPTION) return { action: "allow", session: false, save: true };
+      if (answer === "cancel turn") {
+        // The human pressed the emergency brake, not the deny button: interrupt
+        // the run (see cancelTurn) so the model never plans over a "denied" row.
+        cancelTurn(ctx.agent);
+        return { action: "deny", reason: "turn cancelled by the human at the approval prompt", reattemptHint: false };
+      }
+      if (answer === "deny") return { action: "deny", reason: "user denied (deny)" };
+      if (answer === "") return { action: "deny", reason: "user denied (no answer)" };
+      // Non-magic free text is deny with the human's words appended: the only
+      // channel for "not this -- do THAT instead". Fail-closed polarity holds.
+      return { action: "deny", reason: `denied by user: ${text}` };
+    } finally {
+      if (timer) clearTimeout(timer);
+      // One listener per ask: the run signal outlives it and serves the
+      // next gated call in the same run.
+      detachForward?.();
+    }
   } catch (e) {
     return { action: "deny", reason: `approval UI failed, denied: ${formatError(e)}` };
   }
 }
 
-function blockText(reasons: string[], hint: string | null): string {
+function blockText(reasons: string[], hint: string | null, withReattempt = true): string {
   return [
     `Tool call blocked: ${reasons.join("; ")}`,
     ...(hint ? [hint] : []),
-    "Do not re-attempt it. Tell the user what you were trying to do and let them decide.",
+    ...(withReattempt
+      ? ["Do not re-attempt it. Tell the user what you were trying to do and let them decide."]
+      : []),
   ].join("\n");
 }
 
@@ -294,25 +528,35 @@ function describeRuleSwap(before: ApprovalRules, after: ApprovalRules): string {
   return b === a ? `same shape, rule contents changed (${a})` : `${b} -> ${a}`;
 }
 
+/** Human window from a userGate block. Garbage (absent, non-finite, negative)
+ *  reads as 0 = hold forever: an unreadable knob must not close windows. */
+function readAskTimeout(block: unknown): number {
+  const v = (block as { askTimeoutSecs?: unknown } | null | undefined)?.askTimeoutSecs;
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
+}
+
 export function create(core: CoreContext): ExtensionInstance {
   const raw = getExtensionConfig<ResolvedUserGateConfig>(core, "userGate");
-  // OFF by default: with `default: "ask"` an on-by-default gate would prompt
-  // every existing user on every tool call.
+  // Inert unless enabled === true: no prompts, no deny enforcement, no hooks.
+  // A disabled extension has no effects -- enforcement lives in the exec
+  // fence and workspace.deny, not here. (A raw block with no `enabled` is a
+  // hand-built test double that never resolved the schema: also hook-less.)
   if (raw.enabled !== true) return {};
 
-  // Mutable on purpose: the config-write path swaps a freshly compiled rule
-  // set in here (see the prepare/apply rows below), and the tool-call handler
-  // reads the holder per call, so the NEXT gated call is decided by the rules
-  // the file holds now. The boot compile below stays boot-only: its fail-closed
-  // block-everything branch is the posture of a config that could never have
-  // booted, and it is not reachable from a runtime write (the prepare hook
-  // refuses those before the store moves).
-  const gate: { rules: ApprovalRules } = { rules: undefined as unknown as ApprovalRules };
+  // Mutable: the config-write path swaps a freshly compiled rule set in here
+  // and the handler reads it per call, so the next call sees the current file.
+  // The boot fail-closed branch below is for a config that could never boot,
+  // and a runtime write cannot reach it (the prepare hook refuses bad rules
+  // before the store moves).
+  const gate: { rules: ApprovalRules; askTimeoutSecs: number } = {
+    rules: undefined as unknown as ApprovalRules,
+    askTimeoutSecs: readAskTimeout(raw),
+  };
   try {
     gate.rules = compileApprovalRules(raw);
   } catch (e) {
-    // A malformed rule must not be silently dropped, and must not fail open:
-    // every call is blocked until the config is fixed or the gate is disabled.
+    // Malformed rule with the gate ON: fail closed. Not silently dropped,
+    // not fail-open -- every call blocks until the config is fixed.
     const why = formatError(e);
     logger.error(`[user-gate] invalid userGate config: ${why}`);
     return {
@@ -326,13 +570,35 @@ export function create(core: CoreContext): ExtensionInstance {
   }
 
   /**
-   * In-memory only: allows die with the process, by design.
-   * Keyed by the requesting agent's sessionId: one process serves many webui/ws
-   * sessions, and a grant made while talking to one of them must not silence
-   * prompts in another. A call with no session id gets no memo (fail toward
-   * prompting: "allow for session" degrades to "allow once").
+   * In-memory, dies with the process. Keyed by sessionId -> (memo-key ->
+   * addedAt ms), so the grants service can list/revoke. Per-session so a
+   * grant in one webui/ws session does not silence another. No session id ->
+   * no memo (fail toward prompting: "allow for session" becomes "allow once").
    */
-  const sessionGrants = new Map<string, Set<string>>();
+  const sessionGrants = new Map<string, Map<string, number>>();
+
+  // The list/revoke surface (ui-rpc status + `revoke`). Precedence is the
+  // interface's contract (decide before memo), restated in docs/machine-rpc.md.
+  const grantsService: UserGateGrantsService = {
+    list: () =>
+      Array.from(sessionGrants.entries(), ([sessionId, grants]) => ({
+        sessionId,
+        grants: Array.from(grants, ([key, addedAt]) => ({ key, addedAt })),
+      })),
+    revoke: (sessionId, key) => {
+      if (key === undefined) {
+        const n = sessionGrants.get(sessionId)?.size ?? 0;
+        sessionGrants.delete(sessionId);
+        return n;
+      }
+      const mine = sessionGrants.get(sessionId);
+      if (!mine) return 0;
+      const had = mine.delete(key) ? 1 : 0;
+      if (mine.size === 0) sessionGrants.delete(sessionId);
+      return had;
+    },
+  };
+  core.services?.register?.(USER_GATE_GRANTS_SERVICE, grantsService);
 
   /**
    * The tool's declared display parts, read through the registry like every
@@ -362,19 +628,20 @@ export function create(core: CoreContext): ExtensionInstance {
       }
 
       const decision = decide(call, gate.rules);
-      // Allow returns NOTHING (no-opinion), matching how file-watch defers:
-      // an explicit `{ action: "continue" }` is still adopted onto the
-      // payload and rewrites an earlier handler's verdict record. With the
-      // gate's shouldStop a returned block/handled can no longer be
-      // disarmed, but the no-opinion form stays the correct allow shape --
-      // the gate never claims a verdict it did not make.
-      if (decision.verdict === "allow") return;
+
       if (decision.verdict === "deny") {
-        logger.info(`[user-gate] deny: ${decision.reasons.join("; ")}`);
-        // A deny rule has no in-session remedy, and saying so stops the model
-        // negotiating. A default-deny block DOES have one: the allow-list line
-        // that would have matched, which is what makes an allowlist-only run
-        // (nobody at the keyboard) debuggable from its own transcript.
+        logger.info(`[user-gate] deny [${provenanceOf(decision, gate.rules)}]: ${decision.reasons.join("; ")}`);
+        emitApprovalVerdict(payload.agent, {
+          toolCallId: payload.toolCallId,
+          tool: payload.toolName,
+          targets: journalTargets(call),
+          provenance: provenanceOf(decision, gate.rules),
+          verdict: "deny",
+          reason: decision.reasons.join("; "),
+        });
+        // A deny rule has no in-session remedy; say so and the model stops
+        // negotiating. A default-deny block DOES have one: the allow-list
+        // line that would have matched (makes allowlist runs debuggable).
         const hint =
           decision.deniedBy === "default"
             ? suggestRuleLine(call)
@@ -382,10 +649,46 @@ export function create(core: CoreContext): ExtensionInstance {
         return { action: "block", result: blockText(decision.reasons, hint) };
       }
 
+      // Allow returns NOTHING (no-opinion), matching how file-watch defers:
+      // an explicit `{ action: "continue" }` is still adopted onto the
+      // payload and rewrites an earlier handler's verdict record. With the
+      // gate's shouldStop a returned block/handled can no longer be
+      // disarmed, but the no-opinion form stays the correct allow shape --
+      // the gate never claims a verdict it did not make.
+      if (decision.verdict === "allow") return;
+
       const key = memoKey(call);
       const rawSessionId = (payload.agent as { sessionId?: unknown } | undefined)?.sessionId;
       const grantKey = typeof rawSessionId === "string" ? rawSessionId : null;
-      if (grantKey !== null && sessionGrants.get(grantKey)?.has(key)) return;
+      const hasGrant = () => grantKey !== null && sessionGrants.get(grantKey)?.has(key) === true;
+      const what = call.bailReason ? "(unparsed call)" : key.split("\u0000")[1] || "it";
+      if (hasGrant()) {
+        logger.info(`[user-gate] allowed (session grant): ${payload.toolName} ${what}`);
+        emitApprovalVerdict(payload.agent, {
+          toolCallId: payload.toolCallId,
+          tool: payload.toolName,
+          targets: journalTargets(call),
+          provenance: "session grant",
+          verdict: "allow",
+          scope: "session",
+          reason: "a prior 'allow for session' answer suppressed this prompt",
+        });
+        return;
+      }
+
+      // "Allow and save rule" is offered only when the host can persist
+      // (live store + bound config dir) and saveCandidates vetted the rule.
+      // Doubles without a store keep the plain options.
+      const saveEntries =
+        core.configStore &&
+        typeof core.resolved?.configDir === "string" &&
+        core.resolved.configDir !== ""
+          ? saveCandidates(
+              call,
+              candidateBlock(undefined, core),
+              parsedArgs.ok ? parsedArgs.args.command ?? parsedArgs.args.cmd : undefined,
+            )
+          : null;
 
       // Approve what you can read: a call whose tool declares a kind "diff"
       // part shows that part in the prompt -- the same capped block the
@@ -402,39 +705,116 @@ export function create(core: CoreContext): ExtensionInstance {
         typeof payload.parentToolCallId === "string" && payload.parentToolCallId !== ""
           ? parentAttribution(payload.agent, payload.parentToolCallId)
           : null;
-      const outcome = await enqueuePrompt(() =>
-        askUser(
+      // The grant is re-checked and written INSIDE the acquired slot: two
+      // parallel identical calls with one "allow for session" answer produce
+      // one prompt -- nothing slips between the answer and the memo.
+      const outcome = await enqueuePrompt(grantKey, async (): Promise<AskOutcome> => {
+        if (hasGrant()) return { action: "allow", session: false, viaGrant: true };
+        const out = await askUser({
           call,
-          decision.reasons,
-          proposed && parsedArgs.ok ? diffArgEcho(parsedArgs.args, diffDisplay) : payload.input,
+          reasons: decision.reasons,
+          argsEcho: !parsedArgs.ok
+            ? payload.input
+            : proposed
+              ? diffArgEcho(parsedArgs.args, diffDisplay)
+              : fullArgEcho(parsedArgs.args),
           diffText,
           attribution,
-          (payload.toolCtx?.get("input") as InputLike | undefined) ?? null,
-          runSignal(payload.agent, payload.toolCtx as { get(key: string): unknown } | undefined),
-        ),
-      );
+          input: (payload.toolCtx?.get("input") as InputLike | undefined) ?? null,
+          signal: runSignal(payload.agent, payload.toolCtx as { get(key: string): unknown } | undefined),
+          agent: payload.agent,
+          toolCallId: payload.toolCallId,
+          askTimeoutSecs: gate.askTimeoutSecs,
+          saveCandidates: saveEntries,
+        });
+        // The human consented to the CALL first, so a failed save never
+        // un-runs it: the call rides on as allow-once, loudly.
+        if (out.action === "allow" && out.save && saveEntries) {
+          try {
+            const res = await saveApprovalRule(core, saveEntries, {
+              actor: grantKey ?? undefined,
+            });
+            if (res.ok) {
+              out.saved = true;
+              out.savedPath = res.path;
+              if (!res.liveApplied) out.saveError = res.notices.join("; ");
+              logger.info(
+                `[user-gate] rule saved to ${res.path}: ${res.entries.join(", ")}${res.liveApplied ? " (live)" : ` (not live: ${res.notices.join("; ")})`}`,
+              );
+            } else {
+              out.saveError =
+                res.saved.length > 0
+                  ? `${res.error}; entries already in the file: ${res.saved.join(", ")}`
+                  : res.error;
+              logger.warn(
+                `[user-gate] allow-and-save failed (${out.saveError}); the call ran on a one-time allow`,
+              );
+            }
+          } catch (e) {
+            out.saveError = formatError(e);
+            logger.warn(
+              `[user-gate] allow-and-save failed (${out.saveError}); the call ran on a one-time allow`,
+            );
+          }
+        }
+        if (out.action === "allow" && out.session && grantKey !== null) {
+          let mine = sessionGrants.get(grantKey);
+          if (!mine) {
+            mine = new Map();
+            sessionGrants.set(grantKey, mine);
+          }
+          mine.set(key, Date.now());
+        }
+        return out;
+      });
 
       if (outcome.action === "allow") {
+        if (outcome.viaGrant) {
+          logger.info(`[user-gate] allowed (session grant): ${payload.toolName} ${what}`);
+          emitApprovalVerdict(payload.agent, {
+            toolCallId: payload.toolCallId,
+            tool: payload.toolName,
+            targets: journalTargets(call),
+            provenance: "session grant",
+            verdict: "allow",
+            scope: "session",
+            reason: "a prior 'allow for session' answer suppressed this prompt",
+          });
+          return;
+        }
         // Without a session to remember by, "allow for session" degrades to
         // "allow once" -- and the log line says what actually happened.
         const remembered = outcome.session && grantKey !== null;
-        if (remembered) {
-          let mine = sessionGrants.get(grantKey);
-          if (!mine) {
-            mine = new Set();
-            sessionGrants.set(grantKey, mine);
-          }
-          mine.add(key);
-        }
-        const what = call.bailReason ? "(unparsed call)" : key.split("\u0000")[1] || "it";
         logger.info(
-          `[user-gate] allowed${remembered ? " for session" : " once"}: ${payload.toolName} ${what}\n  ${suggestRuleLine(call)}`,
+          `[user-gate] allowed${remembered ? " for session" : " once"} by human [asked via ${provenanceOf(decision, gate.rules)}]: ${payload.toolName} ${what}${outcome.saved ? "" : `\n  ${suggestRuleLine(call)}`}`,
         );
+        emitApprovalVerdict(payload.agent, {
+          toolCallId: payload.toolCallId,
+          tool: payload.toolName,
+          targets: journalTargets(call),
+          provenance: `asked via ${provenanceOf(decision, gate.rules)}`,
+          verdict: "allow",
+          scope: outcome.saved ? "persisted" : remembered ? "session" : "once",
+          reason: outcome.saveError
+            ? `approved by the human; the rule save did not fully land: ${outcome.saveError}`
+            : "approved by the human",
+        });
         return;
       }
 
-      logger.info(`[user-gate] deny: ${outcome.reason}`);
-      return { action: "block", result: blockText([outcome.reason], suggestRuleLine(call)) };
+      logger.info(`[user-gate] deny [asked via ${provenanceOf(decision, gate.rules)}]: ${outcome.reason}`);
+      emitApprovalVerdict(payload.agent, {
+        toolCallId: payload.toolCallId,
+        tool: payload.toolName,
+        targets: journalTargets(call),
+        provenance: `asked via ${provenanceOf(decision, gate.rules)}`,
+        verdict: "deny",
+        reason: outcome.reason,
+      });
+      return {
+        action: "block",
+        result: blockText([outcome.reason], suggestRuleLine(call), outcome.reattemptHint !== false),
+      };
     } catch (e) {
       // Belt and braces: the handler must never throw into a failOnError hook
       // pipeline, or the denial reads as a tool crash instead of a denial.
@@ -446,9 +826,8 @@ export function create(core: CoreContext): ExtensionInstance {
   };
 
   // ── Live rule swap (config writes under the userGate root) ───────────────
-  // Registered here, inside create() and only when the gate is enabled: a gate
-  // that is off at boot has no hook, so a write to userGate.deny on that host
-  // answers restart-required, which is the truth (there is no gate to re-gate).
+  // Registered only when the gate is enabled: an off gate registers no hook,
+  // so a userGate.* write on that host honestly answers restart-required.
   // PREPARE does the compile so a bad rule set can never reach the holder:
   // the hook match is root-granular (any userGate.* write lands here), hence
   // the value-changed guard on the fields the compile actually reads.
@@ -467,8 +846,11 @@ export function create(core: CoreContext): ExtensionInstance {
     keyPath: "userGate",
     phase: "apply",
     handle: (ctx, previous, next) => {
-      if (!ruleFieldsMoved(previous, next)) return;
       const block = candidateBlock(next, core);
+      // askTimeoutSecs is not a rule field, but it lives under the same root:
+      // fold it in on every apply so a window edit is live without a restart.
+      gate.askTimeoutSecs = readAskTimeout(block);
+      if (!ruleFieldsMoved(previous, next)) return;
       const before = gate.rules;
       const after = compileApprovalRules(block);
       gate.rules = after;
@@ -492,9 +874,11 @@ export function create(core: CoreContext): ExtensionInstance {
       // ever said "allow for session". Fires on session delete and on task
       // agent teardown (same reclaim hook file-watch/loop-detect use); the
       // grants are in-memory-only anyway, so dropping them only forgets
-      // what could never be honoured again.
+      // what could never be honoured again. The session's queue tail goes
+      // with it (a settled lane is a dead promise chain in a growing Map).
       [HOOKS.SESSION_END]: ({ sessionId }: { sessionId: string }) => {
         sessionGrants.delete(sessionId);
+        queueTails.delete(sessionId);
       },
     },
   };

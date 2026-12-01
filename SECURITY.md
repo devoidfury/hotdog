@@ -100,6 +100,34 @@ guarantee moves from advisory to enforced; deny patterns stay in-process
 file-tool policy in both postures. A jail or plane escape is a reportable
 vulnerability under this policy.
 
+## Approval Gate (userGate)
+
+The `userGate` extension is the in-process tool-call approval gate. It is
+convenience triage over what the model is about to do, NOT an enforcement
+boundary: the bash analysis is best-effort by construction, and a caller that
+wants to be misread can be. `enabled: false` loads nothing -- no prompts, no
+deny list, no hooks; while off, the gate makes no decisions at all.
+
+While the gate is ON, the deny list (the shipped vetoes -- `rm`, `curl`,
+`wget`, `nc`, `sudo`, `dd` -- plus anything in `userGate.deny`) blocks without
+prompting and beats every allow. The floor is basename-scoped: a bailed parse
+carries the argv0 names it analyzed to the deny list, so `bash.cmd=sudo`
+vetoes `sudo ...` even where parsing stopped; a line the tokenizer refuses
+outright (an unquoted glob, `$()`, backtick, brace group, `~`, an unbalanced
+quote) salvages each segment's leading argv0 from the raw bytes -- denyOnly,
+quote-aware -- so a bypass character no longer erases the floor (`bash.cmd=rm`
+vetoes `rm -rf *`, and an expansion glued to a command name cuts at its `$`/`{`
+so `rm$(true)` still names `rm`); quoted text, `>` redirection targets, and
+heredoc bodies are skipped as the data they are. A `NAME=value` assignment in command position is
+resolved to the program behind it (`FOO=x rm -rf /` denies on `rm`, not on `FOO=x`); a bail-inducing wrapper (`env`,
+`xargs`, `timeout`, `command`, ...) hides the program inside it, and a wrapped
+call runs -- `userGate.default: "allow"` (the shipped posture) is "deny, then run",
+so a wrapped call is held only by a `deny` rule, never by a prompt; `"ask"` prompts it and `"deny"` blocks it. With
+the gate off nothing is triaged at all. None of this should be trusted as
+containment for an actively adversarial model, only as friction against honest
+mistakes. The real mediation planes stay the exec fence (`toolExec`/`execFence`)
+and `workspace.deny`, with their own stated limits above.
+
 ## Reporting a Vulnerability
 
 Report any discovered vulnerability to devoidfury at `hotdog.agent.hotline@gmail.com` or via `furycodes.com`.

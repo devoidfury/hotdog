@@ -631,10 +631,12 @@ describe("editor foot bar syntax chooser", () => {
         override={props.override}
         onLang={props.onLang ?? noop}
         showWs={false}
+        wrap={false}
         onCommit={noop}
         onSave={noop}
         onReload={noop}
         onToggleWs={noop}
+        onToggleWrap={noop}
       />,
       host as unknown as DomNode,
     );

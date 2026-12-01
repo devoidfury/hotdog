@@ -72,7 +72,8 @@
 
 import type { JsxChild } from "@utils/jsx";
 import type { SyntaxRun } from "@utils/syntax/index.ts";
-import { IconReload, IconWhitespace } from "../../icons.tsx";
+import type { DraftStorage } from "../../composer/draft.ts";
+import { IconReload, IconWhitespace, IconWrap } from "../../icons.tsx";
 import { fileViewLangChoices, langLabel, tokenizeFileLines } from "../view.tsx";
 import { codeSpans } from "./ws-render.tsx";
 import { copyText } from "../../utils.ts";
@@ -123,6 +124,17 @@ import {
   type FindOptions,
   type FindResult,
 } from "./editor-find.ts";
+import {
+  cellsBetween,
+  colAtRowCell,
+  lineAtRow,
+  lineTops,
+  parkTaLeft,
+  rowIndexOfCol,
+  rowStartCols,
+  searchWrapCols,
+  selectionSegments,
+} from "./editor-wrap.ts";
 
 /** CSS-owned row height of the editor's line layer, in px. Hit-testing and
  *  the caret/selection overlay trust this constant; styles.css pins it. */
@@ -131,6 +143,11 @@ export const EDIT_LINE_H = 20;
 /** Character width used whenever the probe cannot measure (no layout in the
  *  test DOM). The probe always wins in a real browser. */
 const FALLBACK_CHAR_W = 8;
+
+/** Parked-textarea width in px (the 2em box styles.css pins; the editor's
+ *  14px font makes the em exact). Wrap mode clamps the park to keep the box
+ *  inside the viewport (editor-wrap's parkTaLeft). */
+const TA_PARK_W = 28;
 
 /** Rows rendered beyond the viewport in each direction (a wheel flick
  *  paints ahead instead of flashing empty). */
@@ -169,6 +186,42 @@ export function saveShowWs(on: boolean): void {
     else s.removeItem(WS_STORAGE_KEY);
   } catch {
     // blocked storage / quota: the marks flip for this page only
+  }
+}
+
+// ── Word-wrap pref (localStorage, per browser) ──────────────────────────────
+// Same doctrine as the whitespace pref: every access swallowed. The optional
+// storage seam (the thinking-pref idiom) lets tests pin it without a store.
+
+export const WRAP_STORAGE_KEY = "hotdog-webui-editor-wrap";
+
+function wrapStorage(storage?: DraftStorage): DraftStorage | null {
+  if (storage) return storage;
+  try {
+    return window.localStorage ?? null;
+  } catch {
+    return null; // accessing localStorage itself can throw
+  }
+}
+
+export function loadWrap(storage?: DraftStorage): boolean {
+  const s = wrapStorage(storage);
+  if (!s) return false;
+  try {
+    return s.getItem(WRAP_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function saveWrap(on: boolean, storage?: DraftStorage): void {
+  const s = wrapStorage(storage);
+  if (!s) return;
+  try {
+    if (on) s.setItem(WRAP_STORAGE_KEY, "1");
+    else s.removeItem(WRAP_STORAGE_KEY);
+  } catch {
+    // blocked storage / quota: wrap flips for this page only
   }
 }
 
@@ -243,6 +296,8 @@ interface EditorView {
   vpRef: ((el: unknown) => void) | null;
   taRef: ((el: unknown) => void) | null;
   probeRef: ((el: unknown) => void) | null;
+  /** Stable-identity ref for the wrap-capacity probe's <code> node. */
+  wrapProbeRef: ((el: unknown) => void) | null;
   /** Memoized matchBracket result keyed on (lines identity, caret head).
    *  Any text edit or caret move misses; scroll/app-tick re-renders reuse
    *  the previous scan (the capped scan walks up to 200k code units and
@@ -267,6 +322,22 @@ interface EditorView {
    *  identity hit is the identical result -- no full-file rescan per
    *  render while the strip is open. */
   findCache: { lines: string[]; query: string; cs: boolean; ww: boolean; rx: boolean; result: FindResult } | null;
+  /** Viewport width in CSS px (the measure/observer keep it live; 0 = no
+   *  layout). Wrap mode clamps the parked textarea inside it. */
+  viewportW: number;
+  /** Word wrap (render-side): whether the last render wrapped, the probe's
+   *  <code> node (mounted only while wrapped), the probed row capacity
+   *  (cells; 0 = not measured yet), and the memoized row-tops prefix keyed
+   *  on (lines identity, capacity). */
+  wrapOn: boolean;
+  wrapEl: HTMLElement | null;
+  wrapCols: number;
+  wrapTops: { lines: string[]; cols: number; tops: number[] } | null;
+  /** Viewport observer (real browsers; guarded): width changes re-probe the
+   *  capacity (debounced -- the canvas height ends correct after a drag),
+   *  height changes refresh viewportH; either one pokes the repaint. */
+  wrapRO: { observe(el: HTMLElement): void; disconnect(): void } | null;
+  wrapProbeTimer: ReturnType<typeof setTimeout> | null;
 }
 
 const editorViews = new Map<string, EditorView>();
@@ -274,7 +345,7 @@ const editorViews = new Map<string, EditorView>();
 function viewOf(path: string): EditorView {
   let v = editorViews.get(path);
   if (!v) {
-    v = { scrollTop: 0, viewportH: 0, vpTop: 0, vpLeft: 0, codeLeft: 0, gutterPx: 0, ta: null, composing: false, dragging: false, boxAnchor: null, dragMove: null, dragUp: null, repaint: null, vp: null, gotoOpen: false, gotoText: "", gotoEl: null, findOpen: false, findQuery: "", findRepl: "", findCase: false, findWord: false, findRegex: false, findCursor: 0, findFocus: null, queryEl: null, replEl: null, live: null, rows: new Map(), findCache: null, matchCache: null, vpRef: null, taRef: null, probeRef: null };
+    v = { scrollTop: 0, viewportH: 0, vpTop: 0, vpLeft: 0, codeLeft: 0, gutterPx: 0, ta: null, composing: false, dragging: false, boxAnchor: null, dragMove: null, dragUp: null, repaint: null, vp: null, gotoOpen: false, gotoText: "", gotoEl: null, findOpen: false, findQuery: "", findRepl: "", findCase: false, findWord: false, findRegex: false, findCursor: 0, findFocus: null, queryEl: null, replEl: null, live: null, rows: new Map(), findCache: null, matchCache: null, vpRef: null, taRef: null, probeRef: null, viewportW: 0, wrapProbeRef: null, wrapOn: false, wrapEl: null, wrapCols: 0, wrapTops: null, wrapRO: null, wrapProbeTimer: null };
     editorViews.set(path, v);
   }
   return v;
@@ -295,6 +366,9 @@ let probeNode: HTMLElement | null = null;
 export const charWidth = (): number => (measuredCharW > 0 ? measuredCharW : FALLBACK_CHAR_W);
 
 const repaintMountedEditors = (): void => {
+  // A settled webfont moves the wrap capacity too (it is probed from the
+  // live layout), so wrapped editors re-probe before the repaint.
+  for (const v of editorViews.values()) remeasureWrapCols(v);
   for (const v of editorViews.values()) v.repaint?.();
 };
 
@@ -424,18 +498,32 @@ function dragHandlersOf(v: EditorView): { move: (e: MouseEvent) => void; up: () 
       }
       const cw = charWidth();
       const y = e.clientY - v.vpTop + v.scrollTop;
-      const line = Math.max(0, Math.min(buf.lines.length - 1, Math.floor(y / EDIT_LINE_H)));
+      // Wrapped: visual rows map through the memoized row-tops prefix (only
+      // while it matches THIS buffer identity -- a stale cache must never
+      // shift the line under the cursor). Unwrapped: the linear formula.
+      const cols = wrapColsOf(v);
+      const geo = v.wrapTops;
+      const tops = Number.isFinite(cols) && geo !== null && geo.cols === cols && geo.lines === buf.lines
+        ? geo.tops
+        : null;
+      const rowLine = tops !== null
+        ? lineAtRow(tops, Math.max(0, Math.floor(y / EDIT_LINE_H)))
+        : Math.floor(y / EDIT_LINE_H);
+      const line = Math.max(0, Math.min(buf.lines.length - 1, rowLine));
       if (v.boxAnchor) {
         // Alt+Shift+drag: the box REBUILDS every move from the anchor (a
         // full boxSelect, never an incremental extend), clamped to each
-        // line's own length -- short lines never gain padding.
+        // line's own length -- short lines never gain padding. Box columns
+        // stay raw visual columns (from the code origin) in both modes.
         const vcol = Math.max(0, (e.clientX - v.codeLeft) / cw);
         rowAct(v, boxSelect(buf, v.boxAnchor, { line, vcol }));
         return;
       }
       // Past any edge the same mapping clamps: line to [0, last], column
-      // through colForX to the target line's own length.
-      const pos: Pos = { line, col: colForX(buf.lines[line] ?? "", e.clientX - v.codeLeft, cw) };
+      // through the row-aware hit map (wrapped: the row under the pointer;
+      // unwrapped: colForX on the line) to the target line's own length.
+      const yInRow = tops !== null ? y - tops[line]! * EDIT_LINE_H : 0;
+      const pos: Pos = { line, col: hitCol(buf.lines[line] ?? "", cw, e.clientX - v.codeLeft, yInRow, cols) };
       rowAct(v, extendSelTo(buf, pos));
     };
   }
@@ -485,9 +573,39 @@ function vpRefOf(v: EditorView): (el: unknown) => void {
       v.vp = node; // the jump path scrolls this node when the caret lands off-window
       if (!node) {
         // The box is gone: a drag that outlives the mount must not keep
-        // document listeners alive with nothing left to paint into.
+        // document listeners alive with nothing left to paint into, and the
+        // observer must not outlive the node it watches.
         endDrag(v);
+        if (v.wrapRO !== null) {
+          v.wrapRO.disconnect();
+          v.wrapRO = null;
+        }
+        if (v.wrapProbeTimer !== null) {
+          clearTimeout(v.wrapProbeTimer);
+          v.wrapProbeTimer = null;
+        }
         return;
+      }
+      if (v.wrapRO === null && typeof ResizeObserver !== "undefined") {
+        // Pane/window resizes: viewportH/W refresh immediately (the windowed
+        // slice); the capacity re-probe is debounced -- measuring per drag
+        // frame would stutter the drag, and the canvas height ends correct
+        // once the pointer settles.
+        v.wrapRO = new ResizeObserver(() => {
+          if (v.vp !== null) {
+            v.viewportH = v.vp.clientHeight;
+            v.viewportW = v.vp.clientWidth;
+          }
+          if (v.wrapEl !== null) {
+            if (v.wrapProbeTimer !== null) clearTimeout(v.wrapProbeTimer);
+            v.wrapProbeTimer = setTimeout(() => {
+              v.wrapProbeTimer = null;
+              remeasureWrapCols(v, true);
+            }, 60);
+          }
+          v.repaint?.();
+        });
+        v.wrapRO.observe(node);
       }
       const measure = (): void => {
         // Tab switch remounts the body: the fresh node sits at scroll 0
@@ -499,6 +617,7 @@ function vpRefOf(v: EditorView): (el: unknown) => void {
         const r = node.getBoundingClientRect();
         if (r.width <= 0 && r.height <= 0) return; // zero-rect fallback
         v.viewportH = node.clientHeight;
+        v.viewportW = node.clientWidth;
         v.vpTop = r.top;
         v.vpLeft = r.left;
         // The gutter offset: caretX lives in .editor-code space while
@@ -541,6 +660,69 @@ function probeRefOf(v: EditorView): (el: unknown) => void {
   return v.probeRef;
 }
 
+// ── Wrap capacity probe ──────────────────────────────────────────────────────
+// The `.editor-wrap-probe` row is a zero-height clip of the real row chain
+// (gutter + code), so its <code> wraps at exactly the live row width; the
+// ref binary-searches that layout, then empties the element. A host with no
+// layout fits everything -> the search returns the cap, i.e. the unwrapped
+// geometry (the documented fallback).
+
+function probeWrapCols(el: HTMLElement): number {
+  const fits = (n: number): boolean => {
+    el.textContent = "0".repeat(n);
+    // !(h >= 1.5 rows) holds for one row (h=20), for nothing painted (h=0),
+    // and for a host with no layout engine at all (h undefined -> NaN never
+    // reaches the threshold).
+    return !(el.offsetHeight >= EDIT_LINE_H * 1.5);
+  };
+  const cols = searchWrapCols(fits);
+  el.textContent = "";
+  return cols;
+}
+
+function remeasureWrapCols(v: EditorView, repaintOnChange = false): void {
+  if (v.wrapEl === null) return;
+  const cols = probeWrapCols(v.wrapEl);
+  if (cols !== v.wrapCols) {
+    v.wrapCols = cols;
+    if (repaintOnChange) v.repaint?.();
+  }
+}
+
+/** The capacity the geometry layer uses: non-finite until wrap is on AND a
+ *  probe landed, which keeps every consumer in the unwrapped formulas. */
+function wrapColsOf(v: EditorView): number {
+  return v.wrapOn && v.wrapCols > 0 ? v.wrapCols : Number.POSITIVE_INFINITY;
+}
+
+/** Click x -> model column, wrap-aware: the y-offset picks the visual row,
+ *  the row-local cell mapping picks the column (clicks past a wrapped row's
+ *  text clamp to the wrap point, past the last row's to the line end). */
+function hitCol(line: string, cw: number, x: number, yInRow: number, cols: number): number {
+  if (!Number.isFinite(cols)) return colForX(line, x, cw);
+  const starts = rowStartCols(line, cols);
+  const r = Math.min(starts.length - 1, Math.max(0, Math.floor(yInRow / EDIT_LINE_H)));
+  const from = starts[r]!;
+  const to = r + 1 < starts.length ? starts[r + 1]! : line.length;
+  return colAtRowCell(line, from, to, Math.max(0, x / cw));
+}
+
+function wrapProbeRefOf(v: EditorView): (el: unknown) => void {
+  if (v.wrapProbeRef === null) {
+    v.wrapProbeRef = (el: unknown): void => {
+      const node = el as HTMLElement | null;
+      v.wrapEl = node;
+      if (node === null) return; // unmount (wrap off): the render that turns
+      // wrap back on remounts the probe and measures again.
+      queueMicrotask(() => {
+        if ((node as unknown as { isConnected?: boolean }).isConnected === false) return;
+        remeasureWrapCols(v, true); // the first wrap frame renders unwrapped; this repaint wraps
+      });
+    };
+  }
+  return v.wrapProbeRef;
+}
+
 /** The foot bar's jump grammar: `N` (line only, column kept) or `N:M`, both
  *  1-based with positive integers. Anything else is null (the caller refuses
  *  by keeping the box open); clamping to the buffer is setCaret's job. */
@@ -554,15 +736,16 @@ function parseGotoSpec(raw: string): { line: number; col?: number } | null {
   return { line, col };
 }
 
-/** Carry the window so `line` sits inside the windowed slice. Keyboard
- *  moves ride the browser's own focus-scroll for the parked textarea, but a
- *  programmatic jump (goto, find-match walk) has no such helper. Setting
- *  node.scrollTop re-enters onScroll with the same number in a real browser
- *  (a no-op repaint); the view state here is already correct, so the caller
- *  commits once regardless. */
-function scrollLineIntoView(v: EditorView, line: number): void {
+/** Carry the window so `line` sits inside the windowed slice (wrapped: its
+ *  FIRST visual row, per the go-to-line contract). Keyboard moves ride the
+ *  browser's own focus-scroll for the parked textarea, but a programmatic
+ *  jump (goto, find-match walk) has no such helper. Setting node.scrollTop
+ *  re-enters onScroll with the same number in a real browser (a no-op
+ *  repaint); the view state here is already correct, so the caller commits
+ *  once regardless. */
+function scrollLineIntoView(v: EditorView, line: number, tops: number[] | null): void {
   const vh = v.viewportH || 30 * EDIT_LINE_H;
-  const rowTop = line * EDIT_LINE_H;
+  const rowTop = (tops !== null ? tops[line] ?? line : line) * EDIT_LINE_H;
   if (rowTop < v.scrollTop) v.scrollTop = rowTop;
   else if (rowTop + EDIT_LINE_H > v.scrollTop + vh) v.scrollTop = rowTop + EDIT_LINE_H - vh;
   if (v.vp && v.vp.scrollTop !== v.scrollTop) v.vp.scrollTop = v.scrollTop;
@@ -597,6 +780,10 @@ export interface FileEditorProps {
   onSave: (path: string) => void;
   onReload: (path: string) => void;
   onToggleWs: () => void;
+  /** Word wrap: grid soft wrap at the live code width; editor-wrap.ts owns
+   *  the geometry contract, files.ts the pref. */
+  wrap: boolean;
+  onToggleWrap: () => void;
   /** HOT EXIT: the session stash is OFF (a sessionStorage write failed with
    *  quota once); the foot bar says so honestly instead of silently. */
   stashOff?: boolean;
@@ -607,9 +794,31 @@ export function FileEditor(p: FileEditorProps): JsxChild {
   const v = viewOf(p.path);
   const cw = charWidth();
   const total = buf.lines.length;
-  const start = Math.max(0, Math.floor(v.scrollTop / EDIT_LINE_H) - OVERSCAN);
-  const windowRows = Math.ceil((v.viewportH || 30 * EDIT_LINE_H) / EDIT_LINE_H) + OVERSCAN * 2;
-  const end = Math.min(total, start + windowRows);
+  v.wrapOn = p.wrap === true;
+  const cols = wrapColsOf(v);
+  const wrapped = Number.isFinite(cols);
+  // Row-tops prefix (visual rows above each line), memoized on (lines
+  // identity, capacity): edits miss (fresh lines array), scrolls/webfont
+  // repaints hit. Unwrapped it is the linear identity, which reduces every
+  // consumer below to the shipped single-row formulas.
+  const geo = v.wrapTops !== null && v.wrapTops.lines === buf.lines && v.wrapTops.cols === cols
+    ? v.wrapTops
+    : { lines: buf.lines, cols, tops: lineTops(buf.lines, cols) };
+  v.wrapTops = geo;
+  const tops = wrapped ? geo.tops : null;
+  let start: number;
+  let end: number;
+  if (wrapped) {
+    start = lineAtRow(geo.tops, Math.max(0, Math.floor(v.scrollTop / EDIT_LINE_H) - OVERSCAN));
+    end = Math.min(
+      total,
+      lineAtRow(geo.tops, Math.ceil((v.scrollTop + (v.viewportH || 30 * EDIT_LINE_H)) / EDIT_LINE_H) + OVERSCAN) + 1,
+    );
+  } else {
+    start = Math.max(0, Math.floor(v.scrollTop / EDIT_LINE_H) - OVERSCAN);
+    const windowRows = Math.ceil((v.viewportH || 30 * EDIT_LINE_H) / EDIT_LINE_H) + OVERSCAN * 2;
+    end = Math.min(total, start + windowRows);
+  }
   const slice = buf.lines.slice(start, end);
   const runs = tokenizeFileLines(slice, p.lang);
 
@@ -640,9 +849,15 @@ export function FileEditor(p: FileEditorProps): JsxChild {
 
   // Caret pixel position (visual column -> px), both for the overlay and
   // for parking the hidden textarea under it (the IME candidate window
-  // follows the caret). Same xForCol the hit-test inverts.
+  // follows the caret). Same mapping the hit-test inverts: xForCol on the
+  // single row; wrapped, the row's local cells from the row's start column.
   const head = buf.sels[buf.primary]?.head ?? { line: 0, col: 0 };
-  const caretX = xForCol(buf.lines[head.line] ?? "", head.col, cw);
+  const headText = buf.lines[head.line] ?? "";
+  const headStarts = wrapped ? rowStartCols(headText, cols) : null;
+  const caretRow = headStarts !== null ? rowIndexOfCol(headStarts, head.col) : 0;
+  const caretX = headStarts !== null
+    ? cellsBetween(headText, headStarts[caretRow]!, head.col) * cw
+    : xForCol(headText, head.col, cw);
   // Matched-bracket highlight: the pair adjacent to the (primary) caret and
   // its mate. Memoized on (lines identity, caret head) -- it still appears
   // on adjacency and vanishes on move for free, and never lags the buffer
@@ -693,10 +908,14 @@ export function FileEditor(p: FileEditorProps): JsxChild {
     // scroll does that for the parked textarea), but a jump has no such
     // helper: carry the window so the caret row is inside the windowed
     // slice (the shared scrollLineIntoView -- the find widget's match walk
-    // rides the exact same seam).
-    scrollLineIntoView(v, line);
+    // rides the exact same seam; wrapped tops put the FIRST visual row on
+    // screen).
+    scrollLineIntoView(v, line, tops);
     v.gotoOpen = false;
-    v.ta?.focus();
+    // preventScroll: bare focus() scrolls the viewport back to the
+    // textarea's parked (still pre-jump) row -- act repaints it after --
+    // and that real scroll re-commits the stale offset, undoing the jump.
+    v.ta?.focus({ preventScroll: true });
     act(next); // setCaret: primary head at the target, list collapsed to one caret
   };
 
@@ -707,7 +926,7 @@ export function FileEditor(p: FileEditorProps): JsxChild {
   const findGo = (target: TextBuffer, matches: FindMatch[], i: number): void => {
     const m = matches[i]!;
     v.findCursor = i;
-    scrollLineIntoView(v, m.line);
+    scrollLineIntoView(v, m.line, tops);
     act(selectRange(target, { line: m.line, col: m.from }, { line: m.line, col: m.to }));
   };
   const openFind = (): void => {
@@ -786,7 +1005,7 @@ export function FileEditor(p: FileEditorProps): JsxChild {
   };
 
   return (
-    <div className="editor" data-path={p.path}>
+    <div className={`editor${p.wrap ? " is-wrap" : ""}`} data-path={p.path}>
       <div
         className="editor-viewport"
         ref={vpRefOf(v)}
@@ -794,6 +1013,7 @@ export function FileEditor(p: FileEditorProps): JsxChild {
           const node = e.currentTarget as unknown as HTMLElement;
           v.scrollTop = node.scrollTop;
           v.viewportH = node.clientHeight;
+          v.viewportW = node.clientWidth;
           // Scroll-only change: poke the app's render (same session, new
           // map) so the windowed slice re-computes.
           p.onCommit(p.path, p.session);
@@ -847,10 +1067,11 @@ export function FileEditor(p: FileEditorProps): JsxChild {
             absolutely positioned window, so a capped file costs viewport
             rows of DOM, not its whole line count. The hidden capture
             textarea lives INSIDE the canvas and parks under the caret --
-            its coordinates never exceed the canvas the rows already size,
-            so it adds no scroll area, and the IME candidate window follows
-            the caret like every real editor's. */}
-        <div className="editor-canvas" style={{ height: `${total * EDIT_LINE_H}px` }}>
+            its coordinates never exceed the canvas the rows already size
+            (wrap clamps the park via parkTaLeft), so it adds no scroll
+            area, and the IME candidate window follows the caret like every
+            real editor's. */}
+        <div className="editor-canvas" style={{ height: `${(tops !== null ? tops[total]! : total) * EDIT_LINE_H}px` }}>
           <textarea
             className="editor-input"
             data-bwignore="true"
@@ -861,7 +1082,10 @@ export function FileEditor(p: FileEditorProps): JsxChild {
             autocorrect="off"
             autocapitalize="off"
             wrap="off"
-            style={{ left: `${caretX + v.gutterPx}px`, top: `${head.line * EDIT_LINE_H}px` }}
+            style={{
+              left: `${wrapped ? parkTaLeft(caretX + v.gutterPx, v.viewportW, TA_PARK_W) : caretX + v.gutterPx}px`,
+              top: `${((tops !== null ? tops[head.line] ?? head.line : head.line) + caretRow) * EDIT_LINE_H}px`,
+            }}
             ref={taRefOf(v)}
             onKeydown={(e: KeyboardEvent) => onKeyDown(e, p, v, act, { openFind, closeFind })}
             onCompositionstart={() => {
@@ -887,21 +1111,34 @@ export function FileEditor(p: FileEditorProps): JsxChild {
               clearInput(v);
             }}
           />
-          <div className="editor-window" style={{ top: `${start * EDIT_LINE_H}px` }}>
+          {/* The wrap-capacity probe (mounted only while wrapped): see the
+              probe section above for why and how. */}
+          {p.wrap ? (
+            <div className="editor-line editor-wrap-probe" aria-hidden="true">
+              <span className="file-ln">1</span>
+              <code className="editor-code" ref={wrapProbeRefOf(v)}></code>
+            </div>
+          ) : null}
+          <div className="editor-window" style={{ top: `${(tops !== null ? tops[start]! : start) * EDIT_LINE_H}px` }}>
             {slice.map((line, i) => {
               const n = start + i;
               const lineRuns = runs[i]!;
-              const sel = selRects(buf, n, cw);
+              // Wrapped: the line's row-start columns drive its height, its
+              // selection rects, and the tints. Unwrapped: the shipped
+              // single-row layer, untouched.
+              const starts = wrapped ? rowStartCols(line, cols) : null;
+              const sel = starts !== null ? selRectsWrapped(buf, n, cw, starts) : selRects(buf, n, cw);
               // The paint signature: everything the row's DOM shows besides
               // text + token runs -- selection-rect geometry, the caret
               // cell, this row's bracket-pair columns, the whitespace-mark
-              // pref, the cell width. Only the head row renders a caret, so
-              // caretX matters to that row alone.
+              // pref, the cell width, the wrap shape (a capacity change
+              // re-segments the same line). Only the head row renders a
+              // caret, so caret position matters to that row alone.
               const caretHere = !v.composing && n === head.line;
               const mCols = match === undefined
                 ? ""
                 : ([match.a, match.b] as const).filter((pt) => pt.line === n).map((pt) => pt.col).join(",");
-              const sig = `${sel.sig}|${caretHere ? `c${caretX}` : ""}|${mCols}|${p.showWs ? "w" : "-"}|${cw}`;
+              const sig = `${sel.sig}|${caretHere ? `c${caretX}:${caretRow}` : ""}|${mCols}|${p.showWs ? "w" : "-"}|${cw}${starts !== null ? `|w${starts.length}x${cols}` : ""}`;
               const cached = v.rows.get(n);
               if (cached !== undefined && cached.text === line && cached.runs === lineRuns && cached.sig === sig) {
                 // Identical vnode object: the diff bails out of the whole
@@ -913,6 +1150,7 @@ export function FileEditor(p: FileEditorProps): JsxChild {
                   key={n}
                   className="editor-line"
                   data-line={n + 1}
+                  style={starts !== null && starts.length > 1 ? { height: `${starts.length * EDIT_LINE_H}px` } : undefined}
                   onMousedown={(e: MouseEvent) => {
                     // The row vnode can outlive this render: read the live
                     // slots, never a captured buffer.
@@ -925,9 +1163,13 @@ export function FileEditor(p: FileEditorProps): JsxChild {
                     // parked caret on press.
                     v.ta?.focus({ preventScroll: true });
                     const codeEl = (e.currentTarget as unknown as HTMLElement).querySelector(".editor-code");
-                    const left = codeEl ? codeEl.getBoundingClientRect().left : v.codeLeft;
+                    const codeRect = codeEl ? codeEl.getBoundingClientRect() : null;
+                    const left = codeRect ? codeRect.left : v.codeLeft;
                     v.codeLeft = left || v.codeLeft;
-                    const pos: Pos = { line: n, col: colForX(now.lines[n] ?? "", e.clientX - left, w) };
+                    const pos: Pos = {
+                      line: n,
+                      col: hitCol(now.lines[n] ?? "", w, e.clientX - left, codeRect ? e.clientY - codeRect.top : 0, wrapColsOf(v)),
+                    };
                     if (e.altKey && e.shiftKey) {
                       // Box drag: anchor = line + VISUAL column (the drag's
                       // x / cell width), then every move rebuilds the whole
@@ -957,16 +1199,28 @@ export function FileEditor(p: FileEditorProps): JsxChild {
                     const w = charWidth();
                     e.preventDefault();
                     const codeEl = (e.currentTarget as unknown as HTMLElement).querySelector(".editor-code");
-                    const left = codeEl ? codeEl.getBoundingClientRect().left : v.codeLeft;
-                    rowAct(v, selectWordAt(now, { line: n, col: colForX(now.lines[n] ?? "", e.clientX - left, w) }));
+                    const codeRect = codeEl ? codeEl.getBoundingClientRect() : null;
+                    const left = codeRect ? codeRect.left : v.codeLeft;
+                    rowAct(v, selectWordAt(now, {
+                      line: n,
+                      col: hitCol(now.lines[n] ?? "", w, e.clientX - left, codeRect ? e.clientY - codeRect.top : 0, wrapColsOf(v)),
+                    }));
                   }}
                 >
                   <span className="file-ln" aria-hidden="true">{n + 1}</span>
                   <code className="editor-code">
                     {sel.spans}
-                    {matchRects(match, n, cw, buf.lines)}
+                    {matchRects(match, n, cw, buf.lines, starts)}
                     {caretHere ? (
-                      <span className="editor-caret" style={{ left: `${caretX}px`, height: `${EDIT_LINE_H}px` }} aria-hidden="true" />
+                      <span
+                        className="editor-caret"
+                        style={{
+                          left: `${caretX}px`,
+                          ...(caretRow > 0 ? { top: `${caretRow * EDIT_LINE_H}px` } : {}),
+                          height: `${EDIT_LINE_H}px`,
+                        }}
+                        aria-hidden="true"
+                      />
                     ) : null}
                     {codeSpans(lineRuns, p.showWs, line)}
                     {line === "" ? "\u00a0" : null}
@@ -1302,6 +1556,16 @@ export function FileEditor(p: FileEditorProps): JsxChild {
         </button>
         <button
           type="button"
+          className={`file-reload-btn editor-wrap-btn${p.wrap ? " is-on" : ""}`}
+          title="Toggle word wrap (grid soft wrap at the pane width)"
+          aria-label="Toggle word wrap"
+          aria-pressed={p.wrap ? "true" : "false"}
+          onClick={() => p.onToggleWrap()}
+        >
+          <IconWrap />
+        </button>
+        <button
+          type="button"
           className="file-reload-btn file-bar-reload"
           title="Re-read the file from the top"
           aria-label="Reload"
@@ -1359,25 +1623,75 @@ function selRects(buf: TextBuffer, n: number, cw: number): { spans: JsxChild[]; 
   return { spans: out, sig: sigs.join(";") };
 }
 
+/** Wrapped selection rectangles: each range split across the line's visual
+ *  rows; segments running to the row end paint the right-edge idiom
+ *  (right:0), partial ones their measured cell width, at their row's top. */
+function selRectsWrapped(
+  buf: TextBuffer,
+  n: number,
+  cw: number,
+  starts: number[],
+): { spans: JsxChild[]; sig: string } {
+  const lineText = buf.lines[n] ?? "";
+  const out: JsxChild[] = [];
+  const sigs: string[] = [];
+  let k = 0;
+  for (let i = 0; i < buf.sels.length; i++) {
+    const r = buf.sels[i]!;
+    const [a, b] = r.anchor.line < r.head.line || (r.anchor.line === r.head.line && r.anchor.col <= r.head.col)
+      ? [r.anchor, r.head]
+      : [r.head, r.anchor];
+    if (n < a.line || n > b.line) continue;
+    const lo = n === a.line ? a.col : 0;
+    const hi = n === b.line ? Math.min(b.col, lineText.length) : lineText.length;
+    for (const seg of selectionSegments(lineText, lo, hi, starts)) {
+      const top = seg.row * EDIT_LINE_H;
+      const style = {
+        left: `${seg.left * cw}px`,
+        top: `${top}px`,
+        ...(seg.width !== null ? { width: `${seg.width * cw}px` } : { right: "0px" }),
+      };
+      // Key per SEGMENT (one selection paints several across wrapped rows),
+      // not per selection -- else a wrapped range repeats key={i} and the
+      // diff collides. The range index still rides the sig for cache churn.
+      out.push(<span key={k++} className="editor-sel" style={style} aria-hidden="true" />);
+      sigs.push(`${i}:${seg.row}@${seg.left}+${seg.width ?? "R"}@${top}`);
+    }
+  }
+  return { spans: out, sig: sigs.join(";") };
+}
+
 /** The matched-pair tints for one rendered row (empty when nothing matches;
  *  the mate may live on a different row -- only the row that holds a bracket
- *  of the pair paints one cell). */
+ *  of the pair paints one cell). Wrapped: the cell rides its visual row at
+ *  the row-local x (the caller passes the line's row starts). */
 function matchRects(
   match: { a: Pos; b: Pos } | undefined,
   n: number,
   cw: number,
   lines: string[],
+  starts: number[] | null,
 ): JsxChild[] {
   if (!match) return [];
   const out: JsxChild[] = [];
   ([match.a, match.b] as const).forEach((pt, i) => {
     if (pt.line !== n) return;
+    let left: number;
+    let top: number;
+    if (starts !== null) {
+      const row = rowIndexOfCol(starts, pt.col);
+      left = cellsBetween(lines[n] ?? "", starts[row]!, pt.col) * cw;
+      top = row * EDIT_LINE_H;
+    } else {
+      left = xForCol(lines[n] ?? "", pt.col, cw);
+      top = 0;
+    }
     out.push(
       <span
         key={`m${i}`}
         className="editor-match"
         data-match-line={n + 1}
-        style={{ left: `${xForCol(lines[n] ?? "", pt.col, cw)}px`, width: `${cw}px` }}
+        style={{ left: `${left}px`, ...(top > 0 ? { top: `${top}px` } : {}), width: `${cw}px` }}
         aria-hidden="true"
       />,
     );

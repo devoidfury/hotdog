@@ -50,10 +50,12 @@ const editorProps = (
     lang="typescript"
     guessed="typescript"
     showWs={showWs}
+    wrap={false}
     onCommit={commit}
     onSave={noop}
     onReload={noop}
     onToggleWs={noop}
+    onToggleWrap={noop}
   />
 );
 

@@ -45,10 +45,12 @@ function mountLive(path: string, buffer: TextBuffer): {
         lang="typescript"
         guessed="typescript"
         showWs={false}
+        wrap={false}
         onCommit={commit}
         onSave={noop}
         onReload={noop}
         onToggleWs={noop}
+        onToggleWrap={noop}
       />,
     );
   };
@@ -60,10 +62,12 @@ function mountLive(path: string, buffer: TextBuffer): {
       lang="typescript"
       guessed="typescript"
       showWs={false}
+      wrap={false}
       onCommit={commit}
       onSave={noop}
       onReload={noop}
       onToggleWs={noop}
+      onToggleWrap={noop}
     />,
     host as unknown as DomNode,
   );

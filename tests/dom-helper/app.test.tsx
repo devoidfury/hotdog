@@ -8940,6 +8940,7 @@ describe("workbench editor (real app wiring)", () => {
   const GOTO6_PATH = "/rootA/wgoto6.txt";
   const GOTO7_PATH = "/rootA/wgoto7.txt";
   const GOTO8_PATH = "/rootA/wgoto8.txt";
+  const GOTO9_PATH = "/rootA/wgoto9.txt";
 
   /** Write a spec into the open jump box and submit it with Enter. */
   async function gotoType(spec: string): Promise<void> {
@@ -9140,6 +9141,33 @@ describe("workbench editor (real app wiring)", () => {
     expect(el(".editor-goto-btn").textContent).toBe("50:1");
     // The viewport itself carries the jump: row 50 bottom-aligned (50*20+20-400).
     expect(viewport.scrollTop).toBe(600);
+  });
+
+  it("Enter hands focus back PREVENTSCROLL: the jump survives the focus handoff", async () => {
+    const many = Array.from({ length: 60 }, (_, i) => `row ${i + 1}`).join("\n") + "\n";
+    await openFile(GOTO9_PATH);
+    await loadComplete(GOTO9_PATH, many);
+    const viewport = el(".editor-viewport") as unknown as HTMLElement & { clientHeight: number; scrollTop: number };
+    viewport.clientHeight = 400;
+    viewport.scrollTop = 0;
+    viewport.dispatchEvent({ type: "scroll", currentTarget: viewport } as unknown as Event);
+    await tick();
+    // Watch the capture textarea's focus calls. A BARE focus() scrolls the
+    // viewport back to the textarea's parked (pre-jump) box before the
+    // repaint, undoing the jump; preventScroll keeps the jump the last word.
+    const ta = el(".editor-input") as unknown as HTMLElement & { focus(o?: unknown): void };
+    const realFocus = ta.focus.bind(ta);
+    const calls: unknown[] = [];
+    ta.focus = (o?: unknown): void => {
+      calls.push(o);
+      realFocus();
+    };
+    el(".editor-goto-btn").click();
+    await tick();
+    await gotoType("50");
+    expect(calls).toEqual([{ preventScroll: true }]); // exactly one, guarded
+    expect(document.activeElement).toBe(el(".editor-input") as unknown as Element);
+    expect(viewport.scrollTop).toBe(600); // still the jump, not the stale park
   });
 
   // ── find & replace (widget wiring; the finder itself: editor-find.test.ts)

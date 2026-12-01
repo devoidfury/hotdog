@@ -275,6 +275,18 @@ export function IconWhitespace({ className }: { className?: string }): JsxChild 
   );
 }
 
+/** Word-wrap toggle: text lines with the last curving back. */
+export function IconWrap({ className }: { className?: string }): JsxChild {
+  return (
+    <Glyph strokeWidth={2} className={className}>
+      <path d="M4 6h16" />
+      <path d="M4 12h13a3 3 0 1 1 0 6h-3" />
+      <path d="M15 15l-2.5 3L15 21" />
+      <path d="M4 18h4" />
+    </Glyph>
+  );
+}
+
 /** Sidebar search magnifier (header chip + panel bar). */
 export function IconSearch({ size = 16, className }: { size?: number; className?: string }): JsxChild {
   return (

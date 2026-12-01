@@ -64,7 +64,7 @@ import {
   type FileFetch,
   type ImageFootInfo,
 } from "./view.tsx";
-import { loadShowWs, saveShowWs } from "./editor/editor.tsx";
+import { loadShowWs, loadWrap, saveShowWs, saveWrap } from "./editor/editor.tsx";
 import {
   applySaveResult,
   bufferFromContent,
@@ -88,12 +88,15 @@ export const fileViewsAtom = reactiveState<FileViewsState>(emptyFileViews());
 // Tab switches never lose a buffer; only closes/reloads/deletes drop them.
 export const editorSessionsAtom = reactiveState<Record<string, EditorSession>>({});
 export const whitespaceOnAtom = reactiveState<boolean>(loadShowWs());
+// Word wrap: the same shape of pref as whitespace (per-browser localStorage,
+// DEFAULT OFF): one toggle serves every editor session, no server, no config.
+export const wrapOnAtom = reactiveState<boolean>(loadWrap());
 // HOT EXIT: sticky once the sessionStorage write ever fails (quota/blocked).
 // The editor foot bar shows "stash off" -- an honest indicator, no console.
 export const stashQuotaAtom = reactiveState<boolean>(false);
 
 /** Atoms the app's render effect must subscribe to. */
-export const filesAtoms = [fileTreeAtom, fileViewsAtom, editorSessionsAtom, whitespaceOnAtom, stashQuotaAtom];
+export const filesAtoms = [fileTreeAtom, fileViewsAtom, editorSessionsAtom, whitespaceOnAtom, wrapOnAtom, stashQuotaAtom];
 
 // Storage resolves PER CALL, never cached (the workbench-tab doctrine): the
 // dom-helper stubs install/tear down window.sessionStorage between tests.
@@ -176,6 +179,12 @@ export function onToggleWhitespace(): void {
   const next = !whitespaceOnAtom();
   whitespaceOnAtom(next);
   saveShowWs(next);
+}
+
+export function onToggleWrap(): void {
+  const next = !wrapOnAtom();
+  wrapOnAtom(next);
+  saveWrap(next);
 }
 
 function dispatchTreeFetches(fetches: TreeFetch[]): void {

@@ -148,10 +148,12 @@ import {
   fileViewsAtom,
   editorSessionsAtom,
   whitespaceOnAtom,
+  wrapOnAtom,
   stashQuotaAtom,
   flushStashOnLeave,
   hasUnsavedEditors,
   onToggleWhitespace,
+  onToggleWrap,
   dispatchAttachTimeFetches,
   openFilesTab,
   revealTaskRunDir,
@@ -809,6 +811,7 @@ function App() {
   const fileViews = fileViewsAtom();
   const editorSessions = editorSessionsAtom();
   const showWs = whitespaceOnAtom();
+  const wrapOn = wrapOnAtom();
   const stashQuota = stashQuotaAtom();
   // Dock-pin gate (see workbenchSizeAtom): the preference is the want, the
   // pane width is the can. Both flags ride the panel; the button appears
@@ -1274,10 +1277,12 @@ function App() {
                     override={view?.lang}
                     onLang={onFileViewLang}
                     showWs={showWs}
+                    wrap={wrapOn}
                     onCommit={(path, session) => onEditorCommit(path, session, render)}
                     onSave={requestSave}
                     onReload={onFileReload}
                     onToggleWs={onToggleWhitespace}
+                    onToggleWrap={onToggleWrap}
                     stashOff={stashQuota}
                   />
                 );

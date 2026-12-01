@@ -415,7 +415,7 @@ const SUBAGENT_SHAPES: Record<string, JsxChild> = {
 export function SubagentStatusGlyph({ status, parked = false }: { status: string; parked?: boolean }): JsxChild {
   const key = parked ? "parked" : Object.hasOwn(SUBAGENT_SHAPES, status) ? status : "unknown";
   return (
-    <Glyph size={12} className={`subagent-glyph subagent-glyph-${key}`}>
+    <Glyph size={14} className={`subagent-glyph subagent-glyph-${key}`}>
       {SUBAGENT_SHAPES[key]}
     </Glyph>
   );

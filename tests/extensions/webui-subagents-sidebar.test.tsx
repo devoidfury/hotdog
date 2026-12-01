@@ -142,6 +142,9 @@ describe("SubagentStatusGlyph", () => {
     expect(one).toContain('aria-hidden="true"');
     expect(one).toContain('tabindex="-1"');
     expect(one).toContain('stroke="currentColor"');
+    // 14px: the row's legibility floor.
+    expect(one).toContain('width="14"');
+    expect(one).toContain('height="14"');
   });
 });
 

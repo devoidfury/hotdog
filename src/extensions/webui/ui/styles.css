@@ -4999,10 +4999,46 @@ body.workbench-resizing {
 
 .subagent-row-label {
     font-family: var(--font-mono);
-    color: var(--accent);
+    color: var(--text-primary);
     overflow: hidden;
     text-overflow: ellipsis;
     min-width: 0;
+}
+
+/* Label tint: accent means "moving or needs attention", nothing else. The
+   .question rule is LAST on purpose -- it wins even on a parked row. */
+.subagent-row.status-running .subagent-row-label {
+    color: var(--accent);
+}
+
+.subagent-row.status-failed .subagent-row-label {
+    color: var(--error);
+}
+
+.subagent-row.status-completed .subagent-row-label {
+    color: var(--text-secondary);
+}
+
+.subagent-row.status-cancelled .subagent-row-label,
+.subagent-row.status-interrupted .subagent-row-label,
+.subagent-row.waiting .subagent-row-label {
+    color: var(--text-muted);
+}
+
+.subagent-row.question .subagent-row-label {
+    color: var(--accent);
+}
+
+/* The "?" pill: same badge grammar as .log-state-awaiting_question. */
+.subagent-row-question {
+    flex-shrink: 0;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1;
+    padding: 2px 6px;
+    border-radius: 999px;
+    color: var(--accent);
+    background: var(--accent-soft);
 }
 
 .subagent-row-elapsed {
@@ -5014,13 +5050,31 @@ body.workbench-resizing {
 }
 
 .subagent-glyph {
-    /* Sizing is the svg's own attrs; only the tint is owned here (it flows
-       into the stroke via currentColor; the per-status rules below carry). */
+    /* Sizing is the svg's own attrs; the column never shrinks under a long
+       label; the tint flows into the stroke via currentColor. */
+    flex-shrink: 0;
     color: var(--text-muted);
 }
 
 .subagent-row.status-running .subagent-glyph {
     color: var(--accent);
+}
+
+/* A live (non-parked) glyph pulses: the row is moving. */
+.subagent-row.status-running:not(.waiting) .subagent-glyph {
+    animation: subagent-glyph-pulse 1.6s var(--ease-out) infinite;
+}
+
+@keyframes subagent-glyph-pulse {
+    50% {
+        opacity: 0.45;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .subagent-row.status-running:not(.waiting) .subagent-glyph {
+        animation: none;
+    }
 }
 
 .subagent-row.status-completed .subagent-glyph {

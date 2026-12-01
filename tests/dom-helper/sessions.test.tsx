@@ -924,6 +924,61 @@ describe("Subagents section", () => {
     expect(root.querySelector("svg.subagents-toggle-glyph")!.getAttribute("class")).not.toContain("-up");
   });
 
+  it("a questionPending row rides .question and badges the pill between label and clock", () => {
+    const root = render({
+      sessions: [liveSession()],
+      tasks: [
+        subTask({ taskId: "q:ask#1", questionPending: true }),
+        // Parked AND asking: both classes ride.
+        subTask({ taskId: "q:parkedAsk#1", inRun: false, turnStartedAt: null, questionPending: true }),
+        subTask({ taskId: "q:quiet#1" }),
+      ],
+      now: STAMP,
+    });
+    const asked = root.querySelector('[data-task-id="q:ask#1"]')!;
+    expect(asked.getAttribute("class")).toContain("question");
+    expect(asked.getAttribute("class")).toContain("status-running");
+    const badge = asked.querySelector(".subagent-row-question")!;
+    expect(badge.textContent).toBe("?");
+    expect(badge.getAttribute("title")).toBe("worker has an unanswered question");
+    expect(badge.getAttribute("aria-label")).toBe("worker has an unanswered question");
+    // Slot order: glyph, label, pill, clock, kebab.
+    const kids = Array.from(asked.children).map((n) => (n.getAttribute("class") || n.tagName).split(" ")[0]);
+    expect(kids).toEqual(["subagent-glyph", "subagent-row-label", "subagent-row-question", "subagent-row-elapsed", "row-menu-btn"]);
+    const parkedAsk = root.querySelector('[data-task-id="q:parkedAsk#1"]')!;
+    expect(parkedAsk.getAttribute("class")).toContain("waiting");
+    expect(parkedAsk.getAttribute("class")).toContain("question");
+    expect(parkedAsk.querySelector(".subagent-row-question")).toBeTruthy();
+    // No question, no pill, no .question class.
+    const quiet = root.querySelector('[data-task-id="q:quiet#1"]')!;
+    expect(quiet.getAttribute("class")).not.toContain("question");
+    expect(quiet.querySelector(".subagent-row-question")).toBeNull();
+  });
+
+  it("rows carry their status-* class (the label-tint hook); settled rows earn no attention class", () => {
+    const root = render({
+      sessions: [liveSession()],
+      tasks: [
+        subTask({ taskId: "s:done#1", status: "completed", inRun: false }),
+        subTask({ taskId: "s:failed#1", status: "failed", inRun: false }),
+        subTask({ taskId: "s:cancelled#1", status: "cancelled", inRun: false }),
+      ],
+      now: STAMP,
+    });
+    // A settled row carries ONLY its status-<status> token.
+    for (const [id, cls] of [
+      ["s:done#1", "status-completed"],
+      ["s:failed#1", "status-failed"],
+      ["s:cancelled#1", "status-cancelled"],
+    ] as const) {
+      const row = root.querySelector(`[data-task-id="${id}"]`)!;
+      expect(row.getAttribute("class")).toContain(cls);
+      expect(row.getAttribute("class")).not.toContain("question");
+      expect(row.getAttribute("class")).not.toContain("waiting");
+      expect(row.querySelector(".subagent-row-question")).toBeNull();
+    }
+  });
+
   it("collapse hides the rows, flips the chevron, and routes to onToggleSubagents", () => {
     const calls: string[] = [];
     const root = renderInteractive(

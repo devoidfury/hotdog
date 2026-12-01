@@ -191,6 +191,7 @@ export function SubagentsSection(p: SectionProps) {
         {ordered.map((t) => {
           const disc = discriminators.get(t.taskId);
           const parked = isParked(t);
+          const question = t.questionPending === true;
           // Durable rows without a recorded worker key have nothing to open
           // (see openTargetFor): the press affordances drop, the row stays
           // readable and its menu stays available.
@@ -207,7 +208,7 @@ export function SubagentsSection(p: SectionProps) {
             <div
               key={t.taskId}
               data-task-id={t.taskId}
-              className={`subagent-row status-${t.status}${parked ? " waiting" : ""}${t.agentSessionId !== undefined && t.agentSessionId === p.viewedSessionId ? " active" : ""}`}
+              className={`subagent-row status-${t.status}${parked ? " waiting" : ""}${question ? " question" : ""}${t.agentSessionId !== undefined && t.agentSessionId === p.viewedSessionId ? " active" : ""}`}
               title={`${t.taskId}: ${t.description || "(no description)"} — ${parked ? "waiting" : t.status}${target === null ? " (transcript not on record)" : ""}`}
               aria-current={
                 t.agentSessionId !== undefined && t.agentSessionId === p.viewedSessionId
@@ -241,6 +242,14 @@ export function SubagentsSection(p: SectionProps) {
             >
               <SubagentStatusGlyph status={t.status} parked={parked} />
               <span className="subagent-row-label">{disc ? `${disc}:` : ""}{chipLabel(t)}</span>
+              {question && (
+                <span
+                  className="subagent-row-question"
+                  role="img"
+                  title="worker has an unanswered question"
+                  aria-label="worker has an unanswered question"
+                >?</span>
+              )}
               <span className={`subagent-row-elapsed${parked ? " waiting" : ""}`}>{formatElapsed(t, p.now)}</span>
               {/* The visible twin of the right-click (session/log rows'
                   anchor idiom: same .row-menu-btn class, same kebab, same

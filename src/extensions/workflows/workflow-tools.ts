@@ -351,7 +351,13 @@ export class WorkflowValidateTool extends WorkflowTool {
     difficulty: 1,
     managerOnly: true,
     tags: ["manager"],
-    display: [{ kind: "code", source: "args", arg: "yaml", lang: "yaml" }],
+    // The `file` arg is a real path the validator READS: the header-only
+    // path part shows it verbatim (linked where the sink has an opener).
+    // yaml mode has no file arg, so the part skips itself.
+    display: [
+      { kind: "path", pathArg: "file" },
+      { kind: "code", source: "args", arg: "yaml", lang: "yaml" },
+    ],
   };
 
   async execute(input: string | Record<string, unknown> | null): Promise<ToolResult> {

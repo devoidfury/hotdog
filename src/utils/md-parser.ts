@@ -373,27 +373,26 @@ const SAFE_LINK_SCHEMES = new Set(["http", "https", "mailto"]);
 const SAFE_IMAGE_SCHEMES = new Set(["http", "https"]);
 // data: URLs are only safe for script-less raster image types (svg can carry scripts)
 const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpe?g|gif|webp)(;|$)/i;
-const SAFE_LINK_URL = { allowedSchemes: SAFE_LINK_SCHEMES };
 const SAFE_IMAGE_URL = { allowedSchemes: SAFE_IMAGE_SCHEMES, allowDataImage: SAFE_DATA_IMAGE_RE };
 
-function inlineToHtml(node: MdInline): string {
+function inlineToHtml(node: MdInline, linkSchemes: ReadonlySet<string>): string {
   switch (node.type) {
     case "text":
       return escapeHtml(node.content);
     case "bold":
-      return `<strong>${node.children.map(inlineToHtml).join("")}</strong>`;
+      return `<strong>${node.children.map((c) => inlineToHtml(c, linkSchemes)).join("")}</strong>`;
     case "italic":
-      return `<em>${node.children.map(inlineToHtml).join("")}</em>`;
+      return `<em>${node.children.map((c) => inlineToHtml(c, linkSchemes)).join("")}</em>`;
     case "strikethrough":
-      return `<del>${node.children.map(inlineToHtml).join("")}</del>`;
+      return `<del>${node.children.map((c) => inlineToHtml(c, linkSchemes)).join("")}</del>`;
     case "inline_code":
       return `<code class="inline-code">${escapeHtml(node.content)}</code>`;
     case "link": {
-      if (!isSafeUrl(node.url, SAFE_LINK_URL)) {
+      if (!isSafeUrl(node.url, { allowedSchemes: linkSchemes })) {
         // Unsafe scheme (javascript:, etc.) -- render the link text as plain text.
-        return node.children.map(inlineToHtml).join("");
+        return node.children.map((c) => inlineToHtml(c, linkSchemes)).join("");
       }
-      return `<a href="${escapeHtml(node.url)}" target="_blank" rel="noopener noreferrer">${node.children.map(inlineToHtml).join("")}</a>`;
+      return `<a href="${escapeHtml(node.url)}" target="_blank" rel="noopener noreferrer">${node.children.map((c) => inlineToHtml(c, linkSchemes)).join("")}</a>`;
     }
     case "image":
       if (!isSafeUrl(node.url, SAFE_IMAGE_URL)) return "";
@@ -401,14 +400,14 @@ function inlineToHtml(node: MdInline): string {
   }
 }
 
-function blockToHtml(block: MdBlock): string {
+function blockToHtml(block: MdBlock, linkSchemes: ReadonlySet<string>): string {
   switch (block.type) {
     case "heading": {
       const tag = `h${block.level}`;
-      return `<${tag}>${block.children.map(inlineToHtml).join("")}</${tag}>`;
+      return `<${tag}>${block.children.map((c) => inlineToHtml(c, linkSchemes)).join("")}</${tag}>`;
     }
     case "paragraph":
-      return `<p>${block.children.map(inlineToHtml).join("")}</p>`;
+      return `<p>${block.children.map((c) => inlineToHtml(c, linkSchemes)).join("")}</p>`;
     case "code_block": {
       const classes = block.language
         ? `code-block lang-${escapeHtml(block.language)}`
@@ -420,17 +419,17 @@ function blockToHtml(block: MdBlock): string {
       // Respects the model's numbering when a list starts anywhere but 1.
       const startAttr = block.ordered && block.start !== 1 ? ` start="${block.start}"` : "";
       const items = block.items
-        .map((item) => `<li>${item.children.map(inlineToHtml).join("")}</li>`)
+        .map((item) => `<li>${item.children.map((c) => inlineToHtml(c, linkSchemes)).join("")}</li>`)
         .join("");
       return `<${tag}${startAttr}>${items}</${tag}>`;
     }
     case "blockquote":
-      return `<blockquote>${block.children.map(blockToHtml).join("")}</blockquote>`;
+      return `<blockquote>${block.children.map((b) => blockToHtml(b, linkSchemes)).join("")}</blockquote>`;
     case "horizontal_rule":
       return `<hr />`;
     case "table": {
       const headerCells = block.header.cells
-        .map((cell) => `<th>${cell.children.map(inlineToHtml).join("")}</th>`)
+        .map((cell) => `<th>${cell.children.map((c) => inlineToHtml(c, linkSchemes)).join("")}</th>`)
         .join("");
       const bodyRows = block.rows
         .map(
@@ -438,7 +437,7 @@ function blockToHtml(block: MdBlock): string {
             `<tr>${row.cells
               .map(
                 (cell) =>
-                  `<td>${cell.children.map(inlineToHtml).join("")}</td>`,
+                  `<td>${cell.children.map((c) => inlineToHtml(c, linkSchemes)).join("")}</td>`,
               )
               .join("")}</tr>`,
         )
@@ -448,17 +447,30 @@ function blockToHtml(block: MdBlock): string {
   }
 }
 
-export function mdTreeToHtml(tree: MdDocument): string {
-  return tree.children.map(blockToHtml).join("\n");
+/**
+ * Link-scheme override: sinks with their own click routing for an extra
+ * scheme (the webui opens `file:` paths in its workbench) widen the ACCEPTED
+ * set here; the escaping and the control-char-stripping scheme gate in
+ * isSafeUrl never change. DEFAULT = exactly the historical http/https/mailto
+ * posture, so every existing caller renders byte-identical.
+ */
+export type MdLinkSchemes = ReadonlySet<string>;
+
+export function mdTreeToHtml(
+  tree: MdDocument,
+  linkSchemes: MdLinkSchemes = SAFE_LINK_SCHEMES,
+): string {
+  return tree.children.map((b) => blockToHtml(b, linkSchemes)).join("\n");
 }
 
 export function renderBlocksToHtml(
   tree: MdDocument,
   from: number,
   to?: number,
+  linkSchemes: MdLinkSchemes = SAFE_LINK_SCHEMES,
 ): string {
   const end = to ?? tree.children.length;
-  return tree.children.slice(from, end).map(blockToHtml).join("\n");
+  return tree.children.slice(from, end).map((b) => blockToHtml(b, linkSchemes)).join("\n");
 }
 
 export function markdownToHtml(markdown: string): string {

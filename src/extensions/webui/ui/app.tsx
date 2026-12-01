@@ -109,6 +109,7 @@ import {
   onSubagentMenu,
   openTaskRow,
   rowMenuAtoms,
+  showCopyToast,
 } from "./sidebar/row-menus.ts";
 import {
   persistWorkbenchTabs,
@@ -211,6 +212,7 @@ import {
   viewedWorkerTask,
 } from "./composer/composer.ts";
 import { CommandPalette, closePalette, openPalette, paletteAtom } from "./composer/palette.tsx";
+import { registerFileLinkClicks } from "./chat/file-links.ts";
 
 type Screen = "login" | "main";
 
@@ -1487,6 +1489,14 @@ async function init(): Promise<void> {
   // notify per change is the trigger; no-ops write nothing).
   workbenchStore.subscribe(() => persistWorkbenchTabs(workbenchStore.get()));
   mounted = mount(<App />, root as unknown as DomNode);
+  // One delegated click sink for every openable path in the transcript; all
+  // opens ride the SAME funnel the file tree uses (tab, fetch, honest error;
+  // the workbench opens when collapsed).
+  registerFileLinkClicks(root, {
+    openPath: (path: string) => onOpenFilePath(path, ensureWorkbenchVisible),
+    revealDir: (path: string) => revealTaskRunDir(path, ensureWorkbenchVisible),
+    notice: showCopyToast,
+  });
   effect(render, [
     screenAtom,
     ...loginAtoms,

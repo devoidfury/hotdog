@@ -12,7 +12,8 @@
 // result arrives.
 
 import { mount, type DomNode, type Mounted, type JsxChild } from "@utils/jsx";
-import { parseMarkdown, mdTreeToHtml } from "@utils/md-parser.ts";
+import { parseMarkdown } from "@utils/md-parser.ts";
+import { renderFileLinkedMd } from "./file-links.ts";
 import { getTokenizer } from "@utils/syntax";
 import {
   computeDiffLines,
@@ -122,15 +123,16 @@ function oneLine(text: string, max: number): string {
  * when the envelope ACTUALLY carries it -- absent fields are omitted,
  * never invented (durations and byte counts are simply not stamped yet,
  * and an omitted segment beats a lying one). Keys outside this table stay
- * reachable behind the envelope disclosure; the ones the header already
- * says (path, command) are never repeated here.
+ * reachable behind the envelope disclosure. The declared-path keys
+ * (`file`, `run_dir`) render CLICKABLE: a path the tool stamped on its own
+ * envelope is honest to hand the opener, unlike the same string in prose.
  */
 export function metaFacts(
   meta: Record<string, string> | undefined,
-): Array<{ text: string; err: boolean }> {
+): Array<{ text: string; err: boolean; link?: { kind: "open" | "reveal"; path: string } }> {
   if (!meta) return [];
   const has = (k: string): boolean => meta[k] !== undefined && meta[k] !== "";
-  const facts: Array<{ text: string; err: boolean }> = [];
+  const facts: Array<{ text: string; err: boolean; link?: { kind: "open" | "reveal"; path: string } }> = [];
   if (has("exit_code")) facts.push({ text: `exit ${meta.exit_code}`, err: meta.exit_code !== "0" });
   if (has("duration_ms")) facts.push({ text: `${meta.duration_ms} ms`, err: false });
   if (has("output_lines")) facts.push({ text: `${meta.output_lines} lines`, err: false });
@@ -147,6 +149,19 @@ export function metaFacts(
   if (has("total_count")) facts.push({ text: `${meta.total_count} matches`, err: false });
   if (has("lines_replaced")) facts.push({ text: `-> ${meta.lines_replaced} lines`, err: false });
   if (has("truncated")) facts.push({ text: "truncated", err: false });
+  // `file` opens in the workbench; a workflow `run_dir` reveals in the tree.
+  if (has("file")) {
+    const filePath = meta.file!;
+    facts.push({ text: `file ${basename(filePath)}`, err: false, link: { kind: "open", path: filePath } });
+  }
+  if (has("run_dir")) {
+    const runDir = meta.run_dir!;
+    facts.push({
+      text: `run dir ${basename(runDir)}`,
+      err: false,
+      link: { kind: "reveal", path: runDir },
+    });
+  }
   return facts;
 }
 
@@ -305,9 +320,10 @@ export function codeRuns(text: string, lang?: string): CodeRun[] | null {
   return out;
 }
 
-/** Prose bytes through the house sanitizer-backed markdown route. */
+/** Prose bytes through the house sanitizer-backed markdown route (the
+ *  file-linked one: prose paths get the same routing as the transcript). */
 export function proseHtml(text: string): string {
-  return mdTreeToHtml(parseMarkdown(text));
+  return renderFileLinkedMd(parseMarkdown(text));
 }
 
 /**
@@ -337,6 +353,7 @@ type PartView =
   | { posture: "pending"; icon?: string }
   | { posture: "file"; path: string; meta: string; text: string; envelope?: string }
   | { posture: "diff"; path: string | null; lines: DiffLine[]; envelope?: string }
+  | { posture: "path"; path: string }
   | { posture: "prose"; text: string; icon?: string }
   | { posture: "code"; text: string; runs: CodeRun[] | null };
 
@@ -400,6 +417,13 @@ function resolvePart(spec: ToolDisplayWire, state: ToolBlockState): PartView {
         lines: computeDiffLines(oldV, newV, MAX_DIFF_LINES, state.result.startLine),
       };
     }
+    case "path":
+      // Header-only part: the path the args DECLARE (pathArg), no body.
+      // The click sink turns it into a workbench open.
+      {
+        const path = declaredPath(state.args, spec);
+        return path === null ? { posture: "skip" } : { posture: "path", path };
+      }
     case "prose":
     case "code": {
       const bytes = partBytes(spec, state);
@@ -579,16 +603,25 @@ function CopyPath({ path }: { path: string }): JsxChild {
  * button immediately right of it, the part's meta far right. NOT a slab -- the
  * block fill stays the only surface, and the body is separated by a single
  * hairline. The header is static text: the fold lives in the box's foot row
- * (.tool-box-fold-toggle), same as the generic result box.
+ * (.tool-box-fold-toggle), same as the generic result box. The path itself
+ * is the OPEN affordance: a button carrying the arg verbatim on
+ * data-open-path, routed by the app's click sink (chat/file-links.ts). A
+ * sink without the seam still shows (and copies) the path.
  */
 function PartHeader({ path, meta }: { path: string; meta: JsxChild }): JsxChild {
   const { dir, base } = splitPath(path);
   return (
     <div className="part-head">
-      <span className="part-path">
+      <button
+        type="button"
+        className="part-path"
+        data-open-path={path}
+        title={`open ${path} in the workbench`}
+        aria-label={`open ${path} in the workbench`}
+      >
         {dir === "" ? null : <span className="part-path-dir">{dir}</span>}
         <span className="part-path-base">{base}</span>
-      </span>
+      </button>
       <CopyPath path={path} />
       <span className="part-meta">{meta}</span>
     </div>
@@ -695,6 +728,12 @@ function Part({ view, state, index, onToggleBox, onUnfold }: PartProps): JsxChil
         </div>
       );
     }
+    case "path":
+      return (
+        <div className="tool-path" key={`h${index}`}>
+          <PartHeader path={view.path} meta={null} />
+        </div>
+      );
     case "prose": {
       // Quiet agent-message row: icon gutter + sanitizer-backed markdown.
       // The inline ref re-runs every render (new closure identity), keeping
@@ -836,11 +875,26 @@ export function ToolBlock({ state, onShowFull, onToggleBox, onUnfold, onToggleEn
   const hasEnvelope = result?.meta !== undefined && Object.keys(result.meta).length > 0;
   const metaStrip = hasEnvelope ? (
     <div className="tool-result-meta">
-      {facts.map((f, i) => (
-        <span key={i} className={"tool-meta-fact" + (f.err ? " tool-meta-err" : "")}>
-          {f.text}
-        </span>
-      ))}
+      {facts.map((f, i) =>
+        f.link ? (
+          <button
+            key={i}
+            type="button"
+            className={"tool-meta-fact tool-meta-link" + (f.err ? " tool-meta-err" : "")}
+            title={f.link.path}
+            aria-label={`${f.link.kind === "open" ? "open" : "reveal"} ${f.link.path}`}
+            {...(f.link.kind === "open"
+              ? { "data-open-path": f.link.path }
+              : { "data-reveal-dir": f.link.path })}
+          >
+            {f.text}
+          </button>
+        ) : (
+          <span key={i} className={"tool-meta-fact" + (f.err ? " tool-meta-err" : "")}>
+            {f.text}
+          </span>
+        ),
+      )}
       <button
         type="button"
         className="tool-raw-toggle"

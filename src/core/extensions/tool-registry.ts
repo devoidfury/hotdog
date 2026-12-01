@@ -48,7 +48,8 @@ export interface ToolDisplaySpec {
    * lives in the args and is all-green),
    * "prose" (result renders like a normal agent message,
    * optional `icon`), "code" (a verbatim text block rendered unfolded,
-   * `lang`-highlighted).
+   * `lang`-highlighted), "path" (the `pathArg` value as a header-only row:
+   * sinks whose surface can open a file route it to their opener).
    */
   kind: "file" | "diff" | "prose" | "code" | (string & {});
   /** Bytes this part renders: "result" (default), "error", or "args"
@@ -71,8 +72,9 @@ export interface ToolDisplaySpec {
    * an unknown offset is the one lie the gutters must never tell. No `Arg`
    * suffix: this is a literal number, not an arg-key name. */
   addStart?: number;
-  /** kind: "file" -- arg key naming the file (the box header, whatever the
-   * body's source is); optional offset/limit arg keys for a line-range
+  /** kind: "file" or kind: "path" -- arg key naming the file (the box
+   * header, whatever the body's source is; on the header-only "path" kind
+   * it IS the part); optional offset/limit arg keys for a line-range
    * summary (result-sourced reads only; the size form covers the rest). */
   pathArg?: string;
   offsetArg?: string;

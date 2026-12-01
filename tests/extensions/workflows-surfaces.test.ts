@@ -408,14 +408,19 @@ describe("manager tools", () => {
 
   it("workflow_validate declares the yaml code-block display part with its real yaml param", () => {
     // Rename guard: sinks print the yaml arg as real content (never a JSON
-    // object with escaped newlines); the declared arg key must stay a real
-    // schema parameter.
+    // object with escaped newlines); the declared arg keys must stay real
+    // schema parameters. The header-only path part names the `file` arg of
+    // re-validation mode; yaml mode has no file arg and the part skips.
     const tool = new WorkflowValidateTool(toolOpts(null, null));
     expect(tool.metadata.display).toEqual([
+      { kind: "path", pathArg: "file" },
       { kind: "code", source: "args", arg: "yaml", lang: "yaml" },
     ]);
     const props = tool.toToolDef().function.parameters.properties as Record<string, unknown>;
-    expect(Object.keys(props)).toContain(tool.metadata.display![0]!.arg!);
+    for (const part of tool.metadata.display!) {
+      if (part.arg !== undefined) expect(Object.keys(props)).toContain(part.arg);
+      if (part.pathArg !== undefined) expect(Object.keys(props)).toContain(part.pathArg);
+    }
   });
 
   it("workflow_validate yaml mode validates then writes the graph file", async () => {

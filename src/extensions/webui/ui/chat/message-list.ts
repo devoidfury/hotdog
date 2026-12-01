@@ -4,13 +4,12 @@
 import { sanitize, resolveQuestionAnswer, formatTokenCount, formatClock, formatDuration, formatCallDuration, copyText } from "../utils.ts";
 import {
   parseMarkdown,
-  mdTreeToHtml,
-  renderBlocksToHtml,
   createStreamingParser,
   type StreamingMdParser,
   type FeedResult,
   type MdDocument,
 } from "@utils/md-parser.ts";
+import { renderFileLinkedMd, renderFileLinkedBlocks } from "./file-links.ts";
 import { toolContentMeta, toolContentMetaAll, toolContentText, wrapperContentText, splitFileIncludes } from "@utils/tool-content.ts";
 import { ctxByIndex, deriveCallDurationsByIndex, parseEntryTs, turnFinalDurationsByIndex, type CtxUsage } from "@utils/session-turns.ts";
 import { ToolBlockController, codeRuns, type CodeRun, type ToolDisplayWire } from "./tool-block.tsx";
@@ -887,7 +886,7 @@ export function createMessageList(
 
     let rendered = 0;
     if (effectiveStable < totalBlocks) {
-      const html = renderBlocksToHtml(tree, effectiveStable);
+      const html = renderFileLinkedBlocks(tree, effectiveStable);
       const fragment = document.createDocumentFragment();
       const wrapper = document.createElement("div");
       wrapper.innerHTML = html;
@@ -1520,7 +1519,7 @@ export function createMessageList(
     const contentEl = document.createElement("div");
     contentEl.className = "content md-content";
     const tree = parseMarkdown(content);
-    contentEl.innerHTML = mdTreeToHtml(tree);
+    contentEl.innerHTML = renderFileLinkedMd(tree);
     bubble.appendChild(contentEl);
     el.appendChild(bubble);
 
@@ -1593,7 +1592,7 @@ export function createMessageList(
    * none of it. Drop both in-flight renderers outright (NOT
    * finalizeAssistant: dead text must not be committed as a kept message).
    * Sanitizer path untouched: the retry's chunks still flow through
-   * StreamingMdParser + renderBlocksToHtml exactly as before; nothing here
+   * StreamingMdParser + the file-linked render route exactly as before; nothing here
    * writes markup. Tool blocks are untouched (a reset precedes tool results).
    */
   function handleStreamReset(): void {
@@ -1628,7 +1627,7 @@ export function createMessageList(
     if (!hideThinkingValue) noteVisibleOutput(false);
     const el = ensureThinkingEl();
     const tree = parseMarkdown(content);
-    el.innerHTML = mdTreeToHtml(tree);
+    el.innerHTML = renderFileLinkedMd(tree);
   }
 
   function handleToolCall({ name, args, argsSummary, display, toolCallId }: ToolCallMessage): void {

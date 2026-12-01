@@ -7478,6 +7478,173 @@ describe("workbench file tree (real app wiring)", () => {
   });
 });
 
+// ── File links in the transcript (real app wiring) ──────────────────────────
+// The one click sink (chat/file-links.ts) rides the app root; path headers,
+// file:// markdown links (parsed and bare autolinks), and stamped workflow
+// paths all open through the SAME funnel the file tree uses (tab + honest
+// read; the pane un-collapses). javascript: renders no anchor and stays inert.
+
+describe("file links in the transcript (real app wiring)", () => {
+  const closeTabs = async (): Promise<void> => {
+    for (const t of [...workbenchStore.get().tabs]) workbenchStore.close(t.id);
+    await tick();
+  };
+  afterEach(async () => {
+    await closeTabs();
+    if (document.querySelector("#workbench-panel")) {
+      el("#workbench-toggle").click();
+      await tick();
+    }
+  });
+
+  it("the read tool's path header opens the file through the workbench funnel", async () => {
+    await attach();
+    clearSent();
+    ws.fireMessage({
+      type: "toolCall",
+      sessionId: SID,
+      name: "read",
+      args: JSON.stringify({ path: "src/app.sh" }),
+      display: [{ kind: "file", pathArg: "path", offsetArg: "offset", limitArg: "limit" }],
+      toolCallId: "t-h",
+    });
+    ws.fireMessage({ type: "toolResult", sessionId: SID, name: "read", output: "echo hi\n", toolCallId: "t-h" });
+    await tick();
+    const head = el(".tool-file .part-path");
+    expect(head.tagName).toBe("BUTTON");
+    expect(head.getAttribute("data-open-path")).toBe("src/app.sh");
+    head.click();
+    await tick();
+    // Pane opened (it was collapsed), tab landed, read minted VERBATIM.
+    expect(el("#workbench-panel")).toBeTruthy();
+    expect(els("#workbench-tabs [role=tab]").map((b) => b.getAttribute("title"))).toContain("app.sh");
+    const req = sent<{ path: string }>("readFile").pop()!;
+    expect(req.path).toBe("src/app.sh");
+  });
+
+  it("a parsed file:// markdown link opens the same funnel; the click is intercepted", async () => {
+    await attach();
+    clearSent();
+    ws.fireMessage({
+      type: "assistantMessage",
+      sessionId: SID,
+      content: "the log lives at [run log](file:///rootA/logs/run.log) now",
+    });
+    await tick();
+    const a = el(".message.assistant .md-content a");
+    expect(a.getAttribute("href")).toBe("file:///rootA/logs/run.log");
+    // dispatchEvent returns false exactly when a handler preventDefaults.
+    expect(a.dispatchEvent({ type: "click" } as unknown as Event)).toBe(false);
+    await tick();
+    expect(el("#workbench-panel")).toBeTruthy();
+    expect(els("#workbench-tabs [role=tab]").map((b) => b.getAttribute("title"))).toContain("run.log");
+    const req = sent<{ path: string }>("readFile").pop()!;
+    expect(req.path).toBe("/rootA/logs/run.log");
+  });
+
+  it("a BARE file:// URL autolinks in assistant markdown", async () => {
+    await attach();
+    ws.fireMessage({
+      type: "assistantMessage",
+      sessionId: SID,
+      content: "see file:///rootA/logs/run.log for details",
+    });
+    await tick();
+    const a = el(".message.assistant .md-content a");
+    expect(a.getAttribute("href")).toBe("file:///rootA/logs/run.log");
+    expect(a.textContent).toBe("file:///rootA/logs/run.log");
+  });
+
+  it("javascript: markdown renders NO anchor and its text clicks stay inert", async () => {
+    await attach();
+    clearSent();
+    ws.fireMessage({
+      type: "assistantMessage",
+      sessionId: SID,
+      content: "[boom](javascript:alert(1)) and [d](data:text/html,x)",
+    });
+    await tick();
+    expect(document.querySelector(".message.assistant .md-content a")).toBeNull();
+    const tabsBefore = els("#workbench-tabs [role=tab]").length;
+    el(".message.assistant .md-content p").click();
+    await tick();
+    // Inert: no open, no request, no tab -- the text is just text.
+    expect(sent("readFile")).toHaveLength(0);
+    expect(els("#workbench-tabs [role=tab]").length).toBe(tabsBefore);
+  });
+
+  it("a nonexistent file:// path opens the tab and answers with the honest error", async () => {
+    await attach();
+    clearSent();
+    ws.fireMessage({
+      type: "assistantMessage",
+      sessionId: SID,
+      content: "[ghost](file:///rootA/nope.txt)",
+    });
+    await tick();
+    const a = el(".message.assistant .md-content a");
+    expect(a.dispatchEvent({ type: "click" } as unknown as Event)).toBe(false); // intercepted, never a page nav
+    await tick();
+    const req = sent<{ requestId: number; path: string }>("readFile").pop()!;
+    expect(req.path).toBe("/rootA/nope.txt");
+    // The refusal renders verbatim -- the same failure UX a tree open shows.
+    ws.fireMessage({
+      type: "readFileResult",
+      requestId: req.requestId,
+      path: "/rootA/nope.txt",
+      error: "ENOENT: no such file or directory",
+    });
+    await tick();
+    expect(el(".file-view-error").textContent).toBe("ENOENT: no such file or directory");
+  });
+
+  it("workflow_validate file mode: the declared path header opens; a stamped run_dir reveals", async () => {
+    await attach();
+    clearSent();
+    ws.fireMessage({
+      type: "toolCall",
+      sessionId: SID,
+      name: "workflow_validate",
+      args: JSON.stringify({ file: "/wf/ci.workflow.yaml" }),
+      display: [
+        { kind: "path", pathArg: "file" },
+        { kind: "code", source: "args", arg: "yaml", lang: "yaml" },
+      ],
+      toolCallId: "t-w",
+    });
+    ws.fireMessage({ type: "toolResult", sessionId: SID, name: "workflow_validate", output: "ok: 1 node", toolCallId: "t-w" });
+    await tick();
+    const head = el(".tool-path .part-path");
+    expect(head.getAttribute("data-open-path")).toBe("/wf/ci.workflow.yaml");
+    head.click();
+    await tick();
+    const req = sent<{ path: string }>("readFile").pop()!;
+    expect(req.path).toBe("/wf/ci.workflow.yaml");
+    // The stamped run_dir reveals through the tree (the row menu's seam).
+    clearSent();
+    ws.fireMessage({
+      type: "toolCall",
+      sessionId: SID,
+      name: "workflow_dispatch",
+      args: JSON.stringify({ file: "/wf/ci.workflow.yaml" }),
+      toolCallId: "t-d",
+    });
+    ws.fireMessage({
+      type: "toolResult",
+      sessionId: SID,
+      name: "workflow_dispatch",
+      output: "run r1 dispatched",
+      toolCallId: "t-d",
+      meta: { run_id: "r1", run_dir: "/runs/r1" },
+    });
+    await tick();
+    el(".tool-meta-link").click();
+    await tick();
+    const dirReq = sent<{ path: string }>("listDir").pop()!;
+    expect(dirReq.path).toBe("/runs/r1");
+  });
+});
+
 // ── Workbench file ops (row menu write family, real app wiring) ─────────────
 // The menu grammar per row kind, confirm gating with honest recursive copy,
 // the create/rename/delete frames on the socket, the SUBTREE-ONLY refresh the

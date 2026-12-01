@@ -467,7 +467,8 @@ export interface ToolDisplayWire {
    * rail (positive integer, see ToolDisplaySpec.addStart); absent leaves the
    * rail blank (append: unknown existing content above it). */
   addStart?: number;
-  /** kind: "file" -- arg key naming the file; optional line-range args. */
+  /** kind: "file" or kind: "path" -- arg key naming the file (the path
+   * kind is the header alone, no body); optional line-range args. */
   pathArg?: string;
   offsetArg?: string;
   limitArg?: string;

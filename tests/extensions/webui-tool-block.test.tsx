@@ -26,6 +26,7 @@ import {
   type ToolDisplayWire,
 } from "@extensions/webui/ui/chat/tool-block.tsx";
 import { renderToString, type DomNode } from "@utils/jsx";
+import { registerFileLinkClicks } from "@extensions/webui/ui/chat/file-links.ts";
 
 describe("argsSummary", () => {
   it("reduces path args to the basename", () => {
@@ -1574,5 +1575,108 @@ describe("metaFacts (curated envelope facts)", () => {
 
   it("undefined envelope, undefined facts", () => {
     expect(metaFacts(undefined)).toEqual([]);
+  });
+});
+
+// ── Openable paths (DOM) ────────────────────────────────────────────────────
+// The declared path is the open affordance: the header row carries it
+// VERBATIM on data-open-path, a kind:"path" part renders that header alone,
+// and the envelope's stamped file/run_dir ride the meta strip as clickable
+// facts. The sink is registered over the mounted block; the markup contract
+// is what this pins.
+
+describe("openable paths (DOM)", () => {
+  function mountedWithSink(init: MountInit) {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const opened: string[] = [];
+    const revealed: string[] = [];
+    const teardown = registerFileLinkClicks(document.body, {
+      openPath: (p) => opened.push(p),
+      revealDir: (p) => revealed.push(p),
+      notice: () => {},
+    });
+    const ctrl = new ToolBlockController(host as unknown as DomNode, init);
+    return { host, ctrl, opened, revealed, teardown };
+  }
+
+  it("a file part's path header is a button; clicking it opens the verbatim path", () => {
+    const { host, ctrl, opened, teardown } = mountedWithSink({
+      name: "read",
+      args: JSON.stringify({ path: "src/deep/readme.md" }),
+      display: [{ kind: "file", pathArg: "path" }],
+    });
+    try {
+      ctrl.setResult({ output: "one\ntwo" });
+      const path = host.querySelector<HTMLElement>(".part-path")!;
+      expect(path.tagName).toBe("BUTTON");
+      expect(path.getAttribute("data-open-path")).toBe("src/deep/readme.md");
+      path.click();
+      expect(opened).toEqual(["src/deep/readme.md"]);
+    } finally {
+      teardown();
+      host.remove();
+    }
+  });
+
+  it("kind:path renders a header-only row for the declared arg and skips without it", () => {
+    const declared = mountedWithSink({
+      name: "workflow_validate",
+      args: JSON.stringify({ file: "/wf/ci.workflow.yaml" }),
+      display: [{ kind: "path", pathArg: "file" }],
+    });
+    try {
+      const head = declared.host.querySelector(".tool-path .part-head")!;
+      expect(head.querySelector(".part-path-base")!.textContent).toBe("ci.workflow.yaml");
+      expect(declared.host.querySelector(".tool-file")).toBeNull(); // header only, no body
+      head.querySelector<HTMLElement>(".part-path")!.click();
+      expect(declared.opened).toEqual(["/wf/ci.workflow.yaml"]);
+    } finally {
+      declared.teardown();
+      declared.host.remove();
+    }
+    // yaml mode: no file arg -- the part skips and nothing paints.
+    const { host, teardown } = mountedWithSink({
+      name: "workflow_validate",
+      args: JSON.stringify({ yaml: "version: 1" }),
+      display: [{ kind: "path", pathArg: "file" }],
+    });
+    try {
+      expect(host.querySelector(".tool-path")).toBeNull();
+    } finally {
+      teardown();
+      host.remove();
+    }
+  });
+
+  it("a stamped run_dir rides the meta strip as a reveal row; a file as an open row", () => {
+    const { host, ctrl, opened, revealed, teardown } = mountedWithSink({
+      name: "workflow_dispatch",
+      args: JSON.stringify({ file: "ci" }),
+    });
+    try {
+      ctrl.setResult({ output: "run r1 dispatched", meta: { run_id: "r1", run_dir: "/runs/r1" } });
+      const chip = host.querySelector<HTMLElement>(".tool-meta-link")!;
+      expect(chip.textContent).toBe("run dir r1");
+      expect(chip.getAttribute("data-reveal-dir")).toBe("/runs/r1");
+      chip.click();
+      expect(revealed).toEqual(["/runs/r1"]);
+      expect(opened).toEqual([]);
+    } finally {
+      teardown();
+      host.remove();
+    }
+    const saved = mountedWithSink({ name: "workflow_validate", args: "{}" });
+    try {
+      saved.ctrl.setResult({ output: "saved", meta: { file: "/wf/ci.workflow.yaml" } });
+      const chip = saved.host.querySelector<HTMLElement>(".tool-meta-link")!;
+      expect(chip.textContent).toBe("file ci.workflow.yaml");
+      expect(chip.getAttribute("data-open-path")).toBe("/wf/ci.workflow.yaml");
+      chip.click();
+      expect(saved.opened).toEqual(["/wf/ci.workflow.yaml"]);
+    } finally {
+      saved.teardown();
+      saved.host.remove();
+    }
   });
 });

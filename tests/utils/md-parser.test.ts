@@ -1499,3 +1499,29 @@ describe("renderBlocksToHtml", () => {
     expect(html).toBe("<p>Para 1</p>");
   });
 });
+
+describe("mdTreeToHtml link-scheme widening (sink policy)", () => {
+  const FILE_SET = new Set(["http", "https", "mailto", "file"]);
+
+  it("the DEFAULT posture never changed: file: stays plain text for every default caller", () => {
+    expect(mdTreeToHtml(parseMarkdown("[a](file:///etc/passwd)"))).not.toContain("<a ");
+    expect(renderBlocksToHtml(parseMarkdown("[a](file:///etc/passwd)"), 0)).not.toContain("<a ");
+  });
+
+  it("an explicitly widened set renders file: as an anchor", () => {
+    const html = mdTreeToHtml(parseMarkdown("[a](file:///p/x.txt)"), FILE_SET);
+    expect(html).toContain('<a href="file:///p/x.txt"');
+    expect(renderBlocksToHtml(parseMarkdown("[a](file:///p/x.txt)"), 0, undefined, FILE_SET)).toContain(
+      '<a href="file:///p/x.txt"',
+    );
+  });
+
+  it("widening accepts exactly the set: javascript: stays plain even beside file", () => {
+    const html = mdTreeToHtml(parseMarkdown("[a](javascript:alert(1)) [b](data:text/html,x)"), FILE_SET);
+    expect(html).not.toContain("<a ");
+  });
+
+  it("widening a set never touches the image gate", () => {
+    expect(mdTreeToHtml(parseMarkdown("![i](file:///p/x.png)"), FILE_SET)).not.toContain("<img");
+  });
+});

@@ -2413,6 +2413,7 @@ body.logs-resizing .sidebar-header-resize {
    the collapsed body clamps to its first lines instead of vanishing.
    NOT a box: the block behind is the surface. */
 .tool-file,
+.tool-path,
 .tool-result-box {
     margin: var(--space-xs);
 }
@@ -2491,18 +2492,32 @@ body.logs-resizing .sidebar-header-resize {
 }
 
 .tool-diff .part-head,
-.tool-file .part-head {
+.tool-file .part-head,
+.tool-path .part-head {
     border-bottom: 1px solid var(--border);
 }
 
 /* The path: dir then basename, one mono string that re-joins byte-identical to
    the arg. A long directory loses characters (ellipsis) before the basename
-   does -- the name is the part worth reading. */
+   does -- the name is the part worth reading. The path is a BUTTON (the open
+   affordance rides data-open-path to the click sink): chrome off, pointer on,
+   basename underlines on hover. */
 .part-path {
     display: flex;
     min-width: 0;
     flex: 0 1 auto;
     overflow: hidden;
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: none;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.part-path:hover .part-path-base {
+    text-decoration: underline;
 }
 
 .part-path-dir {
@@ -2645,6 +2660,23 @@ body.logs-resizing .sidebar-header-resize {
 
 .tool-result-meta .tool-meta-fact {
     white-space: nowrap;
+}
+
+/* A declared path in the strip (workflow `file` / `run_dir`): the same
+   muted fact, clickable (chrome off, hover underline). */
+.tool-result-meta .tool-meta-link {
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: none;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+}
+
+.tool-result-meta .tool-meta-link:hover {
+    color: var(--text-secondary);
+    text-decoration: underline;
 }
 
 .tool-result-meta .tool-meta-err {

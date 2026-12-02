@@ -1,0 +1,31 @@
+{
+  "name": "git-status",
+  "provides": [],
+  "services": { "workspaceStatus": [] },
+  "loadOrder": 5,
+  "description": "Read-only git workspace status for the webui: a status snapshot pushed over the websocket, plus oid-gated HEAD-blob reads (experimental; opt in by adding @experimental to extensionPaths)",
+  "configSchema": {
+    "gitStatus": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether this extension is enabled"
+        },
+        "refreshIntervalSecs": {
+          "type": "number",
+          "default": 3,
+          "minimum": 0,
+          "maximum": 60,
+          "description": "Status poll cadence in seconds; stretches up to 10 s while nothing changes and never overlaps runs; 0 disables auto-refresh (explicit client refresh requests still work)"
+        }
+      },
+      "additionalProperties": false,
+      "layers": [
+        { "source": "config", "key": "gitStatus" },
+        { "default": {} }
+      ]
+    }
+  }
+}

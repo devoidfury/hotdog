@@ -39,6 +39,8 @@ The properties above are design claims, so here are the attacks they're meant to
 - **October 8 -- Tensorlake.** `tensorlake@0.5.144`, a serverless sandbox platform for AI agents, shipped a Shai-Hulud variant; 100k+ lifetime downloads. Agent infrastructure is now a named target. ([CyberSecurityNews](https://cybersecuritynews.com/tensorlake-npm-package/))
 - **October 2026 -- MALFEX.** Eight packages hiding executables inside PNG files; 40,767 downloads recorded by October 1. ([CyberSecurityNews](https://cybersecuritynews.com/malfex-npm-malware/))
 - **2026 -- jscrambler.** A compromised release grew the package from 37.8 kB to 7.9 MB versus the last clean version -- the tarball-diff-as-detection-signal case study. ([NH img](https://nhimg.org/articles/jscrambler-npm-compromise-shows-how-package-installs-become-credential-theft/))
+- **November 16 -- "era of autonomous attacks has arrived" says GTIG** Google Threat Intelligence Group confirms 178 companies including banks, airlines and more are hit with genai attacks ([Google](https://cloud.google.com/blog/topics/threat-intelligence/agentic-threat-activity-crosses-a-significant-threshold))
+- **November 16 -- Optimizely attack sees big-name sites served malicious code** [ReportURI](https://blog.report-uri.com/worlds-largest-brands-infected-with-malware-via-optimizely/)
 
 ## How these map to hotdog
 

@@ -134,4 +134,53 @@ describe("plain-until-landed (fresh lazy registry)", () => {
     await Bun.sleep(10);
     expect(fired).toBe(0);
   });
+
+  it("a kick lands in-process: pending push, ONE fire on arrival, silence after", async () => {
+    // The sink's own tail driven for real through the DI seam: a fresh
+    // registry answers unloaded, the real module thunk lands, onLanded
+    // fires exactly once. The base registry (preload: everything loaded)
+    // can never take this path.
+    const PROBE: string = "@utils/syntax/index.ts?kick-landing";
+    const fresh = await import(PROBE);
+    const { kickLangs } = await import("@extensions/webui/ui/syntax-load.ts");
+    const reg = {
+      resolveSyntaxLang: fresh.resolveSyntaxLang,
+      getTokenizer: fresh.getTokenizer,
+      ensureTokenizer: fresh.ensureTokenizer,
+    };
+    expect(fresh.getTokenizer("zig")).toBeUndefined();
+    let landed = 0;
+    // undefined dropped, "cobol" unresolvable (plain forever), zig pending on its thunk.
+    kickLangs([undefined, "cobol", "zig"], () => landed++, reg);
+    expect(landed).toBe(0);
+    const start = Date.now();
+    while (landed === 0 && Date.now() - start < 2000) await Bun.sleep(5);
+    expect(landed).toBe(1);
+    expect(typeof fresh.getTokenizer("zig")).toBe("function");
+    // Settled langs cost nothing: a second kick never fires again.
+    kickLangs(["zig"], () => landed++, reg);
+    await Bun.sleep(10);
+    expect(landed).toBe(1);
+  });
+
+  it("kickLangsRerender bumps the epoch exactly when a lang lands", async () => {
+    const PROBE: string = "@utils/syntax/index.ts?kick-epoch";
+    const fresh = await import(PROBE);
+    const { kickLangsRerender, syntaxEpoch } = await import("@extensions/webui/ui/syntax-load.ts");
+    const reg = {
+      resolveSyntaxLang: fresh.resolveSyntaxLang,
+      getTokenizer: fresh.getTokenizer,
+      ensureTokenizer: fresh.ensureTokenizer,
+    };
+    const before = syntaxEpoch();
+    kickLangsRerender(["rust"], reg);
+    expect(syntaxEpoch()).toBe(before); // still plain; nothing has landed
+    const start = Date.now();
+    while (syntaxEpoch() === before && Date.now() - start < 2000) await Bun.sleep(5);
+    expect(syntaxEpoch()).toBe(before + 1);
+    // Once only: a kick over the settled lang leaves the epoch alone.
+    kickLangsRerender(["rust"], reg);
+    await Bun.sleep(10);
+    expect(syntaxEpoch()).toBe(before + 1);
+  });
 });

@@ -380,3 +380,65 @@ describe("infoPanel honesty", () => {
     expect(panelFields(instance).get("tickCount")).toBe(ticks); // the timer is gone
   });
 });
+
+describe("live-config apply hooks", () => {
+  // The handler bodies behind the two registerConfigApplyHook rows, driven
+  // through the registered-hook table (the same object registerConfigApplyHook
+  // kept). The pipeline around them is tests/core/config-live/'s job; what
+  // lives here is the engine reaction the rows promise.
+  test("refreshIntervalSecs re-arms the cadence; equal values leave the engine alone", async () => {
+    const root = fakeRepo("cadence-hook");
+    const fake = gitFor([root]);
+    const core = coreAt([root], 3);
+    const instance = await createGitStatus(core, { runGit: fake.run } as never);
+    try {
+      expect(panelFields(instance).get("nextTickDelayMs")).toBe(3000);
+      const hook = registeredHooks().find((h) => h.keyPath === "gitStatus.refreshIntervalSecs");
+      expect(hook).toBeDefined();
+      // Equal values short-circuit (canonEqual): a publish whose changed root
+      // still matches must not re-arm the timer and wipe the backoff streak.
+      await hook!.handle({} as never, 3, 3);
+      expect(panelFields(instance).get("nextTickDelayMs")).toBe(3000);
+      // A real change re-arms at the new cadence.
+      await hook!.handle({} as never, 3, 30);
+      expect(panelFields(instance).get("nextTickDelayMs")).toBe(30000);
+      // Junk (or 0) disables the timer; explicit refresh still reaches the engine.
+      await hook!.handle({} as never, 30, "thirty");
+      expect(panelFields(instance).get("nextTickDelayMs")).toBe(0);
+    } finally {
+      await (instance as InstanceLike).shutdown!();
+    }
+  });
+
+  test("workspace.paths rescans the resolved roots; a failed discovery keeps the last good set", async () => {
+    const repoA = fakeRepo("paths-a");
+    const repoB = fakeRepo("paths-b"); // on disk at boot, but NOT a workspace root yet
+    const fake = gitFor([repoA, repoB]);
+    // A runner that goes bad AFTER boot: rev-parse rejects the way an
+    // unrunnable spawn does, exercising the hook's swallow (apply phase may
+    // not veto: a throw there would only degrade the report, and the engine
+    // must keep the roots it already has).
+    let broken = false;
+    const run: RunGit = async (argv) => {
+      if (broken && argv[2] === "rev-parse") throw new Error("git died");
+      return fake.run(argv);
+    };
+    const core = coreAt([repoA]);
+    const instance = await createGitStatus(core, { runGit: run } as never);
+    try {
+      const hook = registeredHooks().find((h) => h.keyPath === "workspace.paths");
+      expect(hook).toBeDefined();
+      // A settings-panel workspace.paths save mutates the resolved bag, then
+      // fires the hook: rediscovery adopts the new root.
+      ((core as unknown as { resolved: { workspaceRoots: string[] } }).resolved).workspaceRoots = [repoA, repoB];
+      await hook!.handle({} as never, undefined, [repoA, repoB]);
+      expect(panelFields(instance).get("roots")).toEqual([repoA, repoB]);
+      // Discovery rejects: the hook swallows and logs; the root set survives.
+      broken = true;
+      await hook!.handle({} as never, undefined, []);
+      expect(panelFields(instance).get("roots")).toEqual([repoA, repoB]);
+    } finally {
+      await (instance as InstanceLike).shutdown!();
+    }
+  });
+});

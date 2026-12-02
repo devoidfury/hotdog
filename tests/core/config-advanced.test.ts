@@ -155,6 +155,33 @@ describe("normalizeConfigKeys", () => {
     expect(normalizeConfigKeys({})).toEqual({});
     expect(normalizeConfigKeys([])).toEqual([]);
   });
+
+  it("keeps the userGate pattern maps keyed verbatim (their keys are tool names, not config keys)", () => {
+    // `userGate.tools` / `userGate.shellTools` match tools by GLOB. camelCasing
+    // a pattern renames the tool it was written to reach -- "mcp__db__query"
+    // became "mcp_Db_Query" once, and the operator's overlay read correctly in
+    // the file while matching nothing at runtime. The block's own members and
+    // each entry's fields normalize as usual.
+    const result = normalizeConfigKeys({
+      user_gate: {
+        ask_timeout_secs: 5,
+        tools: { "mcp__db__query": ["statement"], "srv-X_tool": ["body"] },
+        shell_tools: { "mcp__ps__*": { shape: "argv", command_param: "command", args_param: "argv" } },
+      },
+    }) as Record<string, unknown>;
+
+    const gate = result.userGate as Record<string, unknown>;
+    expect(gate.askTimeoutSecs).toBe(5);
+    expect(Object.keys(gate.tools as Record<string, unknown>)).toEqual(["mcp__db__query", "srv-X_tool"]);
+    expect(gate.shellTools).toEqual({ "mcp__ps__*": { shape: "argv", commandParam: "command", argsParam: "argv" } });
+
+    // The carve-out is the userGate block's, not a blanket rule for any object
+    // named `tools` elsewhere in the config.
+    const other = normalizeConfigKeys({ some_root: { tools: { mcp__db__query: true } } }) as Record<string, unknown>;
+    expect(Object.keys(((other.someRoot as Record<string, unknown>).tools) as Record<string, unknown>)).toEqual([
+      "mcp_Db_Query",
+    ]);
+  });
 });
 
 // ── modelPricing (opt-in cost display) ──────────────────────────────────────

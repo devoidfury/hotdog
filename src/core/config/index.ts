@@ -82,6 +82,28 @@ export function normalizeConfigKeys(obj: unknown): unknown {
       );
       continue;
     }
+    // Same problem in `userGate`: `tools`/`shellTools` keys are TOOL NAME PATTERNS
+    // ("mcp__db__query"); camelCase would mangle them so the approval glob matches
+    // nothing while the file reads fine. Map keys stay verbatim; entries normalize.
+    if (camelKey === "userGate" && typeof value === "object" && value !== null && !Array.isArray(value)) {
+      const out: Record<string, unknown> = {};
+      for (const [member, memberValue] of Object.entries(value as Record<string, unknown>)) {
+        const camelMember = camelCase(member);
+        const isPatternMap =
+          (camelMember === "tools" || camelMember === "shellTools") &&
+          typeof memberValue === "object" &&
+          memberValue !== null &&
+          !Array.isArray(memberValue);
+        out[camelMember] = isPatternMap
+          ? Object.fromEntries(
+              Object.entries(memberValue as Record<string, unknown>)
+                  .map(([pattern, entry]) => [pattern, normalizeConfigKeys(entry)]),
+            )
+          : normalizeConfigKeys(memberValue);
+      }
+      normalized[camelKey] = out;
+      continue;
+    }
     normalized[camelKey] = normalizeConfigKeys(value);
   }
   return normalized;

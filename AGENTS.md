@@ -83,7 +83,7 @@ a violation ever ships anyway.
 ### Centralized Defaults
 The source of truth for all configurable values in core is `src/core/core.config.json`.
 Config defaults are derived from the schema: `getDefaultConfig()` (`src/core/config/index.ts`) is built via `schemaDefaults()`, not hand-written; `src/core/config/defaults.ts` exports no default values -- only the static path constants, the runtime fallback template, and the config-dir resolver.
-Keys in user's `defaults.json` are camelCased, supports camelCased, kebab-cased, snake_cased -- except `env` objects (`bashTool.env`, `mcpServers[].env`) and `modelPricing` model ids, which pass through un-normalized.
+Keys in user's `defaults.json` are camelCased, supports camelCased, kebab-cased, snake_cased -- except `env` objects (`bashTool.env`, `mcpServers[].env`), `modelPricing` model ids, and the tool-name pattern keys of `userGate.tools`/`userGate.shellTools`, which pass through un-normalized.
 Components (`Agent`, `LlmClient`, `TaskManager`, etc.) receive resolved values from callers -- do not re-derive defaults or import `DEFAULT_*` constants in components.
 Static path constants (`DEFAULT_PROFILES_SUBPATH`, `DEFAULT_CONFIG_FILENAME`, `DEFAULT_SYSTEM_PROMPT_FILENAME`)
 and runtime fallbacks (`DEFAULT_SYSTEM_PROMPT_TEMPLATE`) in `src/core/config/defaults.ts` are exempt from this rule.

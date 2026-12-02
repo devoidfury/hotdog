@@ -363,7 +363,8 @@ describe("exec from a script (real bridge, real executor)", () => {
       code: [
         // Operators are data: the whole element crosses as ONE argument.
         "const verbatim = await tools.exec({ command: 'echo', args: ['a;b && c', '|', 'x > y'] });",
-        // A non-zero exit is a normal result, not a rejection.
+        // A non-zero exit is a normal result, not a rejection; the code
+        // folds into the text as `[exit 3]` so the script can branch.
         "const failed = await tools.exec({ command: 'sh', args: ['-c', 'echo oops >&2; exit 3'] });",
         // Unconfigured host: the env allowlist is empty, so ANY name refuses,
         // and the refusal is a catchable rejection, not a silent drop.
@@ -387,7 +388,7 @@ describe("exec from a script (real bridge, real executor)", () => {
       refused: string;
     };
     expect(value.verbatim).toBe("a;b && c | x > y\n");
-    expect(value.failed).toBe("oops\n");
+    expect(value.failed).toBe("oops\n[exit 3]");
     expect(value.refused).toContain("LD_PRELOAD");
     expect(value.refused).toContain("execModelEnv.allow");
 
@@ -397,10 +398,11 @@ describe("exec from a script (real bridge, real executor)", () => {
     for (const g of gateRows) expect(g.parentToolCallId).toBe("cm-exec-1");
 
     // Host-recorded digest: the refusal is an error row (the script caught it;
-    // the host still says what happened).
-    expect(outcome.digest.map((d) => `${d.name}(${d.status})`)).toEqual([
+    // the host still says what happened). The non-zero exit rides the row as
+    // a `-> exit 3` note: an ok call whose PROGRAM failed stays legible.
+    expect(outcome.digest.map((d) => `${d.name}(${d.status}${d.note ? ` ${d.note}` : ""})`)).toEqual([
       "exec(ok)",
-      "exec(ok)",
+      "exec(ok -> exit 3)",
       "exec(error)",
     ]);
 

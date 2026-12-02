@@ -2,10 +2,15 @@
 // model-invisible through the same shadow, callable from scripts and any dispatcher.
 //
 // Two-door rule: the shadow takes every shell door off the MODEL WIRE (bash and exec
-// alike -- the model gets neither, only codemode). Scripts dispatch over the
-// pre-shadow set, so both stay script-callable; the shared rule space (the
-// bash-anchored shell vocab in @utils/approvals/rules.ts) gates each at the nested
-// TOOL_CALL pipeline. Codemode off: exec leaves the wire with the surface, bash stays.
+// alike -- the model gets neither, only codemode). Script side the doors are NOT
+// symmetric: callableInfos (bridge.ts) supersedes every tool declaring a
+// `shellCall` descriptor -- and every `userGate.shellTools` overlay name -- out
+// of the run's callable table and the discovery meta-ops. `exec` is the exempt
+// door and a script's ONLY program route: control over what executes comes from
+// argv + the spawn env gate, not from resolving shell-text parsing edge cases.
+// The shared rule space (the bash-anchored shell vocab in
+// @utils/approvals/rules.ts) gates each dispatch at the nested TOOL_CALL
+// pipeline. Codemode off: exec leaves the wire with the surface, bash stays.
 //
 // Direct spawn, NO shell: `command` (PATH-resolved), `args`, `env` (only
 // allowlisted names). No command line is ever assembled -- `echo ";"` is one arg.
@@ -154,8 +159,9 @@ export class ExecTool {
           "spawn). No pipes, redirections, globs, `$VAR` expansion or word splitting -- argv " +
           "elements arrive verbatim (an argument containing `;` is one argument). Combined " +
           `stdout/stderr are returned; the process runs from the workspace root with a fixed ` +
-          `${this.#opts.timeoutMs}ms deadline. Prefer this over bash text where the argv is known; ` +
-          "batch and filter around it in the script.",
+          `${this.#opts.timeoutMs}ms deadline. This is the script's program door: bash's text ` +
+          "door is superseded and not script-callable. Batch and filter around `exec` in the " +
+          "script; a non-zero exit is a normal result that folds into the text as `[exit N]`.",
         parameters: {
           type: "object",
           properties: {

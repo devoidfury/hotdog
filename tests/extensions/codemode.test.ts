@@ -132,6 +132,28 @@ describe("codemode domain index", () => {
     expect(line).not.toContain("codemode");
   });
 
+  it("supersession: a shell-descriptor door never enters a bucket or count", async () => {
+    const { core } = await bootCodemode();
+    // exec (system-tagged, EXEMPT) counts; a declared text door joins the
+    // system tag but is superseded: it must not move the count.
+    core.toolRegistry.register("textdoor", makeFixtureTool("textdoor", {
+      sideEffects: true,
+      tags: ["system"],
+      shellCall: { shape: "text", commandParam: "command" },
+    }));
+    const line = await indexLine(core.toolRegistry);
+    expect(line).toContain("system(1)");
+  });
+
+  it("supersession: userGate.shellTools overlay names leave the index too", async () => {
+    const { core } = await bootCodemode({ userGate: { shellTools: { "ov__*": { shape: "argv" } } } });
+    core.toolRegistry.register("ov__run", makeFixtureTool("ov__run", { sideEffects: true, tags: ["files"] }));
+    core.toolRegistry.register("keep__me", makeFixtureTool("keep__me", { tags: ["files"] }));
+    // head + tail + keep__me = files(3); the overlay-named runner is gone
+    // without any registry metadata saying so.
+    expect(await indexLine(core.toolRegistry)).toContain("files(3)");
+  });
+
   it("counts the untagged population exactly and normalizes tags", async () => {
     const { core } = await bootCodemode();
     core.toolRegistry.register("srv__a", makeFixtureTool("srv__a", { tags: [] }));
@@ -390,6 +412,27 @@ describe("codemode system-prompt chunk", () => {
     expect(chunk.content).toContain("tools.<name>({...})");
   });
 
+  it("supersession: shell-descriptor doors get their own line, out of the shadow claim", async () => {
+    const { core } = await bootCodemode({ userGate: { shellTools: { "ov__*": { shape: "argv" } } } });
+    shadowFixtureRegistry(core.toolRegistry);
+    core.toolRegistry.register("textdoor", makeFixtureTool("textdoor", {
+      sideEffects: true,
+      shellCall: { shape: "text", commandParam: "command" },
+    }));
+    core.toolRegistry.register("ov__runner", makeFixtureTool("ov__runner", { sideEffects: true }));
+    const chunk = await runCodemodeChunk(core, {
+      getToolDefs: async () => defsFor("read", "bash", "textdoor", "ov__runner", "exec", "codemode"),
+    });
+    if (!chunk) throw new Error("codemode chunk missing");
+    const m = /Shadowed now: ([^.]+)\./.exec(chunk.content);
+    if (!m) throw new Error(`no shadow inventory in chunk: ${chunk.content}`);
+    // One claim per name: superseded doors leave the shadowed list (whose
+    // text promises script-callability); exec stays -- it is the exempt door.
+    expect(m[1]!.split(", ")).toEqual(["bash", "exec", "read"]);
+    expect(chunk.content).toContain("Superseded shell doors: ov__runner, textdoor");
+    expect(chunk.content).toContain("tools.exec({command, args})");
+  });
+
   it("falls back to the bare rule when the agent double exposes no getToolDefs", async () => {
     const { core } = await bootCodemode();
     const chunk = await runCodemodeChunk(core, {});
@@ -439,6 +482,8 @@ describe("codemode description budget pass (B5, §5 final shape)", () => {
     expect(desc).toContain("`store(key, value)` / `load(key)`");
     // callsRemaining() + the cap it reports (plan batches up front).
     expect(desc).toContain("`callsRemaining()` (tool calls left of the 255-per-script cap)");
+    // The enumeration line: the callable table is enumerable in-script.
+    expect(desc).toContain("`Object.keys(tools)` lists every name this script may call");
     // Calls apply as dispatched (the batch is not atomic): one sentence, no
     // new promises.
     expect(desc).toContain("a mid-script failure does not roll back");
@@ -453,11 +498,11 @@ describe("codemode description budget pass (B5, §5 final shape)", () => {
   it("budget: total description stays under one honest cap and constant-size across fleets", async () => {
     const small = await bootFleet(10);
     const big = await bootFleet(200);
-    // Budget: 960 chars (~240 est-tok at chars/4) -- the index is
+    // Budget: 1040 chars (~260 est-tok at chars/4) -- the index is
     // constant-size, so the whole description is fleet-independent up to
     // digit widths (5 buckets x at most 1 char).
-    expect(small.length).toBeLessThanOrEqual(960);
-    expect(big.length).toBeLessThanOrEqual(960);
+    expect(small.length).toBeLessThanOrEqual(1040);
+    expect(big.length).toBeLessThanOrEqual(1040);
     expect(big.length - small.length).toBeLessThanOrEqual(5);
   });
 });

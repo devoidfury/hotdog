@@ -20,7 +20,7 @@ import { formatError } from "@core/error.ts";
 import { logger } from "@utils/logger.ts";
 import type { ToolDef } from "@core/extensions/tool-registry.ts";
 import type { CoreContext, ExtensionInstance } from "@core/extensions/types.ts";
-import { shadowedNames } from "./catalog.ts";
+import { isShellSuperseded, shadowedNames, shellOverlayPatterns } from "./catalog.ts";
 import { codeModeEnabledFor } from "./enablement.ts";
 import { createExecTool, EXEC_TOOL_NAME } from "./exec-tool.ts";
 import { createHeadTool, createTailTool, HEAD_TOOL_NAME, TAIL_TOOL_NAME } from "./files-tools.ts";
@@ -34,13 +34,14 @@ export { WIRE_TOOL_FACTORIES } from "./exec-tool.ts";
 // Mid priority: after delegation (250), before project-context (300).
 const CHUNK_PRIORITY = 260;
 
-function buildChunk(shadowed: string[] | null): string {
+function buildChunk(shadowed: string[] | null, superseded: string[]): string {
   const lines = [
     "## codemode",
     "Run a JavaScript program that calls tools -- one `codemode` call replaces a sequence of model<->tool round trips.",
     "- Batch independent tool calls in one script with `Promise.all` instead of one round trip each.",
     "- Chain dependent calls and filter large output inside the script; `return` only what you need.",
     "- Prefer `codemode` for any multi-call or looping sequence (retries, fan-out, arithmetic over results).",
+    "- `Object.keys(tools)` enumerates the script's callable table; `describeTool(name)` gives the schema.",
     "",
   ];
   if (shadowed && shadowed.length > 0) {
@@ -51,6 +52,11 @@ function buildChunk(shadowed: string[] | null): string {
   } else {
     lines.push(
       "Shadow posture: codemode shadows the other tools -- anything not declared to you stays fully callable inside `codemode` as `tools.<name>({...})`; the codemode tool description's domain index (and `searchTools` / `describeTool` inside a script) shows the surface.",
+    );
+  }
+  if (superseded.length > 0) {
+    lines.push(
+      `Superseded shell doors: ${superseded.join(", ")}. These declare a shell descriptor (or match the userGate.shellTools overlay) and are gone from BOTH surfaces -- not callable from scripts either. Programs run through tools.exec({command, args}): argv only, no shell, a non-zero exit folds into the text as [exit N].`,
     );
   }
   return lines.join("\n");
@@ -94,6 +100,7 @@ export function create(core: CoreContext): ExtensionInstance {
       [HOOKS.SYSTEM_PROMPT_BUILD]: async ({ agent }) => {
         if (!codeModeEnabledFor(core, agent)) return undefined;
         let shadowed: string[] | null = null;
+        let superseded: string[] = [];
         const getDefs = (
           agent as { getToolDefs?: () => Promise<ToolDef[]> } | undefined
         )?.getToolDefs;
@@ -102,17 +109,24 @@ export function create(core: CoreContext): ExtensionInstance {
             const defs = await getDefs.call(agent as object);
             const names = (Array.isArray(defs) ? defs : []).map((def) => def?.function?.name ?? "");
             if (names.includes(CODEMODE_TOOL_NAME)) {
-              shadowed = shadowedNames(names, {
+              const overlay = shellOverlayPatterns(core.config);
+              const listed = shadowedNames(names, {
                 isPinned: (name) =>
                   core.toolRegistry.getMetadata(name)?.pinned === true,
                 selfName: CODEMODE_TOOL_NAME,
               });
+              // Shell doors get their own line: shadowed says "callable from
+              // scripts", superseded says it is NOT -- one claim per name.
+              const gone = (name: string) =>
+                isShellSuperseded(name, core.toolRegistry.getMetadata(name), overlay);
+              superseded = listed.filter(gone);
+              shadowed = listed.filter((name) => !gone(name));
             }
           } catch (e: unknown) {
             logger.warn(`[codemode] shadow inventory skipped: ${formatError(e)}`);
           }
         }
-        return { name: "codemode", priority: CHUNK_PRIORITY, content: buildChunk(shadowed) };
+        return { name: "codemode", priority: CHUNK_PRIORITY, content: buildChunk(shadowed, superseded) };
       },
     },
   };

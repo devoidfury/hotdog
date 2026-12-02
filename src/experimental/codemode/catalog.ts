@@ -17,6 +17,7 @@
 // set is reachable.
 
 import type { ToolMetadata, ToolRegistry } from "@core/extensions/tool-registry.ts";
+import { matchesGlob } from "@utils/approvals/rules.ts";
 
 /** Canonical bucket vocabulary (ToolMetadata.tags doc); extension-authored
  *  domains are first-class and render after the canonical ones, sorted. */
@@ -30,6 +31,46 @@ export const CANONICAL_DOMAINS: readonly string[] = [
 ];
 
 const UNTAGGED_BUCKET = "untagged";
+
+/** Mirrors EXEC_TOOL_NAME (exec-tool.ts): the argv door codemode registers
+ *  stays script-callable; every other shell-descriptor tool is superseded.
+ *  Same mirror pattern as NON_CALLABLE (host/protocol.ts) -- the import keeps
+ *  catalog.ts free of the bash-tool module chain exec-tool.ts pulls in; a
+ *  test pins the mirror against drift. */
+export const SCRIPT_SHELL_EXEMPT = "exec";
+
+/**
+ * Shell-door supersession: codemode supersedes bash. A tool declaring a
+ * `shellCall` descriptor (bash's text door) or named by the operator's
+ * `userGate.shellTools` overlay (MCP runners the registry does not own)
+ * leaves the SCRIPT surface entirely: no callable-table entry, no
+ * searchTools row, no describeTool answer, no domain-index count. `exec`
+ * (argv, env-gated) is the exempt door and the script's only program route:
+ * execution control comes from argv + the spawn env gate instead of
+ * resolving shell-text parsing edge cases.
+ */
+export function isShellSuperseded(
+  name: string,
+  metadata: ToolMetadata | undefined,
+  overlayPatterns: readonly string[] = [],
+): boolean {
+  if (name === SCRIPT_SHELL_EXEMPT) return false;
+  return (
+    metadata?.shellCall != null || overlayPatterns.some((glob) => matchesGlob(glob, name))
+  );
+}
+
+/** The operator overlay's globs (`userGate.shellTools` keys) from a resolved
+ *  config bag (`CoreConfigWithExtensions` is index-typed, so callers pass
+ *  `core.config` unwrapped). Shape-checked at runtime: absent or malformed
+ *  means no extra supersession. */
+export function shellOverlayPatterns(config: Record<string, unknown> | undefined): string[] {
+  const gate = config?.userGate;
+  if (!gate || typeof gate !== "object" || Array.isArray(gate)) return [];
+  const raw = (gate as Record<string, unknown>).shellTools;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
+  return Object.keys(raw);
+}
 
 /** Same normalization as ToolRegistry.getTags: trim + lowercase, drop empty,
  *  dedupe, declaration order. Operates on the metadata object, not the
@@ -57,12 +98,17 @@ export function buildDomainIndex(
   names: Iterable<string>,
   readMetadata: MetadataReader,
   selfName: string,
+  overlayPatterns: readonly string[] = [],
 ): string {
   const counts = new Map<string, number>();
   let untagged = 0;
   for (const name of names) {
     if (!name || name === selfName) continue;
-    const tags = normalizeMetadataTags(readMetadata(name)?.tags);
+    const metadata = readMetadata(name);
+    // Supersession authority: a door dispatch can never reach counts in
+    // no bucket either.
+    if (isShellSuperseded(name, metadata, overlayPatterns)) continue;
+    const tags = normalizeMetadataTags(metadata?.tags);
     if (tags.length === 0) {
       untagged++;
       continue;

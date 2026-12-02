@@ -27,7 +27,7 @@ import {
   type CallableToolInfo,
   type CodemodeRunOutcome,
 } from "./bridge.ts";
-import { buildDomainIndex, policyFilteredNames } from "./catalog.ts";
+import { buildDomainIndex, policyFilteredNames, shellOverlayPatterns } from "./catalog.ts";
 import {
   DIGEST_ARGS_MAX_CHARS,
   DIGEST_ARGS_TOTAL_MAX_CHARS,
@@ -169,8 +169,10 @@ function buildDescription(domainIndex: string): string {
     "`describeTool(name)` for detail on demand, `text(v)`, `console.log(...)`, " +
     "`exit()`, `store(key, value)` / `load(key)` (JSON values; writes commit " +
     "only on script success), `callsRemaining()` (tool calls left of the " +
-    `${MAX_INNER_CALLS}-per-script cap). Inner calls apply as dispatched: a ` +
-    "mid-script failure does not roll back the calls that already ran. Options " +
+    `${MAX_INNER_CALLS}-per-script cap). The callable table is enumerable: ` +
+    "`Object.keys(tools)` lists every name this script may call. Inner calls " +
+    "apply as dispatched: a mid-script failure does not roll back the calls " +
+    "that already ran. Options " +
     "`timeout_ms` and `max_output_chars` tighten the host defaults; values " +
     "above the host ceilings are clamped down, never loosened. " + domainIndex
   );
@@ -375,9 +377,13 @@ export function assembleRunResult(o: CodemodeRunOutcome, maxOutputChars: number)
     // so there is nothing for them to leave un-undone.
     const effectRows = o.digest.filter((e) => e.kind !== "meta");
     if (effectRows.length > 0) {
-      const tails = effectRows.slice(0, DIGEST_MAX_ROWS).map(
-        (e) => `${e.name}(${statusOf(e).startsWith("ok") ? "ok" : statusOf(e)})`,
-      );
+      const tails = effectRows.slice(0, DIGEST_MAX_ROWS).map((e) => {
+        const base = statusOf(e).startsWith("ok") ? "ok" : statusOf(e);
+        // The `-> exit N` note survives into the tail: a program that ran
+        // and exited non-zero before the script died is a FACT about what
+        // was not undone.
+        return `${e.name}(${base}${e.note ? ` ${digestSafe(e.note)}` : ""})`;
+      });
       if (effectRows.length > DIGEST_MAX_ROWS) tails.push(`...and ${effectRows.length - DIGEST_MAX_ROWS} more`);
       parts.push(`Tool calls made before the failure (they are not undone): ${tails.join(" ")}`);
     }
@@ -433,6 +439,7 @@ export class CodeModeTool implements Tool {
       names,
       (name) => this.#core.toolRegistry.getMetadata(name),
       CODEMODE_TOOL_NAME,
+      shellOverlayPatterns(this.#core.config),
     );
     return {
       type: "function",
@@ -506,16 +513,19 @@ export class CodeModeTool implements Tool {
     // handle is mounted.
     const agent = ctx.get("agent") as { getToolDefs?: () => Promise<ToolDef[]> } | undefined;
     const readMetadata = (name: string) => this.#core.toolRegistry.getMetadata(name);
+    // Supersession overlay: userGate.shellTools globs join metadata-declared
+    // shell doors in leaving the script surface (callableInfos + the index).
+    const overlay = shellOverlayPatterns(this.#core.config);
     let callableDefs: CallableToolInfo[];
     if (typeof agent?.getToolDefs === "function") {
-      callableDefs = callableInfos(await agent.getToolDefs(), readMetadata);
+      callableDefs = callableInfos(await agent.getToolDefs(), readMetadata, overlay);
     } else {
       const names = policyFilteredNames(
         this.#core.toolRegistry,
         this.#core.config as Parameters<typeof policyFilteredNames>[1],
       );
       const defs = await Promise.all(names.map((n) => this.#core.toolRegistry.getToolDef(n)));
-      callableDefs = callableInfos(defs.filter((d): d is ToolDef => d !== null), readMetadata);
+      callableDefs = callableInfos(defs.filter((d): d is ToolDef => d !== null), readMetadata, overlay);
     }
 
     const workspace = ctx.get("workspace");

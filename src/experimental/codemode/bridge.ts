@@ -38,7 +38,7 @@ import { copyScrubbedEnv } from "@utils/env.ts";
 import { planFor } from "@utils/exec-plan.ts";
 import { logger } from "@utils/logger.ts";
 import { killProcessGroup, OWN_PROCESS_GROUP } from "@utils/process-group.ts";
-import { normalizeMetadataTags } from "./catalog.ts";
+import { normalizeMetadataTags, isShellSuperseded } from "./catalog.ts";
 import {
   ADMISSION_WAIT_MS,
   DIGEST_MAX_ROWS,
@@ -187,15 +187,20 @@ export interface CallableToolInfo {
 /** Map policy-filtered defs to meta-op info; `readMetadata` supplies tags per
  *  name and must touch no def cache, so this cannot re-enter catalog.ts.
  *  `codemode` is stripped here too: the ban covers discovery, not just
- *  dispatch. */
+ *  dispatch. Shell-door supersession (catalog.ts) applies at the same seam:
+ *  `shellCall`-declaring tools and overlay-named doors are absent from the
+ *  table AND from the meta-op view -- the script never sees what it can
+ *  never dispatch; `exec` (SCRIPT_SHELL_EXEMPT) stays. */
 export function callableInfos(
   defs: readonly ToolDef[],
   readMetadata: (name: string) => ToolMetadata | undefined,
+  overlayPatterns: readonly string[] = [],
 ): CallableToolInfo[] {
   const out: CallableToolInfo[] = [];
   for (const def of defs) {
     const name = def?.function?.name;
     if (!name || name === NON_CALLABLE) continue;
+    if (isShellSuperseded(name, readMetadata(name), overlayPatterns)) continue;
     out.push({
       name,
       description: typeof def.function.description === "string" ? def.function.description : "",
@@ -812,9 +817,27 @@ export class CodemodeBridge {
         // resolves its text plus the note.
         const images = (r as { images?: unknown[] }).images;
         const droppedImages = Array.isArray(images) && images.length > 0;
-        const output = r.ok && droppedImages ? `${r.output}\n${IMAGE_OMITTED_NOTE}` : r.output;
+        let output = r.ok && droppedImages ? `${r.output}\n${IMAGE_OMITTED_NOTE}` : r.output;
+        // Exit-code passthrough: a normal-result call carrying a non-zero
+        // `exit_code` meta entry (the exec door) folds the code into the
+        // script's text and notes the digest row (`-> exit N`), so neither
+        // the script nor the failure tail has to scrape output text for
+        // pass/fail. Non-zero exit stays a NORMAL result (exec doctrine);
+        // the fold happens before the journal hash, so the recorded bytes
+        // are exactly the bytes the script resolved with.
+        let exitNote: string | null = null;
+        if (r.ok) {
+          const rawExit = r.meta?.find(([k]) => k === "exit_code")?.[1];
+          const exitCode = rawExit === undefined ? 0 : Number(rawExit);
+          if (Number.isFinite(exitCode) && exitCode !== 0) {
+            // The marker always starts on its own line.
+            output = `${output.endsWith("\n") ? output : `${output}\n`}[exit ${exitCode}]`;
+            exitNote = `-> exit ${exitCode}`;
+          }
+        }
         if (!live.marked) {
           if (live.dispatchedAt) live.entry.ms = Date.now() - live.dispatchedAt;
+          live.entry.note = exitNote;
           if (r.ok) {
             live.entry.status = "ok";
             live.entry.error = null;
@@ -931,7 +954,14 @@ export class CodemodeBridge {
         if (!names.includes(frame.name)) {
           // A frame-forging child stays inside its run's callable table, and
           // `codemode` is filtered out of every table at build time.
-          refuse(`unknown tool: ${frame.name} (not in this run's table)`, "not-callable");
+          // The pointer answers the runner-proxy leg too: a superseded shell
+          // door or a typo gets `unknown tool` + the searchTools route, with
+          // nothing applied and the refusal on the journal.
+          refuse(
+            `unknown tool: ${metaPreview(frame.name)} (not in this run's table); ` +
+              `try searchTools("${searchToolsPointer(frame.name)}")`,
+            "not-callable",
+          );
           return;
         }
         if (inFlight.has(frame.id)) {

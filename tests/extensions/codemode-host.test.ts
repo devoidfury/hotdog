@@ -109,14 +109,33 @@ describe("codemode host bridge (B2)", () => {
   });
 
   it("a script enumerating Object.keys(tools) sees no codemode key (structural ban)", async () => {
+    const dispatched: string[] = [];
     const outcome = await bridge.run({
-      code:
-        'return Object.keys(tools).join(",") + "|" + ("codemode" in tools) + "|" + typeof tools.codemode;',
+      code: [
+        'let err = "";',
+        "try { await tools.codemode({}); } catch (e) { err = String((e && e.message) || e); }",
+        'return JSON.stringify({ keys: Object.keys(tools), hasKey: "codemode" in tools, err });',
+      ].join("\n"),
       toolNames: ["bash", "codemode", "read"],
       timeoutMs: 30_000,
+      dispatch: async (name: string) => {
+        dispatched.push(name);
+        return { ok: true, output: "unreached" };
+      },
     });
     expect(outcome.error).toBeNull();
-    expect(outcome.value).toBe("bash,read|false|undefined");
+    const got = JSON.parse(String(outcome.value)) as {
+      keys: string[];
+      hasKey: boolean;
+      err: string;
+    };
+    expect(got.keys).toEqual(["bash", "read"]);
+    expect(got.hasKey).toBe(false);
+    // The proxy routes the miss to the host guard: the ban is enforced at
+    // dispatch (catchable `unknown tool`, nothing applied), not merely
+    // hidden from the table.
+    expect(got.err).toContain("unknown tool: codemode");
+    expect(dispatched).toEqual([]);
   });
 
   it("spin-loop script is killed at the deadline with Script error: timeout", async () => {

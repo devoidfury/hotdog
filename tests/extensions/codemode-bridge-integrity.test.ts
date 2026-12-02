@@ -447,8 +447,9 @@ describe("codemode validation-rejection parameter hint (dogfood)", () => {
     });
     expect(emptyDef.value).not.toContain("Parameters for");
     expect(emptyDef.value).toContain("Parameter validation error:");
-    // A name outside the run's callable table never dispatches at all
-    // (the runner's table has no entry): unchanged behavior, no hint.
+    // A name outside the run's callable table never dispatches at all: the
+    // runner proxy routes the miss to the host guard, which answers
+    // `unknown tool` (nothing applied, no def facts, so no signature hint).
     const typo = await bridge.run({
       code: "return await tools.echoo({});",
       toolNames: ["echo"],
@@ -458,7 +459,7 @@ describe("codemode validation-rejection parameter hint (dogfood)", () => {
     });
     expect(typo.ok).toBe(false);
     expect(typo.error ?? "").not.toContain("Parameters for");
-    expect(typo.error ?? "").toContain("tools.echoo");
+    expect(typo.error ?? "").toContain("unknown tool: echoo");
   });
 
   it("a wide parameter list respects the budget and keeps the describeTool pointer", async () => {

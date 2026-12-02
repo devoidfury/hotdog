@@ -359,3 +359,122 @@ describe("codemode digest budgets (B3 §3.4, pi's NESTED_CALL_LIMITS)", () => {
   });
 });
 
+
+describe("exit-code passthrough (script text + digest note)", () => {
+  it("a non-zero exit_code meta folds into the script text and notes the digest row", async () => {
+    const outcome = await bridge.run({
+      code: [
+        "const bad = await tools.prog({});",
+        "const good = await tools.progz({});",
+        "return JSON.stringify({ bad, good });",
+      ].join("\n"),
+      toolNames: ["prog", "progz"],
+      timeoutMs: 30_000,
+      dispatch: async (name: string): Promise<NestedCallResult> =>
+        name === "prog"
+          ? { ok: true, output: "boom-out\n", meta: [["exit_code", "2"]] }
+          : { ok: true, output: "clean", meta: [["exit_code", "0"], ["other", "x"]] },
+    });
+    expect(outcome.error).toBeNull();
+    const got = JSON.parse(String(outcome.value)) as { bad: string; good: string };
+    expect(got.bad).toBe("boom-out\n[exit 2]"); // own line, no doubled newline
+    expect(got.good).toBe("clean"); // exit 0 never folds
+    const badRow = outcome.digest.find((d) => d.kind === "call" && d.name === "prog")!;
+    expect(badRow.status).toBe("ok"); // doctrine: a non-zero exit stays a normal result
+    expect(badRow.note).toBe("-> exit 2");
+    const goodRow = outcome.digest.find((d) => d.kind === "call" && d.name === "progz")!;
+    expect(goodRow.note).toBeNull();
+  });
+
+  it("the failure tail names the folded exit on an applied call", async () => {
+    const outcome = await bridge.run({
+      code: 'await tools.prog({}); throw new Error("after the program");',
+      toolNames: ["prog"],
+      timeoutMs: 30_000,
+      dispatch: async (): Promise<NestedCallResult> => ({
+        ok: true,
+        output: "ran\n",
+        meta: [["exit_code", "7"]],
+      }),
+    });
+    expect(outcome.ok).toBe(false);
+    const assembled = assembleRunResult(outcome, 40_000);
+    expect(assembled.output).toContain(
+      "Tool calls made before the failure (they are not undone): prog(ok -> exit 7)",
+    );
+  });
+});
+
+
+describe("unknown-name dispatch (teachable rejection, not a realm TypeError)", () => {
+  it("a superseded name round-trips, answers `unknown tool` with a pointer, applies nothing; enumeration stays the truth", async () => {
+    const dispatched: string[] = [];
+    const outcome = await bridge.run({
+      code: [
+        "let msg = 'resolved?!';",
+        "try { await tools.bash({ command: 'echo hi' }); }",
+        "catch (e) { msg = String((e && e.message) || e); }",
+        "return JSON.stringify({ msg, keys: Object.keys(tools), hasBash: 'bash' in tools });",
+      ].join("\n"),
+      toolNames: ["exec"],
+      timeoutMs: 30_000,
+      dispatch: async (name: string): Promise<NestedCallResult> => {
+        dispatched.push(name);
+        return { ok: true, output: "" };
+      },
+    });
+    expect(outcome.error).toBeNull();
+    const got = JSON.parse(String(outcome.value)) as {
+      msg: string;
+      keys: string[];
+      hasBash: boolean;
+    };
+    expect(got.msg).toContain("unknown tool: bash");
+    expect(got.msg).toContain('searchTools("bash")');
+    // The proxy answers the miss; it does not fake a callable key: the
+    // table's enumeration and `in` keep listing only what dispatch reaches.
+    expect(got.keys).toEqual(["exec"]);
+    expect(got.hasBash).toBe(false);
+    expect(dispatched).toEqual([]); // the pipeline never saw the name
+    expect(outcome.digest.filter((d) => d.name === "bash")).toHaveLength(0); // nothing applied, no row
+  });
+
+  it("the proxy is NOT a thenable: awaiting `tools` neither dispatches nor charges", async () => {
+    // Promise adoption calls `then` and discards its return value; if the
+    // miss leg answered `then`, the rejection would be unobservable and Bun
+    // would kill the child (opaque run failure instead of a live script).
+    const dispatched: string[] = [];
+    const outcome = await bridge.run({
+      code: [
+        "const [t] = await Promise.all([tools]);",
+        "const t2 = await Promise.resolve(tools);",
+        "return JSON.stringify({ same: t === t2 && t === tools, keys: Object.keys(t), n: callsRemaining() });",
+      ].join("\n"),
+      toolNames: ["exec"],
+      timeoutMs: 30_000,
+      dispatch: async (name: string): Promise<NestedCallResult> => {
+        dispatched.push(name);
+        return { ok: true, output: "" };
+      },
+    });
+    expect(outcome.error).toBeNull();
+    const got = JSON.parse(String(outcome.value)) as { same: boolean; keys: string[]; n: number };
+    expect(got.same).toBe(true); // resolved to the object itself, untouched
+    expect(got.keys).toEqual(["exec"]);
+    expect(got.n).toBe(MAX_INNER_CALLS); // no hidden `then` frame charged
+    expect(dispatched).toEqual([]);
+  });
+
+  it("`return tools;` completes (done-frame serialization, not a dead child)", async () => {
+    const outcome = await bridge.run({
+      code: "return tools;",
+      toolNames: ["exec"],
+      timeoutMs: 30_000,
+      dispatch: async (): Promise<NestedCallResult> => ({ ok: true, output: "" }),
+    });
+    // Functions do not survive JSON: the object arrives empty. The point is
+    // the run COMPLETES: no "runner exited unexpectedly", no `then` row.
+    expect(outcome.error).toBeNull();
+    expect(outcome.digest.filter((d) => d.name === "then")).toHaveLength(0);
+  });
+});

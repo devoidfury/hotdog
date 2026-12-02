@@ -26,7 +26,12 @@ import { ConfigRegistry } from "@core/extensions/config.ts";
 import { createSubcommandRegistry } from "@core/extensions/registries.ts";
 import { createCompletionService } from "@core/completion.ts";
 import { createShadowHandler } from "@experimental/codemode/shadow.ts";
-import { KEEP_DIRECT_TOOL_NAMES } from "@experimental/codemode/catalog.ts";
+import { callableInfos } from "@experimental/codemode/bridge.ts";
+import {
+  isShellSuperseded,
+  KEEP_DIRECT_TOOL_NAMES,
+  SCRIPT_SHELL_EXEMPT,
+} from "@experimental/codemode/catalog.ts";
 import { EXEC_TOOL_NAME } from "@experimental/codemode/exec-tool.ts";
 
 async function bootShippedFleet(): Promise<LoaderCore> {
@@ -99,5 +104,30 @@ describe("two-door rule (shipped fleet): no shell door is shadow-exempt", () => 
     // dropped everything (an empty wire would pass the loop for the wrong reason).
     expect(wire.has("codemode")).toBe(true);
     expect(wire.has("question")).toBe(true);
+  });
+
+  it("script surface: callableInfos drops every shell door except exec", () => {
+    // codemode supersedes bash INSIDE scripts: the run's callable table (and
+    // with it the tools object, searchTools, describeTool) never carries a
+    // shell door other than exec, the exempt argv route.
+    const infos = callableInfos(shellNames.map(def), (n) => core.toolRegistry.getMetadata(n));
+    const table = infos.map((i) => i.name);
+    expect(table).toContain(EXEC_TOOL_NAME);
+    for (const n of shellNames) {
+      if (n === EXEC_TOOL_NAME) continue;
+      expect(table, `superseded shell door '${n}' reached the script table`).not.toContain(n);
+    }
+  });
+
+  it("the exempt-door mirror cannot drift from EXEC_TOOL_NAME", () => {
+    // catalog.ts mirrors the name to stay out of exec-tool.ts's import chain;
+    // if the tool renames, the exemption would silently guard nothing.
+    expect(SCRIPT_SHELL_EXEMPT).toBe(EXEC_TOOL_NAME);
+  });
+
+  it("supersession: overlay globs supersede without registry metadata; exec stays exempt", () => {
+    expect(isShellSuperseded("srv__run", undefined, ["srv__*"])).toBe(true);
+    expect(isShellSuperseded("srv__run", undefined, [])).toBe(false);
+    expect(isShellSuperseded(EXEC_TOOL_NAME, undefined, ["*"])).toBe(false);
   });
 });

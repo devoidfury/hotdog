@@ -174,15 +174,11 @@ async function main(): Promise<void> {
   // past the cap the floor is 0, never negative.
   const callsRemaining = (): number => Math.max(0, callsCap - callsUsed);
 
-  // The callable table: one async fn per name from the run frame, enumerable
-  // without a query frame. The name list is built host-side and never
-  // contains `codemode` -- the ban is structural, not a runtime check. Null-
-  // prototype: a tool literally named `__proto__` (the name regex permits
-  // it; MCP servers pass names through) must land as an own key, not set
-  // the table's prototype and vanish from enumeration.
-  const tools: Record<string, (args?: unknown) => Promise<string>> = Object.create(null);
-  for (const name of run.names) {
-    tools[name] = async (args?: unknown): Promise<string> => {
+  // One async fn per callable name; shared by the table and by the proxy's
+  // answer for names OUTSIDE the table (see below).
+  const callName =
+    (name: string) =>
+    async (args?: unknown): Promise<string> => {
       callsUsed += 1;
       if (callsUsed > callsCap) {
         // The failing attempt never dispatched; caught-and-retried attempts
@@ -196,7 +192,34 @@ async function main(): Promise<void> {
       const payload = await sendRequest(callFrame);
       return payload.hint ? `${payload.output}\n${payload.hint}` : payload.output;
     };
-  }
+
+  // The callable table: one fn per name from the run frame, enumerable
+  // without a query frame. The name list is built host-side and never
+  // contains `codemode` -- the ban is structural, not a runtime check. Null-
+  // prototype: a tool literally named `__proto__` (the name regex permits
+  // it; MCP servers pass names through) must land as an own key, not set
+  // the table's prototype and vanish from enumeration.
+  const table: Record<string, (args?: unknown) => Promise<string>> = Object.create(null);
+  for (const name of run.names) table[name] = callName(name);
+
+  // Teachable rejection: a name outside the table (a superseded shell door,
+  // a typo) still round-trips -- the host guard answers `unknown tool` with
+  // a searchTools pointer and journals the refusal, so a bash-habit script
+  // gets a catchable, pointing error instead of a realm TypeError naming
+  // nothing. Enumeration stays the script's truth: no ownKeys/has traps, so
+  // `Object.keys(tools)` and `"x" in tools` list only what dispatch reaches.
+  // `then` is the ONE miss that answers undefined, not a rejection leg:
+  // Promise adoption (a script returning or awaiting `tools` itself) calls
+  // `then` and DISCARDS its return value, so the round-trip rejection would
+  // be unobservable and Bun kills the child on the unhandled rejection --
+  // an opaque runner death instead of a teachable miss. A tool actually
+  // named `then` keeps its own table entry, reachable through Reflect.
+  const tools = new Proxy(table, {
+    get: (target, key) =>
+      typeof key === "string" && key !== "then" && !Object.hasOwn(target, key)
+        ? callName(key)
+        : Reflect.get(target, key),
+  });
 
   // Discovery globals: meta frames answer with JSON -- searchTools resolves
   // to `{name, description}[]`, describeTool to a param sample or null. The

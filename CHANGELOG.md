@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **codemode script surface: shell-door supersession, exit codes,
+  enumeration.** While codemode is enabled, every tool declaring a
+  `shellCall` descriptor (and every `userGate.shellTools` overlay name)
+  leaves the script surface -- absent from the callable table,
+  `searchTools`/`describeTool` and the domain index -- with `exec` the
+  exempt door and the script's only program route. Table-external names
+  answer a catchable `unknown tool` with a `searchTools` pointer, a
+  non-zero `exit_code` folds into the script text as `[exit N]` and the
+  digest row as `-> exit N`, and the `tools` proxy stays non-thenable so
+  `return tools;` completes.
+
 - **userGate - on by default, deny-then-run.**
     - **behavior change**: the gate now ships `enabled: true` with posture `default: "allow"` (was off / `ask`). That posture means **deny, then run**: the shipped `deny` list (`bash.cmd=rm`, `curl`, `wget`, `nc`, `sudo`, `dd`) is the only thing that withholds a call, and nothing prompts -- not a command the bash analyzer bailed on, not a newly connected MCP tool, not model-authored code (`agent_browser` evaluate, `codemode`). Veto what you do not want with a `deny` rule (`"deny": ["codemode"]`, `["mcp__*"]`); `default: "ask"` makes the allow list the capability list and prompts for whatever it omits, `"deny"` blocks that same set without prompting, and `enabled: false` loads nothing at all. Ready-made postures ship in `examples/posture-presets` (locked-down / baseline / headless-automated).
     - One rule space for every shell door: a tool carrying a `shellCall` descriptor (bash is text-shaped, codemode's `exec` is argv-shaped) is decided by bash-anchored rules, so the shipped `bash.cmd=rm` vetoes a direct `exec {command:"rm"}` and `allow: ["bash.cmd=git"]` admits it. A shell tool whose registry you do not own (an MCP runner) joins that space with one `userGate.shellTools` entry naming its command/args/env params; an env channel you do not name there is invisible to approvals. The aliasing is one-directional (naming the bash anchor never leaks rules onto siblings), an argv call is never rejoined into shell text (an argument containing `;` stays one argument), and a bare cmd allow at either door is still not consent to inline code (`sh -lc`, `node -e`, tar's `-x*`) -- those step back to a hold.

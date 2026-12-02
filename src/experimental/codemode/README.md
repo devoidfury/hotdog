@@ -33,10 +33,10 @@ codeMode: true
 ```
 
 Four tools register: `codemode` (the runner), `head` / `tail` (bounded line
-readers, below), and `exec` (the argv program spawn, below). A script runs the
-`SYSTEM_PROMPT_BUILD` chunk carries the usage guidance and the shadow
-inventory; nothing renders for a disabled agent or when the extension is not
-loaded.
+readers, below), and `exec` (the argv program spawn, below). The
+`SYSTEM_PROMPT_BUILD` chunk carries the usage guidance, the shadow inventory
+and the superseded shell doors (below); nothing renders for a disabled agent
+or when the extension is not loaded.
 
 ## The envelope
 
@@ -48,8 +48,10 @@ an invented key is a schema error, not silently carried.
   statements and dynamic `import(...)` are refused by the bridge **before the
   child spawns** (the script is a function body with no module graph; the
   runner plane resolves nothing on its behalf). Filesystem work goes through
-  `tools.read`/`tools.head`/`tools.tail`, programs through `tools.exec` -- a
-  bare `require` was never available either; there is no compat shim.
+  `tools.read`/`tools.head`/`tools.tail`, programs through `tools.exec` --
+  the script's ONLY program door: shell-descriptor tools are superseded
+  outright (Shadow posture, below). A bare `require` was never available
+  either; there is no compat shim.
 - `timeout_ms`: wall-clock deadline. Default 60 000; host ceiling 300 000.
   Non-integer / zero / negative values are refused pre-execution with a
   schema error; values above the ceiling are **clamped down, never honored**.
@@ -64,7 +66,7 @@ script with a different `timeout_ms` is a fresh ask.
 
 | Global | One-liner |
 |---|---|
-| `await tools.<name>({...})` | Calls the host tool; resolves to a string (a `hint` folds after it), rejects on failure -- including a user denial, which the script can `catch` and branch on. A parameter-validation rejection also carries the expected parameter names with requiredness plus a `describeTool(name)` pointer (512-char budget: on wide defs the list is a prefix plus `...`; the pointer survives truncation) -- the direct schema is shadowed out of the model's context, so the rejection itself says what fits. |
+| `await tools.<name>({...})` | Calls the host tool; resolves to a string (a `hint` folds after it), rejects on failure -- including a user denial, which the script can `catch` and branch on. The table is enumerable: `Object.keys(tools)` lists every callable name. A parameter-validation rejection also carries the expected parameter names with requiredness plus a `describeTool(name)` pointer (512-char budget: on wide defs the list is a prefix plus `...`; the pointer survives truncation) -- the direct schema is shadowed out of the model's context, so the rejection itself says what fits. |
 | `searchTools(query, limit?)` | Discovery: exact domain first, else case-insensitive substring over name + description + tags; resolves to `{name, description}` rows, default limit 8. |
 | `describeTool(name)` | The declaration sample: def description + each parameter's type, description, requiredness. Unknown or policy-outside name → `null` with a `searchTools("<fragment>")` pointer. |
 | `text(v)` | Coerce and emit into the output stream. |
@@ -101,7 +103,7 @@ boundary), then a host-minted `Tool calls (host-recorded):` digest -- one
 line per inner call and per meta-op (`searchTools(...)` queries are
 host-recorded too). Failure: partial output, the error, and the tail
 "Tool calls made before the failure (they are not undone): read(ok)
-bash(error: exit 1) …" (meta ops excluded -- nothing to un-undo).
+exec(ok -> exit 1) …" (meta ops excluded -- nothing to un-undo).
 A script printing a fake digest is bytes inside its own output block;
 the host defangs its marker tokens at the section boundary, so script text can
 never pose as digest structure. The result rides the ordinary cap stack
@@ -162,7 +164,26 @@ shadow exists (pinned by `tests/lints/no-codemode-in-core.test.ts`).
   available" (candidates drawn only from the offered set -- never pointing
   at another shadowed tool), while script-initiated dispatch re-derives the
   **pre-shadow** policy-filtered view: a shadowed tool stays fully callable
-  inside a script.
+  inside a script -- except the superseded shell doors, below.
+
+**Shell-door supersession (script surface):** while codemode is enabled for
+the agent, every tool declaring a `shellCall` descriptor -- and every name
+matching the `userGate.shellTools` overlay -- is also gone from the SCRIPT
+side: no `tools.bash` key (`Object.keys(tools)` and `in` stay the script's
+truth); calling a superseded name round-trips like any call and the host
+guard answers `unknown tool` with a `searchTools` pointer -- journal-
+recorded, nothing applied -- and discovery never shows it (no `searchTools`
+row, no `describeTool` answer, no domain-index count). `then` is the one
+miss that answers `undefined` instead of the rejection leg: Promise
+adoption discards `then()`'s return value, so an adopted `tools` object
+would take the unhandled rejection as a dead child (opaque run failure). `exec` is the exempt door -- codemode
+registers it, argv-only with the spawn env gate -- and the script's only
+program route: control over what executes comes from argv and the gate, not
+from resolving shell-text parsing edge cases. `Object.keys(tools)` is the
+script's truth. The chunk lists superseded doors on their own line, out of
+the shadowed inventory, so each name carries exactly one claim. The mirror
+constant `SCRIPT_SHELL_EXEMPT` (catalog.ts) is pinned against
+`EXEC_TOOL_NAME` by test.
 
 **Keep-direct list** (everything else is shadowed, other extensions' and MCP
 servers' tools wholesale):
@@ -197,6 +218,8 @@ registry invocations): they read the same policy-filtered set as script
 dispatch (discovery ⊆ policy in both directions), are read-only, pay no gate,
 and land host-recorded in the digest and run journal. Detail surfaces inside
 script output, billed against `max_output_chars` -- not in every request.
+Supersession authority: shell-descriptor doors never appear here -- no
+bucket, no row, no answer; discovery offers only what dispatch can reach.
 
 ## head / tail
 
@@ -227,12 +250,16 @@ data, not syntax. If you need pipes/redirection/globs, batch and filter around
 `exec` in the script (`args` derived from `await tools.read(...)`, results
 filtered in JS), which is exactly what the shell was doing badly.
 `{ command, args?, env? }`, `additionalProperties: false`; combined
-stdout/stderr returned, a non-zero exit is a normal result (the `exit_code`
-meta entry says), a missing program is an error result, and a fixed
-`EXEC_TIMEOUT_MS` deadline kills the process group (constants in `options.ts`,
-no envelope override). `sideEffects: true`, `execution: worker`, tagged
-`system`, and it carries the **argv shellCall descriptor**, so the approvals
-layer reads it as a shell call sharing bash's rule space (Approvals, below).
+stdout/stderr returned, a non-zero exit is a normal result whose `exit_code`
+meta entry folds into the script's text as an `[exit N]` line and notes the
+digest row (`-> exit N`, carried into the failure tail too), a missing
+program is an error result, and a fixed `EXEC_TIMEOUT_MS` deadline kills the
+process group (constants in `options.ts`, no envelope override).
+`sideEffects: true`, `execution: worker`, tagged `system`, and it carries
+the **argv shellCall descriptor**, so the approvals layer reads it as a
+shell call sharing bash's rule space (Approvals, below). It is also the
+EXEMPT door of script-side supersession: every other shell descriptor stays
+out of the script's callable table (Shadow posture).
 
 ### The env gate (`execModelEnv`)
 

@@ -35,6 +35,10 @@
 // script-initiated dispatch (the nested entry) re-derives the
 // pre-shadow policy-filtered view -- a shadowed tool stays fully callable
 // inside a script; a policy-filtered name is unreachable from both.
+// The exception is shell-descriptor supersession (catalog.ts, callableInfos
+// in bridge.ts): a `shellCall`-declaring tool or overlay name is ALSO absent
+// from the script's table -- wire and script both lose bash; only `exec`,
+// the exempt argv door, stays script-callable.
 
 import type { ToolDef } from "@core/extensions/tool-registry.ts";
 import type { CoreContext, ProviderRequestPayload } from "@core/extensions/types.ts";

@@ -61,7 +61,7 @@
     }
   ],
   "codeMode": {
-    "enabled": false
+    "enabled": true
   },
   "userGate": {
     "enabled": true

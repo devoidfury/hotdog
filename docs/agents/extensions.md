@@ -251,6 +251,75 @@ If multiple extensions provide the same service and no override is set, the firs
 
 **Validation:** After all extensions load, the system validates that every `requires` declaration has a matching registered service satisfying the method contract. Missing or incomplete services are reported as warnings.
 
+### Mounting an optional service on the webui
+
+The shape for "an extension wants to feed a webui affordance without the webui ever learning
+what computes it, and without touching the HTTP surface at all". It exists because the webui
+client is one statically bundled module graph: an extension ships no client code, so every
+UI affordance is core code that stays *dormant* until a provider shows up. Worked example
+throughout: `workspaceStatus` (the file-tree/tab/gutter status feature; its provider is
+`src/experimental/git-status/`).
+
+1. **Define the seam in the wire-owning core extension, not in the provider.** A service-name
+   const plus a TypeScript interface, phrased in UI vocabulary and naming nothing upstream:
+   `src/extensions/websocket/workspace-status.ts` exports `WORKSPACE_STATUS_SERVICE` and
+   `WorkspaceStatusService` (`snapshot()`, `onChanged(cb)`, `refresh()`, `readBlob(oid)`)
+   plus the push frame pair the wire carries (`workspaceStatus`, and the requestId-correlated
+   `workspaceBlobRequest` / `workspaceBlobResponse`). Both core files that consume it import
+   that const; the provider imports it too. Nothing in the core mentions whatever the provider
+   actually is.
+
+2. **Declare the service in the provider's manifest and register it in `create()`.**
+   `"services": { "workspaceStatus": [] }` in `extension.json` drives the provider map and the
+   `services.<name>` override knob (see the table above); the implementation arrives via
+   `registry.register(WORKSPACE_STATUS_SERVICE, impl)` on `HOOKS.SERVICES_REGISTER`. An
+   *optional* consumer declares no `requires`: a `requires` edge makes absence a validation
+   warning and forces load order, which is exactly the coupling this pattern exists to avoid.
+
+3. **Consumer: relay it on an authenticated channel the webui already holds.** The websocket
+   extension creates the relay when and only when a provider is registered (`core.services
+   .has()` before `get()`, and a null relay is a no-op at every call site), and pushes the
+   provider's snapshot on three sites: once per socket right after its auth gate opens, on
+   every generation change while authenticated connections exist (count-gate FIRST, so an
+   idle server pays zero serialization), and to the requester of a C2S refresh. Blob reads
+   ride the same socket, requestId-correlated, with the provider's issued-oid allowlist as
+   the access control and an honest `error` field on every refusal. The HTTP listener never
+   hears about any of it: no routes are mounted in any posture, and the socket's own auth is
+   the whole authentication story.
+
+4. **Capability detection: DATA ARRIVAL, advertised nowhere.** No field rides `authOk` and no
+   handshake changes. A client that never sees a `workspaceStatus` frame stays fully dormant,
+   and clients predating the frames ignore the unknown S2C `type` (the additive-frame
+   doctrine). The client only ever *asks* (refresh bumps, blob requests) after a frame has
+   arrived, so an absent provider costs zero wire bytes in both directions.
+
+5. **Client side: one ingest atom, and it is the only trigger.** `chat.ts` dispatches the
+   frames into `files/status.ts` (`ingestWorkspaceStatus` rebuilds the join atom); every
+   renderer reads that atom and gates on it (`cond ? <span/> : null`, the house
+   conditional-slot shape). So absence costs zero network and zero DOM nodes. The styling
+   vocabulary stays provider-blind: tone/shape enums in, provider nouns out. Class names
+   follow (`ws-badge`, `ws-tone-*`, `ws-mark-*`, never a provider-named class), and a test
+   greps the shipped core client sources for the provider's name to keep that literal.
+
+**What "byte-identical when absent" claims, exactly.** Zero added wire bytes (the handshake
+frame string-equals the provider-less serialization in both postures), zero added route keys
+(no posture mounts anything for it), zero DOM nodes, zero network -- four behavioral
+channels, each with a named negative test (the authOk byte-equality pin; the route-key set is
+unchanged; the tree/tab/editor markup equals the pre-feature golden; a send spy counts
+nothing). It is not a claim about the served bundle's asset bytes: the gated code is in the
+static client bundle by construction, and no variant of this pattern can keep it out.
+
+**Testing the seam.** Boot the real WS stack in the harness (`createBaseMockCore` + a real
+`ServiceRegistry`, no `mock.module`) twice: with a fake provider registered (frames land,
+blob round-trips answer) and with nothing registered (byte-equality pins, silent no-ops). The
+provider side tests register into the same seam and assert the same pins from the other end,
+so a future refactor of either half trips both.
+
+**Where it stops.** Two optional mounts is a pattern; a pile of per-feature probes in
+`server.ts` is a refactor. If a second UI-hungry extension lands, the probes fold into a
+generic contribution seam (a list of mounted providers, one loop) rather than adding a third
+bespoke `has/get` pair -- the seam stays the service interface either way.
+
 ### Capability Queries
 
 The `ExtensionLoader` exposes methods to query extension capabilities:

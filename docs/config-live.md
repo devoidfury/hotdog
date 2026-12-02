@@ -104,6 +104,7 @@ A `sttUrl` or `sttModel` write rebuilds the resolved speech-to-text target. When
 
 - `providerHealthCheckIntervalSecs`: the sweep timer stops and recreates; `0` disables the timer. The change lands on the next interval tick, and failure-driven provider demotion is untouched either way.
 - `websocket.sessionTimeoutMin`: the idle-session cleanup loop re-arms with the new age. Eviction runs on a 60-second tick, so the effect lands on the next tick.
+- `gitStatus.refreshIntervalSecs` (experimental git-status extension): the pending status timer is cleared and re-armed at the new delay; `0`, or a value that is not a number, stops automatic checks. Writing `workspace.paths` re-runs repo discovery, so the set of repos the badges cover moves live. `gitStatus.enabled` is not in this class: like every `<ext>.enabled` it is restart-bound (below).
 
 ### Hook trace and posture display
 

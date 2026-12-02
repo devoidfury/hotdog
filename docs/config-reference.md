@@ -1379,6 +1379,19 @@ Env gate for the codemode `exec` tool (the argv-only program spawn; see the exte
 { "showMe": { "imageModel": "ai365/sdxl-turbo" } }
 ```
 
+### `gitStatus`
+
+[Git Status](../src/experimental/git-status) -- **Experimental**: not loaded by default; add `@experimental` to `extensionPaths` (keeping `@extensions` too -- the setting replaces the default). Read-only git decorations in the webui: file-tree badges, tab-label tones, and editor gutter marks. Marker vocabulary, gutter semantics, and limitations: [docs/experimental/git-status.md](experimental/git-status.md).
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | `boolean` | `true` | Enable/disable the extension. |
+| `refreshIntervalSecs` | `number` | `3` | How often the server re-checks git status, in seconds (0-60; `0` stops automatic checks -- manual refresh still works). It backs off up to 10 s while nothing changes. Everything else (marker cap, gutter thresholds) is a code constant. |
+
+```json
+{ "gitStatus": { "refreshIntervalSecs": 10 } }
+```
+
 ### `handoffTool`
 
 [Handoff Tool](../src/extensions/handoff-tool) — Plan-execute handoff for multi-phase tasks.

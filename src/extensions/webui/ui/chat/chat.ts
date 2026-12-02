@@ -43,6 +43,11 @@ import type {
   FileOpResultWire,
   LogListCursorWire,
 } from "@extensions/websocket/protocol.ts";
+import {
+  attachStatusTransport,
+  ingestWorkspaceStatus,
+  resolveWorkspaceBlob,
+} from "../files/status.ts";
 
 
 // The core logger touches process.*, which doesn't exist in the browser.
@@ -1120,6 +1125,18 @@ export function createChat({
         // rejections ride the payload's error field, correlated.
         onFileOp?.(data.requestId, data);
         return;
+      case "workspaceStatus":
+        // Workspace-status snapshot push (see files/status.ts): DATA ARRIVAL
+        // IS the capability. Rebuilds the join atom; the badges/tabs/gutters
+        // repaint through the app's atom subscription. No transcript side
+        // effects.
+        ingestWorkspaceStatus(data);
+        return;
+      case "workspaceBlobResponse":
+        // Base-blob reply for the editor gutter (requestId-correlated; the
+        // bridge drops stale/unknown ids, refusals settle as misses).
+        resolveWorkspaceBlob(data);
+        return;
       case "authRequired":
         // Expected: the upgrade carries no token, so the server holds the
         // socket open until our AUTH message validates.
@@ -1444,6 +1461,10 @@ export function createChat({
     // A reconnect can land on a differently-priced daemon; the replay
     // burst re-attests the cost line.
     sessionCostAtom(null);
+    // The workspace-status bridge rides this socket: bumps and gutter blob
+    // reads send through it (files/status.ts). Absent provider => this
+    // module never produces a frame on its own.
+    attachStatusTransport((msg) => send(msg));
 
     try {
       ws = new WebSocket(connectUrl());
@@ -1485,6 +1506,11 @@ export function createChat({
       connectedAtom(false);
       workingAtom(false);
       ws = null;
+      // The workspace-status bridge loses its wire: pending blob reads
+      // settle as misses (gutters clear) and the join resets, so badges
+      // never outlive the connection that produced them. The next
+      // connect() re-attaches; a provider on the far side pushes again.
+      attachStatusTransport(null);
       // Nobody will ever answer in-flight transcribes over a dead socket.
       rejectPendingTranscripts("connection closed");
       // Same for waiting image boxes: honest failure, no dangling promise.

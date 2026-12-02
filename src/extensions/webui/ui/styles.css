@@ -3844,6 +3844,57 @@ body.workbench-resizing {
     color: var(--accent, var(--text-secondary));
 }
 
+/* Workspace-status tones (files/status.ts projects these classes; the
+   provider owns letter+tone, the webui owns this tone-only palette --
+   nothing here names what computes the status). Dark-mode reference
+   defaults; one plain set, theme retuning is later polish. Written after
+   the active/inactive tab-label rules so they win the cascade, and they
+   ride either a tree badge, a badged tree row's name, or the tab label's
+   wrapper span. */
+.ws-badge {
+    flex: none;
+    font-size: 0.85em;
+    line-height: 1;
+}
+
+/* The tree row pins its status letter to the row's right edge (the name
+   stretches and ellipsizes first); the symlink mark stays beside the name. */
+.ft-row-btn .ws-badge {
+    margin-left: auto;
+}
+
+.ws-tone-modified {
+    color: #e2c08d;
+}
+
+.ws-tone-staged {
+    color: #e2c08d;
+}
+
+.ws-tone-added {
+    color: #81b88b;
+}
+
+.ws-tone-deleted {
+    color: #c74e39;
+}
+
+.ws-tone-renamed {
+    color: #73c991;
+}
+
+.ws-tone-untracked {
+    color: #73c991;
+}
+
+.ws-tone-conflict {
+    color: #e4676b;
+}
+
+.ws-tone-submodule {
+    color: #8db9e2;
+}
+
 .workbench-tab-close {
     padding: 5px 8px;
     background: transparent;
@@ -4183,6 +4234,47 @@ body.workbench-resizing {
     text-align: right;
     color: var(--text-muted);
     user-select: none;
+    /* Containing block for the ws-mark gutter overlay below (the viewer's
+       .file-ln cells simply have no overlay children); width untouched. */
+    position: relative;
+}
+
+/* Workspace-status gutter marks (the editor's row vnodes; editor.tsx owns
+   the posture): a rail riding the left edge of the existing 4em number
+   gutter -- absolute inside .file-ln, so gutterPx, caret offsets and every
+   wrap probe stay exactly as they were. Tone colors answer the tree/tab
+   palette; nothing here names what computes the status. */
+.ws-mark {
+    position: absolute;
+    pointer-events: none;
+}
+
+.ws-mark-added,
+.ws-mark-modified {
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 3px;
+}
+
+.ws-mark-added {
+    background: #81b88b;
+}
+
+.ws-mark-modified {
+    background: #e2c08d;
+}
+
+/* deleted-before: a zero-width anchor BETWEEN the new lines, so the
+   triangle rides the row's TOP edge (top of file = the first row's edge). */
+.ws-mark-deleted {
+    left: 4px;
+    top: -4px;
+    width: 0;
+    height: 0;
+    border-left: 5px solid transparent;
+    border-right: 5px solid transparent;
+    border-bottom: 5px solid #c74e39;
 }
 
 .file-code {

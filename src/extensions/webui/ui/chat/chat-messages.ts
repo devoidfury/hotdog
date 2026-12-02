@@ -18,6 +18,7 @@ import type {
   ListDirResultWire,
   ReadFileResultWire,
   FileOpResultWire,
+  WorkspaceStatusRepoWire,
 } from "@extensions/websocket/protocol.ts";
 
 interface SessionCreatedMessage {
@@ -274,6 +275,29 @@ interface AuthOkMessage {
   /** Additive version-skew stamp: the daemon's package version at connect. Absent on a daemon older than the banner itself -- which IS
    *  the skew the banner exists for. */
   version?: string;
+}
+
+interface WorkspaceStatusMessage {
+  type: "workspaceStatus";
+  /** Provider generation: bumps only when the published content changed.
+   *  DATA ARRIVAL is the whole capability -- a daemon with no provider
+   *  registered never sends this frame, and the status feature stays
+   *  byte-identically dormant. */
+  gen: number;
+  refreshedAt: number;
+  repos: WorkspaceStatusRepoWire[];
+}
+
+interface WorkspaceBlobResponseMessage {
+  type: "workspaceBlobResponse";
+  requestId?: number;
+  /** Success shape: the issued oid echoed + its base64 bytes (the
+   *  wireImages encoding convention, no data: prefix). */
+  oid?: string;
+  data?: string;
+  /** Refusal shape (junk oid, unissued oid, over-cap bytes, no provider):
+   *  requestId + honest error and nothing else. */
+  error?: string;
 }
 
 interface AuthErrorMessage {
@@ -562,4 +586,6 @@ export type ServerMessage =
   | ProfileSwitchedMessage
   | ServerErrorMessage
   | CompletionsMessage
-  | TranscriptReplyWire;
+  | TranscriptReplyWire
+  | WorkspaceStatusMessage
+  | WorkspaceBlobResponseMessage;

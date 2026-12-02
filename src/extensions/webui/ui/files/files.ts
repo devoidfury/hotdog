@@ -65,6 +65,7 @@ import {
   type ImageFootInfo,
 } from "./view.tsx";
 import { loadShowWs, loadWrap, saveShowWs, saveWrap } from "./editor/editor.tsx";
+import { statusAtoms } from "./status.ts";
 import {
   applySaveResult,
   bufferFromContent,
@@ -96,7 +97,11 @@ export const wrapOnAtom = reactiveState<boolean>(loadWrap());
 export const stashQuotaAtom = reactiveState<boolean>(false);
 
 /** Atoms the app's render effect must subscribe to. */
-export const filesAtoms = [fileTreeAtom, fileViewsAtom, editorSessionsAtom, whitespaceOnAtom, wrapOnAtom, stashQuotaAtom];
+// statusAtoms rides along so a snapshot push repaints the badges/tabs: the
+// bridge writes statusJoinAtom, this subscription turns that into a render
+// pass (the renderers read the atom themselves; the tree ops never see it).
+// No provider => no frame => the atom stays null and nothing renders.
+export const filesAtoms = [fileTreeAtom, fileViewsAtom, editorSessionsAtom, whitespaceOnAtom, wrapOnAtom, stashQuotaAtom, ...statusAtoms];
 
 // Storage resolves PER CALL, never cached (the workbench-tab doctrine): the
 // dom-helper stubs install/tear down window.sessionStorage between tests.

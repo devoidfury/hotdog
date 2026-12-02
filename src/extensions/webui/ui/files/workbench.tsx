@@ -53,6 +53,7 @@ import {
   type FileTreeState,
 } from "./tree.tsx";
 import { FileView, type FileViewEntry } from "./view.tsx";
+import { bumpStatusRefresh, statusJoinAtom, statusLookup } from "./status.ts";
 import { IconTreeRoot } from "../icons.tsx";
 
 /** Body wiring for the two real tab kinds; app.tsx owns the state and the
@@ -297,6 +298,10 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
   const activate = (id: string): void => {
     if (syntheticFiles && id === FILES_TAB_ID) p.onOpenFiles?.();
     else p.onActivate(id);
+    // Tree reopen (the strip click or the synthetic seat's opener) is one of
+    // the two events that warrant an early status refresh; the other is the
+    // tree header's Refresh button (see tree.tsx).
+    if (id === FILES_TAB_ID) bumpStatusRefresh();
   };
   const bodyTab = pinned && active?.kind === "files" ? null : active;
 
@@ -370,6 +375,11 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
         <div id="workbench-tabs" role="tablist" aria-label="Workbench tabs" aria-orientation="horizontal">
           {stripTabs.map((t, i) => {
             const isFiles = t.kind === "files";
+            // Workspace-status tone on the label (the tab id IS the path):
+            // color only, never a letter, and the wrapper span exists ONLY
+            // with a tone -- no-status DOM stays byte-identical. A child
+            // span outranks the active/inactive label color rules for free.
+            const tone = isFiles ? null : statusLookup(statusJoinAtom(), t.id)?.t ?? null;
             // The synthetic seat has no panel to point aria-controls at, and
             // with zero real tabs it is the ring's only member -- focusable.
             const seated = !isFiles || hasFilesTab;
@@ -391,7 +401,11 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
                 onClick={() => activate(t.id)}
                 onKeydown={(e: KeyboardEvent) => onTabKeydown(e, stripTabs, i, activate)}
               >
-                {isFiles ? <IconTreeRoot /> : t.label}
+                {isFiles ? <IconTreeRoot /> : tone ? (
+                  <span className={`ws-tone-${tone}`}>{t.label}</span>
+                ) : (
+                  t.label
+                )}
                 {/* Visual dirty marker; the meaning arrives with real tabs
                     (writers: setTabDirty). Decorative for readers for now. */}
                 {t.dirty ? (

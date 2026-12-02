@@ -72,9 +72,11 @@
 
 import type { JsxChild } from "@utils/jsx";
 import type { SyntaxRun } from "@utils/syntax/index.ts";
+import type { GutterMark } from "@utils/diff.ts";
 import type { DraftStorage } from "../../composer/draft.ts";
 import { IconReload, IconWhitespace, IconWrap } from "../../icons.tsx";
 import { fileViewLangChoices, langLabel, tokenizeFileLines } from "../view.tsx";
+import { marksFor, noteBufferText } from "../status.ts";
 import { codeSpans } from "./ws-render.tsx";
 import { copyText } from "../../utils.ts";
 import {
@@ -351,6 +353,17 @@ function viewOf(path: string): EditorView {
   return v;
 }
 
+/** Test/bench seam (gutter pins + the scroll micro-bench): the row-vnode cache entry
+ *  (text, tokenizer runs, paint sig, vnode) and its current size -- reads
+ *  the view state without exposing the mutable map. */
+export function editorRowCacheEntry(path: string, line: number): { text: string; runs: SyntaxRun[]; sig: string; node: JsxChild } | undefined {
+  return editorViews.get(path)?.rows.get(line);
+}
+
+export function editorRowCacheSize(path: string): number {
+  return editorViews.get(path)?.rows.size ?? 0;
+}
+
 // ── Shared cell width (the advance the caret/hit/paint all trust) ───────────
 // One page-wide number: every editor uses the same mono face, so ONE probe
 // (a 100-glyph span's offsetWidth /100) owns it. The probe's CSS matches the
@@ -552,7 +565,20 @@ function endDrag(v: EditorView): void {
 /** Row-vnode cache bound. Scrolling churns line numbers; entries outside
  *  the window are dropped when the map reaches this size (correctness
  *  never rides the cache -- a dropped entry just rebuilds). */
-const ROW_CACHE_MAX = 256;
+export const ROW_CACHE_MAX = 256;
+
+// Workspace-status gutter marks (files/status.ts owns the data path): the
+// mark rides the paint signature ONLY when non-empty, so unmarked rows'
+// sigs stay byte-identical to the pre-gutter ones, and the overlay span
+// belongs to the ws-mark family (nothing here names what computes the
+// status). "deleted-before" renders a triangle on the row's TOP edge: the
+// zero-width anchor between lines (top of file included).
+const MARK_TOKEN: Record<GutterMark, string> = { added: "a", modified: "m", "deleted-before": "d" };
+const MARK_CLASS: Record<GutterMark, string> = {
+  added: "ws-mark-added",
+  modified: "ws-mark-modified",
+  "deleted-before": "ws-mark-deleted",
+};
 
 // ── Stable-identity refs ─────────────────────────────────────────────────────
 // The diff detaches/reattaches callback refs when their identity changes,
@@ -821,6 +847,13 @@ export function FileEditor(p: FileEditorProps): JsxChild {
   }
   const slice = buf.lines.slice(start, end);
   const runs = tokenizeFileLines(slice, p.lang);
+  // Gutter marks (files/status.ts): the engine debounces the buffer-vs-base
+  // diff on this lines array's IDENTITY -- a scroll repaint hands over the
+  // same array and never resets the timer -- and marks arrive later through
+  // marksAtom (spread into the app's render deps), painting through the sig
+  // fold below.
+  noteBufferText(p.path, buf.lines, buf.endsNL);
+  const marks = marksFor(p.path);
 
   // The poke the shared cell width uses to repaint this editor when the
   // webfont settles; refreshed every render so it captures the live props.
@@ -1123,6 +1156,7 @@ export function FileEditor(p: FileEditorProps): JsxChild {
             {slice.map((line, i) => {
               const n = start + i;
               const lineRuns = runs[i]!;
+              const mark = marks !== null ? marks[n] ?? null : null;
               // Wrapped: the line's row-start columns drive its height, its
               // selection rects, and the tints. Unwrapped: the shipped
               // single-row layer, untouched.
@@ -1132,13 +1166,14 @@ export function FileEditor(p: FileEditorProps): JsxChild {
               // text + token runs -- selection-rect geometry, the caret
               // cell, this row's bracket-pair columns, the whitespace-mark
               // pref, the cell width, the wrap shape (a capacity change
-              // re-segments the same line). Only the head row renders a
-              // caret, so caret position matters to that row alone.
+              // re-segments the same line), and the gutter mark. Only the
+              // head row renders a caret, so caret position matters to that
+              // row alone.
               const caretHere = !v.composing && n === head.line;
               const mCols = match === undefined
                 ? ""
                 : ([match.a, match.b] as const).filter((pt) => pt.line === n).map((pt) => pt.col).join(",");
-              const sig = `${sel.sig}|${caretHere ? `c${caretX}:${caretRow}` : ""}|${mCols}|${p.showWs ? "w" : "-"}|${cw}${starts !== null ? `|w${starts.length}x${cols}` : ""}`;
+              const sig = `${sel.sig}|${caretHere ? `c${caretX}:${caretRow}` : ""}|${mCols}|${p.showWs ? "w" : "-"}|${cw}${starts !== null ? `|w${starts.length}x${cols}` : ""}${mark !== null ? `|g${MARK_TOKEN[mark]}` : ""}`;
               const cached = v.rows.get(n);
               if (cached !== undefined && cached.text === line && cached.runs === lineRuns && cached.sig === sig) {
                 // Identical vnode object: the diff bails out of the whole
@@ -1207,7 +1242,16 @@ export function FileEditor(p: FileEditorProps): JsxChild {
                     }));
                   }}
                 >
-                  <span className="file-ln" aria-hidden="true">{n + 1}</span>
+                  {/* The number cell doubles as the gutter's mark rail: the
+                      overlay is absolute (CSS-owned, zero layout), and the
+                      UNMARKED branch keeps this cell's children exactly the
+                      plain row-count text -- byte-identical to the
+                      pre-gutter DOM. */}
+                  <span className="file-ln" aria-hidden="true">
+                    {mark !== null
+                      ? [<span key="k" className={`ws-mark ${MARK_CLASS[mark]}`} />, String(n + 1)]
+                      : n + 1}
+                  </span>
                   <code className="editor-code">
                     {sel.spans}
                     {matchRects(match, n, cw, buf.lines, starts)}

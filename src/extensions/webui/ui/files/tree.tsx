@@ -26,6 +26,7 @@
 //   every expand/collapse.
 
 import type { DirEntryWire, FileRootWire, ListDirResultWire } from "@extensions/websocket/protocol.ts";
+import { bumpStatusRefresh, statusJoinAtom, statusLookup } from "./status.ts";
 import { IconReload, IconTreeDock } from "../icons.tsx";
 import type { WorkbenchTab } from "./workbench-state.ts";
 
@@ -573,6 +574,23 @@ function TreeRow({ tree, entry, depth, onToggleDir, onOpenFile, onContextMenu }:
   // (the reveal marker and the open-file marker are different meanings --
   // one row can wear both) and aria-current="location".
   const activeFile = tree.activePath !== null && tree.activePath === entry.path;
+  // Workspace-status badge (see files/status.ts): exact-or-inherited lookup
+  // against the join atom; null (no capability, no entry, or a truncated
+  // repo that stopped enumerating) renders NOTHING -- absence is never a
+  // clean-claim. The provider's letter rides verbatim; tone names the class,
+  // and the SAME tone colors the row's name (the ft-name gain below). The
+  // two trailing marks share ONE child slot because a null slot costs a
+  // comment placeholder in this JSX client: with no status the slot renders
+  // byte-identically to pre-feature (symlink span | placeholder), and so
+  // does the name (class stays exactly "ft-name", keeping the golden).
+  const status = statusLookup(statusJoinAtom(), entry.path);
+  const symlinkMark = entry.isSymlink ? <span className="ft-symlink" title="Symbolic link">↗</span> : null;
+  const statusMark = status ? (
+    <span className={`ws-badge ws-tone-${status.t}`} title={`${status.g} ${status.t}`}>
+      {status.g}
+    </span>
+  ) : null;
+  const glyphs = symlinkMark && statusMark ? [symlinkMark, statusMark] : (symlinkMark ?? statusMark);
   const open = (): void => (entry.isDir ? onToggleDir(entry.path) : onOpenFile(entry.path));
   const title = entry.isSymlink
     ? `${entry.path} (symlink -- target not resolved)`
@@ -597,8 +615,8 @@ function TreeRow({ tree, entry, depth, onToggleDir, onOpenFile, onContextMenu }:
         <span className="ft-caret" aria-hidden="true">
           {entry.isDir ? (expanded ? "▾" : "▸") : "·"}
         </span>
-        <span className="ft-name">{entry.name}</span>
-        {entry.isSymlink ? <span className="ft-symlink" title="Symbolic link">↗</span> : null}
+        <span className={status ? `ft-name ws-tone-${status.t}` : "ft-name"}>{entry.name}</span>
+        {glyphs}
       </button>
       {expanded ? (
         <DirChildren
@@ -626,7 +644,12 @@ export function FileTree(p: FileTreeProps) {
             className="file-reload-btn"
             title="Re-list the roots and every expanded directory"
             aria-label="Refresh"
-            onClick={p.onRefresh}
+            onClick={() => {
+              // The tree's own refresh doubles as a status bump: whatever
+              // the listing will show next, the badges should race it.
+              bumpStatusRefresh();
+              p.onRefresh();
+            }}
           >
             <IconReload className="file-reload-glyph" />
           </button>

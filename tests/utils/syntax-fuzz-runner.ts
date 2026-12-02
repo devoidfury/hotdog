@@ -12,6 +12,10 @@
 // failure class is actually detected: it registers a malicious tokenizer for
 // one lang, and the planted failure must surface in that lang's cases.
 
+// The worker does not inherit the bunfig [test] preload, and the fuzz matrix
+// needs every scanner registered synchronously: this worker entry rides the
+// eager registration sibling, same as the node CLI sinks.
+import "@utils/syntax/all.ts";
 import { getTokenizer, registerTokenizer, type SyntaxRun } from "@utils/syntax/index.ts";
 
 declare const self: Worker;

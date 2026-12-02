@@ -15,6 +15,8 @@ import { mount, type DomNode, type Mounted, type JsxChild } from "@utils/jsx";
 import { parseMarkdown } from "@utils/md-parser.ts";
 import { renderFileLinkedMd } from "./file-links.ts";
 import { getTokenizer } from "@utils/syntax";
+import { collectMdLangs } from "@utils/syntax/markdown.ts";
+import { kickLangs } from "../syntax-load.ts";
 import {
   computeDiffLines,
   addOnlyDiffLines,
@@ -948,6 +950,12 @@ export function ToolBlock({ state, onShowFull, onToggleBox, onUnfold, onToggleEn
 export class ToolBlockController {
   #state: ToolBlockState;
   #mounted: Mounted;
+  // Lazy-registry guard: langs this block already kicked (a re-kick of a
+  // settled lang costs nothing, but the Set keeps a setResult from
+  // scheduling a second re-render for the same chunk), and the destroy
+  // flag so a late landing never renders into an unmounted tree.
+  #kicked = new Set<string>();
+  #destroyed = false;
 
   constructor(
     host: DomNode,
@@ -955,6 +963,7 @@ export class ToolBlockController {
   ) {
     this.#state = { ...init, fullResult: false, boxes: {}, unfolded: {}, envelope: false };
     this.#mounted = mount(this.#el(), host);
+    this.#kickLangs();
   }
 
   #el() {
@@ -1000,6 +1009,31 @@ export class ToolBlockController {
       : this.#state.boxes;
     this.#state = { ...this.#state, result, boxes };
     this.#mounted.render(this.#el());
+    this.#kickLangs();
+  }
+
+  /**
+   * Lazy registry: the code parts declare a lang and the prose parts carry
+   * fences; render them plain now, kick their chunks, and re-render the
+   * block ONCE when the set lands (kickLangs coalesces; #kicked keeps a
+   * settled lang from ever scheduling a second paint).
+   */
+  #kickLangs(): void {
+    const words: string[] = [];
+    for (const spec of this.#state.display ?? []) {
+      if (spec.kind === "code" && spec.lang) {
+        words.push(spec.lang);
+      } else if (spec.kind === "prose") {
+        const bytes = partBytes(spec, this.#state);
+        if (bytes !== null && bytes !== "pending") words.push(...collectMdLangs(bytes.split("\n")));
+      }
+    }
+    const fresh = words.filter((w) => !this.#kicked.has(w));
+    if (fresh.length === 0) return;
+    for (const w of fresh) this.#kicked.add(w);
+    kickLangs(fresh, () => {
+      if (!this.#destroyed) this.#mounted.render(this.#el());
+    });
   }
 
   get hasResult(): boolean {
@@ -1007,6 +1041,7 @@ export class ToolBlockController {
   }
 
   destroy(): void {
+    this.#destroyed = true;
     this.#mounted.unmount();
   }
 }

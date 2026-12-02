@@ -30,18 +30,22 @@
 
 import { getTokenizer, guessLangForBase, listRenderableLangs, type SyntaxRun, type SyntaxTokenizer } from "@utils/syntax/index.ts";
 import type { JsxChild } from "@utils/jsx";
-import { hasFrontmatter, tokenizeMarkdownDoc } from "@utils/syntax/markdown.ts";
+import { collectMdLangs, hasFrontmatter, tokenizeMarkdownDoc } from "@utils/syntax/markdown.ts";
+import { kickLangsRerender } from "../syntax-load.ts";
 import { imageInlineMime, type ReadFileResultWire } from "@extensions/websocket/protocol.ts";
 import { IconReload, IconWhitespace } from "../icons.tsx";
 import { formatDateTime } from "../sidebar/sessions.tsx";
 import { codeSpans } from "./editor/ws-render.tsx";
 
 // ── Language guessing (display only) ────────────────────────────────────────
-// The registry owns the name metadata: every SyntaxDef names its own
-// extensions and basenames (see index.ts). Registry contract: getTokenizer
-// returns undefined for an unknown or scannerless lang and the viewer
-// renders PLAIN TEXT -- a def that guesses honestly without a scanner is
-// exactly that posture, table entries and plain render agreeing.
+// The registry owns the name metadata: the manifest (index.ts) names every
+// lang's extensions and basenames, so guessing answers before any chunk
+// loads. Registry contract: getTokenizer returns undefined for an unknown,
+// scannerless, or NOT-YET-LOADED lang and the viewer renders PLAIN TEXT --
+// tokenizeFileLines then kicks the lazy load (syntax-load.ts) and the rows
+// repaint colored once the scanner registers. A def that guesses honestly
+// without a scanner (markdown) is the same posture permanently: table
+// entries and plain render agreeing.
 
 /** Guess the tokenizer lang from the path's basename; undefined = plain. */
 export function guessLang(path: string): string | undefined {
@@ -126,6 +130,16 @@ export function tokenizeFileLines(lines: string[], lang: string | undefined): Sy
   const tokenizer = lang !== undefined ? getTokenizer(lang) : undefined;
   const hit = fileRuns.get(lines);
   if (hit !== undefined && hit.lang === lang && hit.tokenizer === tokenizer) return hit.runs;
+  // Lazy registry (client): a cache miss with no scanner loaded renders
+  // PLAIN and kicks the langs this file would color -- markdown pulls its
+  // fence langs plus the frontmatter yaml, every other lang just itself.
+  // When any lands the epoch bumps, the app re-renders, the identity check
+  // below misses, and the lines re-scan colored (no layout jump).
+  if (lang !== undefined && tokenizer === undefined) {
+    kickLangsRerender(
+      lang === "markdown" ? collectMdLangs(lines, hasFrontmatter(lines)) : [lang],
+    );
+  }
   const runs =
     lang === "markdown"
       ? tokenizeMarkdownDoc(lines, hasFrontmatter(lines))

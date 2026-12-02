@@ -23,6 +23,7 @@ import { BunRequest } from "bun";
 // special bun import that transpiles and serves all linked assets,
 // see https://bun.com/docs/bundler/loaders.md
 import webuiFrontend from "./ui/index.html";
+import { syntaxChunkRoutes } from "./syntax-route.ts";
 
 interface WebuiWsData {
   url: string;
@@ -459,6 +460,11 @@ export async function createWebuiServer(
     routes: {
       "/": webuiFrontend,
       ...(solveService?.routes ?? {}),
+
+      // Lazy tokenizer chunks (GET/HEAD /syntax/<slug>.js) for the webui
+      // bundle: fixed manifest allowlist, unauthenticated exactly like the
+      // page/bundle bytes they replace. See ./syntax-route.ts.
+      ...syntaxChunkRoutes(),
 
       // Raw JSONL log download for the sidebar's Export (see exportSessionLog).
       "/export/*": exportSessionLog,

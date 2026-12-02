@@ -14,6 +14,9 @@
 // escape) -- the same invariant the diff block respects. Colors-off returns
 // the input untouched, exactly the legacy byte path.
 
+// The terminal answers synchronously (print stream, byte-identical goldens),
+// so this sink rides the eager registration sibling, not the lazy manifest.
+import "@utils/syntax/all.ts";
 import { getTokenizer, guessLangForBase } from "@utils/syntax/index.ts";
 import { spoofSafe } from "@utils/spoof.ts";
 import type { ToolDisplaySpec } from "@core/extensions/tool-registry.ts";

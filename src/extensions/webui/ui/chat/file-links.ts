@@ -18,6 +18,7 @@ import {
   type MdInline,
   type MdTableRow,
 } from "@utils/md-parser.ts";
+import { registryFenceHtml } from "./md-fences.ts";
 
 // http/https/mailto are the shared default; "file" joins only here, behind
 // the click routing below.
@@ -153,11 +154,11 @@ export function linkifyFileUrls(tree: MdDocument): MdDocument {
 }
 
 export function renderFileLinkedMd(tree: MdDocument): string {
-  return mdTreeToHtml(linkifyFileUrls(tree), FILE_LINK_SCHEMES);
+  return mdTreeToHtml(linkifyFileUrls(tree), FILE_LINK_SCHEMES, registryFenceHtml);
 }
 
 export function renderFileLinkedBlocks(tree: MdDocument, from: number, to?: number): string {
-  return renderBlocksToHtml(linkifyFileUrls(tree), from, to, FILE_LINK_SCHEMES);
+  return renderBlocksToHtml(linkifyFileUrls(tree), from, to, FILE_LINK_SCHEMES, registryFenceHtml);
 }
 
 /** The local path a file: href names, or null when no opener can take it:

@@ -98,6 +98,53 @@ export function tokenizeMarkdownDoc(lines: string[], frontmatter = false): Synta
 }
 
 /**
+ * Pre-pass for lazy sinks: the registry langs this document will pull
+ * through -- every fence whose info resolves, plus the frontmatter yaml
+ * tokenizer when the (caller-proven) frontmatter opens. Mirrors the
+ * scanner's own state machine (frontmatter first, fences outside it), so a
+ * sink can ensureTokenizer exactly this set, render plain now, and
+ * re-render once the chunks land. A doc with no resolvable fences and no
+ * frontmatter answers empty; markdown itself never appears in the result
+ * (the registry stays scannerless -- the sink drives this file).
+ */
+export function collectMdLangs(lines: readonly string[], frontmatter = false): string[] {
+  const langs = new Set<string>();
+  let fm: "off" | "await" | "open" = frontmatter ? "await" : "off";
+  let fence: string | null = null;
+  let lang: string | null = null;
+  for (const line of lines) {
+    if (fm === "open") {
+      if (FRONTMATTER_CLOSE_RE.test(line)) fm = "off";
+      else {
+        langs.add("yaml");
+        continue;
+      }
+    } else if (fm === "await") {
+      if (FRONTMATTER_OPEN_RE.test(line)) {
+        fm = "open";
+        continue;
+      }
+      fm = "off"; // line 1 missed: delimiters never open a block (hr posture)
+    }
+    if (fence !== null) {
+      if (isFenceClose(line, fence)) {
+        fence = null;
+        lang = null;
+      } else if (lang !== null) {
+        langs.add(lang);
+      }
+    } else {
+      const open = FENCE_RE.exec(line);
+      if (open && fenceOpens(open[2]!, open[3] ?? "")) {
+        fence = open[2]!;
+        lang = resolveLang(open[3] ?? "");
+      }
+    }
+  }
+  return [...langs];
+}
+
+/**
  * Classify one COMPLETE line (no line terminator) and advance fence and
  * frontmatter state.
  */

@@ -400,7 +400,18 @@ function inlineToHtml(node: MdInline, linkSchemes: ReadonlySet<string>): string 
   }
 }
 
-function blockToHtml(block: MdBlock, linkSchemes: ReadonlySet<string>): string {
+/** Sink-supplied fence renderer: given a code block's bytes and raw fence
+ *  info word, return the INNER html for its <code> (already escaped), or
+ *  null to fall through to plain escaping. The webui passes a registry-
+ *  backed highlighter; callers that never pass one render exactly the
+ *  historical plain bytes. */
+export type MdFenceHtml = (content: string, language: string | undefined) => string | null;
+
+function blockToHtml(
+  block: MdBlock,
+  linkSchemes: ReadonlySet<string>,
+  fenceHtml?: MdFenceHtml,
+): string {
   switch (block.type) {
     case "heading": {
       const tag = `h${block.level}`;
@@ -412,7 +423,8 @@ function blockToHtml(block: MdBlock, linkSchemes: ReadonlySet<string>): string {
       const classes = block.language
         ? `code-block lang-${escapeHtml(block.language)}`
         : "code-block";
-      return `<pre class="${classes}"><code>${escapeHtml(block.content)}</code></pre>`;
+      const inner = fenceHtml?.(block.content, block.language) ?? escapeHtml(block.content);
+      return `<pre class="${classes}"><code>${inner}</code></pre>`;
     }
     case "list": {
       const tag = block.ordered ? "ol" : "ul";
@@ -424,7 +436,7 @@ function blockToHtml(block: MdBlock, linkSchemes: ReadonlySet<string>): string {
       return `<${tag}${startAttr}>${items}</${tag}>`;
     }
     case "blockquote":
-      return `<blockquote>${block.children.map((b) => blockToHtml(b, linkSchemes)).join("")}</blockquote>`;
+      return `<blockquote>${block.children.map((b) => blockToHtml(b, linkSchemes, fenceHtml)).join("")}</blockquote>`;
     case "horizontal_rule":
       return `<hr />`;
     case "table": {
@@ -459,8 +471,9 @@ export type MdLinkSchemes = ReadonlySet<string>;
 export function mdTreeToHtml(
   tree: MdDocument,
   linkSchemes: MdLinkSchemes = SAFE_LINK_SCHEMES,
+  fenceHtml?: MdFenceHtml,
 ): string {
-  return tree.children.map((b) => blockToHtml(b, linkSchemes)).join("\n");
+  return tree.children.map((b) => blockToHtml(b, linkSchemes, fenceHtml)).join("\n");
 }
 
 export function renderBlocksToHtml(
@@ -468,9 +481,10 @@ export function renderBlocksToHtml(
   from: number,
   to?: number,
   linkSchemes: MdLinkSchemes = SAFE_LINK_SCHEMES,
+  fenceHtml?: MdFenceHtml,
 ): string {
   const end = to ?? tree.children.length;
-  return tree.children.slice(from, end).map((b) => blockToHtml(b, linkSchemes)).join("\n");
+  return tree.children.slice(from, end).map((b) => blockToHtml(b, linkSchemes, fenceHtml)).join("\n");
 }
 
 export function markdownToHtml(markdown: string): string {

@@ -14,6 +14,10 @@ import { EventEmitter } from "node:events";
 import { formatError } from "@core/error.ts";
 import { STREAM_RETRY_MARKER } from "@utils/cli/cli.ts";
 import { applyColor, applyMarkdown, type ColorPalette } from "@utils/cli/colors.ts";
+// The terminal's markdown pass pulls fence/frontmatter tokenizers
+// synchronously mid-line; the split renderer rides the eager registration
+// sibling so those answers never depend on a lazy chunk (byte-identical).
+import "@utils/syntax/all.ts";
 import {
   newMdStreamState,
   tokenizeMarkdownLine,

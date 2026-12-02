@@ -118,6 +118,7 @@ import {
   workbenchStore,
 } from "./files/workbench.tsx";
 import { FileView, guessLang, type FileViewEntry } from "./files/view.tsx";
+import { syntaxEpoch } from "./syntax-load.ts";
 import { FileEditor } from "./files/editor/editor.tsx";
 import { contentChars, EDIT_CHAR_CAP } from "./files/editor/editor-buffer.ts";
 import { SettingsViewer, closeSettingsPanel } from "./settings/panel.tsx";
@@ -1516,6 +1517,9 @@ async function init(): Promise<void> {
     ...filesAtoms,
     themeIdAtom,
     themeEditorAtom,
+    // Lazy tokenizer chunks: a lang landing repaints the viewer/editor
+    // (identity-flip re-scan, see ui/syntax-load.ts).
+    syntaxEpoch,
   ]);
 
   document.addEventListener("keydown", (e: KeyboardEvent) => {

@@ -10,11 +10,13 @@ import {
   type MdDocument,
 } from "@utils/md-parser.ts";
 import { renderFileLinkedMd, renderFileLinkedBlocks } from "./file-links.ts";
+import { mdFenceLangs } from "./md-fences.ts";
+import { kickLangs } from "../syntax-load.ts";
 import { toolContentMeta, toolContentMetaAll, toolContentText, wrapperContentText, splitFileIncludes } from "@utils/tool-content.ts";
 import { ctxByIndex, deriveCallDurationsByIndex, parseEntryTs, turnFinalDurationsByIndex, type CtxUsage } from "@utils/session-turns.ts";
 import { ToolBlockController, codeRuns, type CodeRun, type ToolDisplayWire } from "./tool-block.tsx";
 import { guessLangForBase } from "@utils/syntax/index.ts";
-import { hasFrontmatter, tokenizeMarkdownDoc } from "@utils/syntax/markdown.ts";
+import { collectMdLangs, hasFrontmatter, tokenizeMarkdownDoc } from "@utils/syntax/markdown.ts";
 import type { DomNode } from "@utils/jsx";
 
 // Debug instrumentation, enabled with ?debug=1 in the URL.
@@ -399,6 +401,45 @@ function runsHtml(runs: CodeRun[]): string {
   return runs
     .map((r) => (r.cls === null ? sanitize(r.text) : `<span class="${r.cls}">${sanitize(r.text)}</span>`))
     .join("");
+}
+
+// ── Lazy fence repaint (shared with the registry's lazy client posture) ────
+// A rendered markdown div remembers the tree it shows; when a fence lang
+// that rendered plain later lands (chunk fetch through ensureTokenizer),
+// the div re-renders ONCE from its newest tree -- plain first, colored
+// after, with byte-identical text (spans only, no layout jump). For
+// streaming divs the re-render re-stamps data-block-index exactly as
+// updateMdDom does, so the streaming diff keeps addressing rows after the
+// repaint. A settled lang costs nothing: kickLangs checks the registry
+// before any fetch, and a landing shares one re-render across every fence
+// of the block.
+const mdTrees = new WeakMap<HTMLElement, MdDocument>();
+
+function rerenderMdTree(div: HTMLElement): void {
+  const tree = mdTrees.get(div);
+  if (tree === undefined) return;
+  div.innerHTML = renderFileLinkedMd(tree);
+  Array.from(div.children).forEach((el, i) => {
+    (el as HTMLElement).dataset.blockIndex = String(i);
+  });
+}
+
+function kickFences(tree: MdDocument, div: HTMLElement): void {
+  mdTrees.set(div, tree);
+  kickLangs(mdFenceLangs(tree), () => rerenderMdTree(div));
+}
+
+/** The langs one attachment's highlighted pass will pull (markdown docs
+ * contribute their fence langs plus the frontmatter yaml; every other lang
+ * is itself). */
+function attachmentLangs(content: string, path: string): string[] {
+  const lang = guessLangForBase(path.split(/[/\\]/).pop() ?? "");
+  if (lang === undefined) return [];
+  if (lang === "markdown") {
+    const lines = content.split("\n");
+    return collectMdLangs(lines, hasFrontmatter(lines));
+  }
+  return [lang];
 }
 
 export function createMessageList(
@@ -909,6 +950,12 @@ export function createMessageList(
     // tree shrinks (e.g. paragraph + unclosed code block → single code
     // block on closing fence), subsequent diffs use the correct baseline.
     blockCountRef.count = totalBlocks;
+
+    // Lazy fences: remember the newest tree for this div and kick any fence
+    // lang that just rendered plain; a landing repaints the whole div from
+    // it (updateMdDom re-stamps the block indices, so the diff keeps
+    // addressing rows after the repaint).
+    kickFences(tree, contentDiv);
 
     dbg("updateMdDom done", { removed, rendered, finalBlockCount: totalBlocks });
   }
@@ -1486,15 +1533,26 @@ export function createMessageList(
   }
 
   /** One collapsible box per attached file: path as summary, highlighted
-   *  content inside (see highlightedContentHtml). */
+   *  content inside (see highlightedContentHtml). Lazy registry: bytes the
+   *  registry cannot color YET render plain and kick their chunk; when it
+   *  lands the box's <pre> repaints once (textContent unchanged). */
   function appendAttachments(bubble: HTMLElement, files?: Array<{ path: string; content: string }>): void {
     if (!files || files.length === 0) return;
     for (const f of files) {
       const box = document.createElement("details");
       box.className = "attachment-box";
+      const preHtml = highlightedContentHtml(f.content, f.path);
       box.innerHTML =
         `<summary>${sanitize(f.path)}</summary>` +
-        `<pre class="attachment-content">${highlightedContentHtml(f.content, f.path)}</pre>`;
+        `<pre class="attachment-content">${preHtml}</pre>`;
+      const pre = box.querySelector(".attachment-content") as HTMLPreElement | null;
+      // kickLangs no-ops when the lang is already loaded (the common eager
+      // and re-open case): this costs a Map read, never a refetch.
+      if (pre !== null) {
+        kickLangs(attachmentLangs(f.content, f.path), () => {
+          pre.innerHTML = highlightedContentHtml(f.content, f.path);
+        });
+      }
       bubble.appendChild(box);
     }
   }
@@ -1520,6 +1578,7 @@ export function createMessageList(
     contentEl.className = "content md-content";
     const tree = parseMarkdown(content);
     contentEl.innerHTML = renderFileLinkedMd(tree);
+    kickFences(tree, contentEl);
     bubble.appendChild(contentEl);
     el.appendChild(bubble);
 
@@ -1628,6 +1687,7 @@ export function createMessageList(
     const el = ensureThinkingEl();
     const tree = parseMarkdown(content);
     el.innerHTML = renderFileLinkedMd(tree);
+    kickFences(tree, el);
   }
 
   function handleToolCall({ name, args, argsSummary, display, toolCallId }: ToolCallMessage): void {

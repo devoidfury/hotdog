@@ -29,6 +29,7 @@ import {
   subagentsCollapsedAtom,
   restoreSubagentsCollapsed,
   onToggleSubagents,
+  pruneSubagentsCollapsed,
 } from "./layout-chrome.ts";
 import { createChat, sessionCostAtom } from "./chat/chat.ts";
 import { getChat, setChat, getToken, setToken } from "./session.ts";
@@ -558,6 +559,16 @@ function startChat(): void {
   const stopTaskTickRows = sessionsAtom.effect(syncTaskTick);
   const stopTaskTickLogs = logsAtom.effect(syncTaskTick);
   syncTaskTick();
+  // Per-card subagents collapse keeps only ids with a live row: a deleted
+  // session/log (or a cold row scrolled out of the loaded window) must not
+  // leave its mark in the stored set forever.
+  const pruneSubagentsView = (): void =>
+    pruneSubagentsCollapsed([
+      ...sessionsAtom().map((s) => s.id),
+      ...logsAtom().map((l) => l.id),
+    ]);
+  const stopSubagentsPruneRows = sessionsAtom.effect(pruneSubagentsView);
+  const stopSubagentsPruneLogs = logsAtom.effect(pruneSubagentsView);
   // aria-live narration of the attached session's working run (audit 1.1).
   // The reactiveState primitive fires only on a real change, so every effect
   // run IS a boundary. The off-edge reads its terminal marker first (local
@@ -591,6 +602,8 @@ function startChat(): void {
     stopTaskTick();
     stopTaskTickRows();
     stopTaskTickLogs();
+    stopSubagentsPruneRows();
+    stopSubagentsPruneLogs();
     stopLiveAnnounce();
   };
 }

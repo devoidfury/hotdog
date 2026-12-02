@@ -305,23 +305,53 @@ export function syncWorkbenchWidth(): void {
 }
 
 // ── Subagents section collapse ─────────────────────────────────────────────
-// A plain view setting: the siblings' "1"/"0" codec, no resize machinery
-// (the section is content-sized).
+// A plain view setting, PER SESSION CARD (the sidebar renders one section
+// per manager; one shared flag would fold every card when any chevron is
+// pressed). The store is the set of collapsed sids; absent sid = expanded,
+// so the shipped default posture (everything open) holds. Persisted as a
+// JSON array under the siblings' key -- a legacy "1"/"0" decodes to the
+// empty set (the old shared flag has no per-card reading to keep).
 const SUBAGENTS_COLLAPSED_KEY = "hotdog.subagentsCollapsed";
-export const subagentsCollapsedAtom = reactiveState<boolean>(false);
+export const subagentsCollapsedAtom = reactiveState<ReadonlySet<string>>(new Set<string>());
 
-export function restoreSubagentsCollapsed(): void {
+function storeSubagentsCollapsed(collapsed: ReadonlySet<string>): void {
   try {
-    subagentsCollapsedAtom(decodeCollapsed(window.localStorage.getItem(SUBAGENTS_COLLAPSED_KEY)));
+    window.localStorage.setItem(SUBAGENTS_COLLAPSED_KEY, JSON.stringify([...collapsed]));
   } catch {}
 }
 
-export function onToggleSubagents(): void {
-  const next = !subagentsCollapsedAtom();
-  subagentsCollapsedAtom(next);
+export function restoreSubagentsCollapsed(): void {
   try {
-    window.localStorage.setItem(SUBAGENTS_COLLAPSED_KEY, encodeCollapsed(next));
+    const raw = window.localStorage.getItem(SUBAGENTS_COLLAPSED_KEY);
+    const parsed: unknown = raw === null ? null : JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      subagentsCollapsedAtom(
+        new Set(parsed.filter((id): id is string => typeof id === "string")),
+      );
+    }
   } catch {}
+}
+
+export function onToggleSubagents(sid: string): void {
+  const next = new Set(subagentsCollapsedAtom());
+  if (next.has(sid)) next.delete(sid);
+  else next.add(sid);
+  subagentsCollapsedAtom(next);
+  storeSubagentsCollapsed(next);
+}
+
+/** Stale-entry hygiene: ids whose card is gone (deleted session/log, a cold
+ *  row scrolled out of the loaded window) must not accumulate. An empty
+ *  live list is the auth/disconnect gap, not a vanished board: skip then,
+ *  so the stored choices survive the re-attach. */
+export function pruneSubagentsCollapsed(liveIds: Iterable<string>): void {
+  const live = new Set(liveIds);
+  if (live.size === 0) return;
+  const current = subagentsCollapsedAtom();
+  const kept = new Set([...current].filter((id) => live.has(id)));
+  if (kept.size === current.size) return;
+  subagentsCollapsedAtom(kept);
+  storeSubagentsCollapsed(kept);
 }
 
 // Atoms the app's render effect must subscribe to.

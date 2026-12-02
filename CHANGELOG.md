@@ -23,7 +23,7 @@
     - The import gate (breaking, experimental tier): `import`/`export` statements and dynamic `import(...)` in a script are refused before the child spawns, with an actionable error ("imports are not available in codemode; use tools.read/tools.exec"). The scan is syntax-level, so the word inside a string or comment runs clean, and a real syntax bug still reaches the runner's own located error.
     - The fenced jail pins `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`, so runs no longer pile ~85 KB of never-reusable bun transpiler cache into every run's scratch dir; leftover junk lives in `.bun` dirs under the codemode data dir.
 
-- **experimental - git workspace status in the webui.** Read-only git decorations in the workbench, like the editor you already know: it never stages, commits, or touches the repo. Opt in by adding `@experimental` to `extensionPaths` (keep `@extensions` in the list); the server needs git 2.11+ on its PATH, and without it everything looks exactly as before. Docs: `docs/experimental/git-status.md`.
+- **git workspace status in the webui.** Read-only git decorations in the workbench, like the editor you already know: it never stages, commits, or touches the repo. Shipped in the default extension set, on by default; the server needs git 2.11+ on its PATH, and without it everything looks exactly as before. Docs: `docs/git-status.md`.
     - A new extension polls `git status` per repo -- discovering repos nested under your configured workspace paths, bounded and deterministic -- and pushes snapshots over the websocket; nothing is polled or serialized while no client is connected.
     - The file tree pins a status letter (M / A / D / U / conflict / submodule) to the panel edge and tints the name; folder markers bubble up from their contents, and open tab labels take the status color. A marker means "reported changed"; absence never promises the file is clean.
     - The editor gutter marks your buffer against the last commit: a rail on changed lines and a marker where content was deleted, using git's own line identity (a trailing-newline edit marks exactly what git would mark).
@@ -37,6 +37,7 @@
     - `file://` links in markdown and the path header on tool calls now open the file in the workbench -- still gated by the server's path safety check -- instead of the browser chasing `file:`.
     - File attachment boxes in chat are syntax-highlighted.
     - Sidebar subagent rows: the label tints by status (accent means moving or needing attention, completed fades, failed reddens), and a "?" pill marks a row waiting on your answer.
+    - The Subagents section folds per card: collapsing one session's list no longer collapses the others, and the choice is remembered per session.
     - Clicking into a switched-to editor tab no longer jumps the view: the remounted viewport re-plants at its retained scroll position, and click-focus no longer teleports to the parked caret.
 
 **Full Changelog**: https://github.com/devoidfury/hotdog/compare/v0.17.1...main

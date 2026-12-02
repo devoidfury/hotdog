@@ -2658,11 +2658,42 @@ describe("subagents sidebar and main-view transcript", () => {
     await tick();
     expect(el(".subagents-section").getAttribute("class")).toContain("collapsed");
     expect(el(`#subagents-toggle-${SID}`).getAttribute("aria-expanded")).toBe("false");
-    expect(store.get("hotdog.subagentsCollapsed")).toBe("1");
+    expect(store.get("hotdog.subagentsCollapsed")).toBe(JSON.stringify([SID]));
     el(`#subagents-toggle-${SID}`).click();
     await tick();
     expect(el(".subagents-section").getAttribute("class")).not.toContain("collapsed");
-    expect(store.get("hotdog.subagentsCollapsed")).toBe("0");
+    expect(store.get("hotdog.subagentsCollapsed")).toBe("[]");
+  });
+
+  it("cards fold independently; the store carries only the collapsed sids", async () => {
+    ws.fireMessage({ type: "sessions", sessions: [sessionRow, { ...sessionRow, id: "s-mgr-2" }] });
+    ws.fireMessage({ type: "taskList", tasks: [task(), task({ taskId: "task-2", sessionId: "s-mgr-2" })] });
+    await tick();
+    expect(els(".subagents-section")).toHaveLength(2);
+    el(`#subagents-toggle-${SID}`).click();
+    await tick();
+    // Card A folds; card B never moves with it.
+    expect(el(`#subagent-list-${SID}`).parentElement!.getAttribute("class")).toContain("collapsed");
+    expect(el("#subagent-list-s-mgr-2").parentElement!.getAttribute("class")).not.toContain("collapsed");
+    expect(el(`#subagents-toggle-${SID}`).getAttribute("aria-expanded")).toBe("false");
+    expect(el("#subagents-toggle-s-mgr-2").getAttribute("aria-expanded")).toBe("true");
+    expect(store.get("hotdog.subagentsCollapsed")).toBe(JSON.stringify([SID]));
+    // B folds too; releasing A leaves only B behind.
+    el("#subagents-toggle-s-mgr-2").click();
+    await tick();
+    expect(store.get("hotdog.subagentsCollapsed")).toBe(JSON.stringify([SID, "s-mgr-2"]));
+    el(`#subagents-toggle-${SID}`).click();
+    await tick();
+    expect(el(`#subagents-toggle-${SID}`).getAttribute("aria-expanded")).toBe("true");
+    expect(el("#subagents-toggle-s-mgr-2").getAttribute("aria-expanded")).toBe("false");
+    expect(store.get("hotdog.subagentsCollapsed")).toBe('["s-mgr-2"]');
+    // Card B's card going away prunes its stored mark; the sidebar returns
+    // to the one-card fixture the sections below expect.
+    ws.fireMessage({ type: "sessions", sessions: [sessionRow] });
+    await tick();
+    expect(store.get("hotdog.subagentsCollapsed")).toBe("[]");
+    ws.fireMessage({ type: "taskList", tasks: [task()] });
+    await tick();
   });
 
   it("clicking a row opens the transcript in the main view (history seeded)", async () => {

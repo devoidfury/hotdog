@@ -153,9 +153,9 @@ interface SidebarProps {
    *  card filters it to its own manager (null-parent tasks match no row and
    *  never render -- same scoping rule the retired strip enforced). */
   tasks: TaskInfoWire[];
-  /** Subagents-section collapse, shared across cards (view setting; the
-   *  feed only ever populates the attached manager anyway). */
-  subagentsCollapsed: boolean;
+  /** Subagents-section collapse, keyed by session id (each card folds on
+   *  its own; see layout-chrome.ts). */
+  subagentsCollapsed: ReadonlySet<string>;
   /** Wall clock for the rows' elapsed clocks (app ticks it once per second
    *  while any task is live; finished rows freeze on their own). */
   now: number;
@@ -172,7 +172,7 @@ interface SidebarProps {
    *  app builds the honest task action set on the shared ContextMenu
    *  machinery -- same open/positioning/focus path as the session/log rows). */
   onTaskMenu: (e: MouseEvent | KeyboardEvent, task: TaskInfoWire, rowEl: HTMLElement) => void;
-  onToggleSubagents: () => void;
+  onToggleSubagents: (sid: string) => void;
   onSessionMenu: (e: MouseEvent | KeyboardEvent, session: SessionInfo, rowEl: HTMLElement) => void;
   onLogMenu: (e: MouseEvent | KeyboardEvent, logId: string, rowEl: HTMLElement) => void;
   /** Search panel state + handlers (header magnifier toggles `open`). */
@@ -724,9 +724,9 @@ export function Sidebar(p: SidebarProps) {
                 sid={s.id}
                 tasks={board}
                 now={p.now}
-                collapsed={p.subagentsCollapsed}
+                collapsed={p.subagentsCollapsed.has(s.id)}
                 viewedSessionId={viewedSubjectId}
-                onToggle={p.onToggleSubagents}
+                onToggle={() => p.onToggleSubagents(s.id)}
                 onOpenTask={p.onOpenTask}
                 onTaskMenu={p.onTaskMenu}
               />
@@ -844,9 +844,9 @@ export function Sidebar(p: SidebarProps) {
                 sid={log.id}
                 tasks={log.subagents}
                 now={p.now}
-                collapsed={p.subagentsCollapsed}
+                collapsed={p.subagentsCollapsed.has(log.id)}
                 viewedSessionId={viewedSubjectId}
-                onToggle={p.onToggleSubagents}
+                onToggle={() => p.onToggleSubagents(log.id)}
                 onOpenTask={p.onOpenTask}
                 onTaskMenu={p.onTaskMenu}
               />

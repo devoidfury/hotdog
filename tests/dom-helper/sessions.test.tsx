@@ -51,7 +51,7 @@ const noop = (): void => {};
 // Search closed by default; individual search tests override `search`.
 const CLOSED_SEARCH = { open: false, query: "", pending: false, results: null } as const;
 
-function mountSidebar(container: Element, opts: { sessions?: SessionInfo[]; logs?: LogInfo[]; working?: Map<string, boolean>; pinned?: Set<string>; search?: SearchState; logsCollapsed?: boolean; tasks?: TaskInfoWire[]; subagentsCollapsed?: boolean; now?: number; activeSessionId?: string | null; activeLogId?: string | null }): Mounted {
+function mountSidebar(container: Element, opts: { sessions?: SessionInfo[]; logs?: LogInfo[]; working?: Map<string, boolean>; pinned?: Set<string>; search?: SearchState; logsCollapsed?: boolean; tasks?: TaskInfoWire[]; subagentsCollapsed?: ReadonlySet<string>; now?: number; activeSessionId?: string | null; activeLogId?: string | null }): Mounted {
   return mount(
     <Sidebar
       sessions={opts.sessions ?? []}
@@ -68,7 +68,7 @@ function mountSidebar(container: Element, opts: { sessions?: SessionInfo[]; logs
       logsMin={96}
       logsMax={450}
       tasks={opts.tasks ?? []}
-      subagentsCollapsed={opts.subagentsCollapsed ?? false}
+      subagentsCollapsed={opts.subagentsCollapsed ?? new Set()}
       now={opts.now ?? STAMP}
       onCreate={noop}
       onSwitch={noop}
@@ -482,7 +482,7 @@ describe("formatDateTime", () => {
 
 function mountInteractive(
   container: Element,
-  opts: { sessions?: SessionInfo[]; logs?: LogInfo[]; working?: Map<string, boolean>; pinned?: Set<string>; search?: SearchState; activeSessionId?: string | null; activeLogId?: string | null; tasks?: TaskInfoWire[]; subagentsCollapsed?: boolean; now?: number },
+  opts: { sessions?: SessionInfo[]; logs?: LogInfo[]; working?: Map<string, boolean>; pinned?: Set<string>; search?: SearchState; activeSessionId?: string | null; activeLogId?: string | null; tasks?: TaskInfoWire[]; subagentsCollapsed?: ReadonlySet<string>; now?: number },
   calls: string[],
 ): Mounted {
   return mount(
@@ -501,14 +501,14 @@ function mountInteractive(
       logsMin={96}
       logsMax={450}
       tasks={opts.tasks ?? []}
-      subagentsCollapsed={opts.subagentsCollapsed ?? false}
+      subagentsCollapsed={opts.subagentsCollapsed ?? new Set()}
       now={opts.now ?? STAMP}
       onCreate={() => calls.push("create")}
       onSwitch={(id) => calls.push(`switch:${id}`)}
       onCancel={(id) => calls.push(`cancel:${id}`)}
       onViewLog={(id) => calls.push(`view:${id}`)}
       onOpenTask={(id) => calls.push(`openTask:${id}`)}
-      onToggleSubagents={() => calls.push("toggleSubagents")}
+      onToggleSubagents={(sid) => calls.push(`toggleSubagents:${sid}`)}
       onSessionMenu={(_e, s) => calls.push(`sessionMenu:${s.id}`)}
       onLogMenu={(_e, id) => calls.push(`logMenu:${id}`)}
       onTaskMenu={(_e, t) => calls.push(`taskMenu:${t.taskId}`)}
@@ -979,19 +979,19 @@ describe("Subagents section", () => {
     }
   });
 
-  it("collapse hides the rows, flips the chevron, and routes to onToggleSubagents", () => {
+  it("collapse hides the rows, flips the chevron, and routes the card id to onToggleSubagents", () => {
     const calls: string[] = [];
     const root = renderInteractive(
       { sessions: [liveSession()], tasks: [subTask({ taskId: "c#1" })] },
       calls,
     );
     clickable(root, `#subagents-toggle-${FULL_ID}`).click();
-    expect(calls).toEqual(["toggleSubagents"]);
+    expect(calls).toEqual([`toggleSubagents:${FULL_ID}`]);
     // Collapsed rendering (the app drives the prop; mount again to see it).
     const folded = render({
       sessions: [liveSession()],
       tasks: [subTask({ taskId: "c#1" })],
-      subagentsCollapsed: true,
+      subagentsCollapsed: new Set([FULL_ID]),
     });
     expect(folded.querySelector(".subagents-section")!.getAttribute("class")).toContain("collapsed");
     expect(folded.querySelector(`#subagents-toggle-${FULL_ID}`)!.getAttribute("aria-expanded")).toBe("false");
@@ -1000,6 +1000,38 @@ describe("Subagents section", () => {
     // must remain operable): aria-controls still points at the list.
     expect(folded.querySelector(".subagents-header")).toBeTruthy();
     expect(folded.querySelector("#subagent-list-" + FULL_ID)).toBeTruthy();
+  });
+
+  it("each card folds on its own: the toggle carries the card id and the set renders per card", () => {
+    const calls: string[] = [];
+    const root = renderInteractive(
+      {
+        sessions: [liveSession(), liveSession({ id: "s-other" })],
+        tasks: [subTask({ taskId: "a#1" }), subTask({ taskId: "b#1", sessionId: "s-other" })],
+      },
+      calls,
+    );
+    expect(root.querySelectorAll(".subagents-section")).toHaveLength(2);
+    // Card A's chevron names card A; card B is never folded into it.
+    clickable(root, `#subagents-toggle-${FULL_ID}`).click();
+    expect(calls).toEqual([`toggleSubagents:${FULL_ID}`]);
+    calls.length = 0;
+    clickable(root, "#subagents-toggle-s-other").click();
+    expect(calls).toEqual(["toggleSubagents:s-other"]);
+    // Per-card rendering: membership folds one section, the other stays open.
+    const folded = render({
+      sessions: [liveSession(), liveSession({ id: "s-other" })],
+      tasks: [subTask({ taskId: "a#1" }), subTask({ taskId: "b#1", sessionId: "s-other" })],
+      subagentsCollapsed: new Set([FULL_ID]),
+    });
+    const sections = Array.from(folded.querySelectorAll(".subagents-section"));
+    const of = (sid: string): Element =>
+      sections.find((s) => s.querySelector(`#subagent-list-${sid}`))!;
+    expect(of(FULL_ID).getAttribute("class")).toContain("collapsed");
+    expect(of("s-other").getAttribute("class")).not.toContain("collapsed");
+    // The disclosure grammar tracks the per-card state.
+    expect(of(FULL_ID).querySelector(".subagents-toggle")!.getAttribute("aria-expanded")).toBe("false");
+    expect(of("s-other").querySelector(".subagents-toggle")!.getAttribute("aria-expanded")).toBe("true");
   });
 
   it("row clicks route the task id to onOpenTask; the viewed row carries the active mark", () => {
@@ -1504,10 +1536,10 @@ describe("Cold-row Subagents section", () => {
     expect(root.querySelectorAll(".log-item")).toHaveLength(2);
   });
 
-  it("collapses with the shared flag like every other section", () => {
+  it("collapses on its own id like every other section", () => {
     const root = render({
       logs: [coldLog({ id: "cold-mgr", subagents: [durableRow({ taskId: "run:one#1" })] })],
-      subagentsCollapsed: true,
+      subagentsCollapsed: new Set(["cold-mgr"]),
     });
     expect(root.querySelector(".subagents-section")!.getAttribute("class")).toContain("collapsed");
     // Hidden, not unmounted: the list keeps its slot (the live idiom).

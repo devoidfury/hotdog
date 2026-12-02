@@ -1,22 +1,16 @@
-# Git status (experimental)
+# Git status
 
 Read-only git status in the webui: badges on the file tree, a tone on open-tab
 labels, and change marks in the editor gutter, like the decorations you know from
 VS Code. Read-only means read-only: it never stages, commits, or runs anything
 that touches your repo.
 
-## Turning it on
+## Running it
 
-Experimental extensions are not loaded by default. In your `defaults.json`:
-
-```json
-{ "extensionPaths": ["@extensions", "@experimental"] }
-```
-
-Keep `@extensions` in the list (the setting replaces the default, it does not
-append). Then start `hotdog webui`. The server needs git 2.11 or newer on its
-PATH; if git is missing or too old, the extension stays out of the way entirely
-and the webui looks exactly like it did before.
+This extension ships in the default `@extensions` set and is on by default;
+there is nothing to enable. The server needs git 2.11 or newer on its PATH; if
+git is missing or too old, the extension stays out of the way entirely and the
+webui looks exactly like it did before.
 
 Two settings, both under `gitStatus` (see also [config-reference.md](../config-reference.md)):
 

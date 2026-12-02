@@ -258,7 +258,7 @@ what computes it, and without touching the HTTP surface at all". It exists becau
 client is one statically bundled module graph: an extension ships no client code, so every
 UI affordance is core code that stays *dormant* until a provider shows up. Worked example
 throughout: `workspaceStatus` (the file-tree/tab/gutter status feature; its provider is
-`src/experimental/git-status/`).
+`src/extensions/git-status/`).
 
 1. **Define the seam in the wire-owning core extension, not in the provider.** A service-name
    const plus a TypeScript interface, phrased in UI vocabulary and naming nothing upstream:

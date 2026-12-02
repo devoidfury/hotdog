@@ -25,8 +25,8 @@ import {
   FORCE_REFRESH_MIN_MS,
   BACKOFF_AFTER_UNCHANGED,
   BACKOFF_MAX_MS,
-} from "@experimental/git-status/snapshot.ts";
-import { decodeText, runGit as realRunGit, type GitResult, RunGit } from "@experimental/git-status/git.ts";
+} from "@extensions/git-status/snapshot.ts";
+import { decodeText, runGit as realRunGit, type GitResult, RunGit } from "@extensions/git-status/git.ts";
 
 const TMP = mkdtempSync(join(TMP_PARENT, "hotdog-gs-poller-"));
 

@@ -1381,7 +1381,7 @@ Env gate for the codemode `exec` tool (the argv-only program spawn; see the exte
 
 ### `gitStatus`
 
-[Git Status](../src/experimental/git-status) -- **Experimental**: not loaded by default; add `@experimental` to `extensionPaths` (keeping `@extensions` too -- the setting replaces the default). Read-only git decorations in the webui: file-tree badges, tab-label tones, and editor gutter marks. Marker vocabulary, gutter semantics, and limitations: [docs/experimental/git-status.md](experimental/git-status.md).
+[Git Status](../src/extensions/git-status) -- shipped in the default `@extensions` set, on by default (`gitStatus.enabled`); the server needs git 2.11+ on its PATH and degrades to the plain webui without it. Read-only git decorations in the webui: file-tree badges, tab-label tones, and editor gutter marks. Marker vocabulary, gutter semantics, and limitations: [docs/git-status.md](git-status.md).
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|

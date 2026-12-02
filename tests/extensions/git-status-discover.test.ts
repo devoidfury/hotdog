@@ -15,8 +15,8 @@ import {
   discoverRepos,
   owningRepo,
   walkUpToGitRoot,
-} from "@experimental/git-status/discover.ts";
-import { runGit, decodeText, type GitResult, type RunGit } from "@experimental/git-status/git.ts";
+} from "@extensions/git-status/discover.ts";
+import { runGit, decodeText, type GitResult, type RunGit } from "@extensions/git-status/git.ts";
 import { logger } from "@utils/logger.ts";
 
 const suite = Bun.which("git") !== null ? describe : describe.skip;

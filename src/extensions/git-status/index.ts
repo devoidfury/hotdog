@@ -1,4 +1,4 @@
-// Git Status Extension (experimental)
+// Git Status Extension
 //
 // Registers the optional `workspaceStatus` push service
 // (src/extensions/websocket/workspace-status.ts): the polled status snapshot

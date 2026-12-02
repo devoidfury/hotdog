@@ -23,6 +23,14 @@ describe("discoverExtensionsInDir", async () => {
     expect(result.length).toBeGreaterThan(0);
   });
 
+  it("ships git-status in the default @extensions set", async () => {
+    // Promoted from the @experimental tier: discovery of the default set
+    // alone must find it (the enabled:false filter lives in git-status-boot).
+    const { resolveExtensionPath } = await import("@core/extensions/extensions.ts");
+    const result = await discoverExtensionsInDir(resolveExtensionPath("@extensions"));
+    expect(result.map((ext) => ext.name)).toContain("git-status");
+  });
+
   it("each discovered extension has required fields", async () => {
     const { resolveExtensionPath } = await import("@core/extensions/extensions.ts");
     const result = await discoverExtensionsInDir(resolveExtensionPath("@extensions"));

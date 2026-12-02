@@ -3,7 +3,7 @@
   "provides": [],
   "services": { "workspaceStatus": [] },
   "loadOrder": 5,
-  "description": "Read-only git workspace status for the webui: a status snapshot pushed over the websocket, plus oid-gated HEAD-blob reads (experimental; opt in by adding @experimental to extensionPaths)",
+  "description": "Read-only git workspace status for the webui: a status snapshot pushed over the websocket, plus oid-gated HEAD-blob reads. Ships in the default extension set, on by default; needs git 2.11+ on the server's PATH and degrades silently without it",
   "configSchema": {
     "gitStatus": {
       "type": "object",

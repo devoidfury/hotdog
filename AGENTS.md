@@ -116,4 +116,4 @@ All error catches must use `formatError()` from `src/core/error.ts`:
 | `docs/config-live.md` | Live config application: what a settings-panel save does without restart, reply attestation, the restart-required list |
 | `docs/hook-lifecycle.md` | Hook system lifecycle and extension registration patterns |
 | `docs/machine-rpc.md` | Machine interface: `hotdog rpc` JSONL protocol + one-shot `--json-events` |
-| `docs/experimental/git-status.md` | Experimental git-status extension: webui workspace-status badges/tab tones/gutter marks, the vocabulary, and the known limitations |
+| `docs/git-status.md` | git-status extension: webui workspace-status badges/tab tones/gutter marks, the vocabulary, and the known limitations |

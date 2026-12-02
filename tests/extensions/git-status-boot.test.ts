@@ -23,8 +23,8 @@ import {
   create as createGitStatus,
   probeGitVersion,
   supportsPorcelainV2,
-} from "@experimental/git-status/index.ts";
-import type { GitResult, RunGit } from "@experimental/git-status/git.ts";
+} from "@extensions/git-status/index.ts";
+import type { GitResult, RunGit } from "@extensions/git-status/git.ts";
 
 const TMP = mkdtempSync(join(TMP_PARENT, "hotdog-gs-boot-"));
 afterAll(() => rmSync(TMP, { recursive: true, force: true }));
@@ -160,8 +160,8 @@ describe("git absent => nothing registers", () => {
     // Bun.which resolves against the environment captured at process start, so
     // the honest empty-PATH proof spawns the shipped module in a child.
     const script = `
-      import { create } from "@experimental/git-status/index.ts";
-      import { runGit } from "@experimental/git-status/git.ts";
+      import { create } from "@extensions/git-status/index.ts";
+      import { runGit } from "@extensions/git-status/git.ts";
       const seen = [];
       const counting = async (argv) => { seen.push(argv); return runGit(argv); };
       const services = [];
@@ -210,8 +210,8 @@ describe("no-repo workspace (negative pin)", () => {
     mkdirSync(ws, { recursive: true });
     const SRC = join(import.meta.dir, "..", "..", "src");
     const script = `
-      import { create } from "${SRC}/experimental/git-status/index.ts";
-      import { runGit } from "${SRC}/experimental/git-status/git.ts";
+      import { create } from "${SRC}/extensions/git-status/index.ts";
+      import { runGit } from "${SRC}/extensions/git-status/git.ts";
       const seen = [];
       const counting = async (argv, opts) => { seen.push(argv); return runGit(argv, opts); };
       const reg = { entries: [], register(name, impl) { this.entries.push([name, impl]); } };

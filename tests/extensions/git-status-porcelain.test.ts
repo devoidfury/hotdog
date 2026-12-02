@@ -13,7 +13,7 @@
 // --untracked-files=all means "?" records are files only -- a "? dir/"
 // entry never appears (directory badges are derived client-side).
 import { describe, expect, test } from "bun:test";
-import { foldXy, parsePorcelainV2 } from "@experimental/git-status/porcelain.ts";
+import { foldXy, parsePorcelainV2 } from "@extensions/git-status/porcelain.ts";
 
 const NUL = "\u0000";
 

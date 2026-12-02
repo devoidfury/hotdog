@@ -15,10 +15,10 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TMP_PARENT } from "../mocks/io.ts";
-import { discoverRepos, owningRepo } from "@experimental/git-status/discover.ts";
-import { StatusEngine } from "@experimental/git-status/snapshot.ts";
+import { discoverRepos, owningRepo } from "@extensions/git-status/discover.ts";
+import { StatusEngine } from "@extensions/git-status/snapshot.ts";
 import type { WorkspaceStatusRepoWire, WorkspaceStatusEntryWire } from "@extensions/websocket/protocol.ts";
-import { decodeText, runGit } from "@experimental/git-status/git.ts";
+import { decodeText, runGit } from "@extensions/git-status/git.ts";
 
 const suite = Bun.which("git") !== null ? describe : describe.skip;
 

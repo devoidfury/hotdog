@@ -17,8 +17,8 @@ import { createWsMockWs } from "../mocks/websocket.ts";
 import { C2S, S2C } from "@extensions/websocket/protocol.ts";
 import { WORKSPACE_STATUS_SERVICE } from "@extensions/websocket/workspace-status.ts";
 import { routeMessage } from "@extensions/websocket/message-routing.ts";
-import { create as createGitStatus } from "@experimental/git-status/index.ts";
-import { runGit as realRunGit, decodeText, type GitResult, type RunGit } from "@experimental/git-status/git.ts";
+import { create as createGitStatus } from "@extensions/git-status/index.ts";
+import { runGit as realRunGit, decodeText, type GitResult, type RunGit } from "@extensions/git-status/git.ts";
 
 const TMP = mkdtempSync(join(TMP_PARENT, "hotdog-gs-ws-"));
 afterAll(() => rmSync(TMP, { recursive: true, force: true }));

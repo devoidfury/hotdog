@@ -111,6 +111,40 @@ const BLOCKED_RE = /^tool call blocked\b/i;
  */
 export const VALIDATION_REJECTION_PREFIX = "Parameter validation error:";
 
+/** The import gate's refusal (#runAdmitted): pinned phrase; names the two doors that DO exist. */
+export const IMPORT_GATE_ERROR =
+  "imports are not available in codemode; use tools.read/tools.exec (the script is a function body, not a module)";
+
+/**
+ * Syntax-level import scan. The script is compiled as an async function BODY:
+ * a static import/export there is illegal (throws), a dynamic import() parses.
+ * Body scan OK -> only a dynamic import can reject. Body THREW -> illegal
+ * import/export or a real syntax bug; rescan as a MODULE (statics legal) to tell
+ * them apart: imports/exports there -> reject; module also fails -> a real bug,
+ * pass through so the runner reports its located SyntaxError. `import` in a
+ * string/comment/identifier parses clean in both -> never flagged.
+ */
+function scanImportUse(code: string): string | null {
+  const transpiler = new Bun.Transpiler({ loader: "js" });
+  let bodyFailed = false;
+  try {
+    const body = transpiler.scan(`async function _f(){\n${code}\n}`);
+    // In body context only dynamic imports can appear (static ones throw).
+    if (body.imports.length > 0) return IMPORT_GATE_ERROR;
+  } catch {
+    bodyFailed = true;
+  }
+  if (!bodyFailed) return null;
+  // Body threw: illegal import/export, or a genuine syntax bug.
+  try {
+    const asModule = transpiler.scan(code);
+    if (asModule.imports.length > 0 || asModule.exports.length > 0) return IMPORT_GATE_ERROR;
+  } catch {
+    // Genuine syntax error -- let the runner surface the real, located one.
+  }
+  return null;
+}
+
 export type FenceLabel = "bwrap" | "seatbelt" | "absent";
 
 type KillReason = "timeout" | "cancelled" | "output-cap" | "protocol" | "done-grace";
@@ -615,6 +649,13 @@ export class CodemodeBridge {
         null,
       );
     }
+
+    // IMPORT GATE (pre-spawn): the script is a body, not a module -- the runner
+    // plane has no module graph; `import` would resolve in the RUNNER's world.
+    // Refuse the run with the real route (files via tools.read, programs via
+    // tools.exec). Syntax-level scan; runs AFTER the frame cap. See scanImportUse.
+    const importErr = scanImportUse(request.code);
+    if (importErr !== null) return refused(importErr, null);
 
     // Journal dir + jail scratch SUBDIR, HOST-side, before the plan: bwrap
     // bind sources must exist, and the journal must NOT sit in the bound dir

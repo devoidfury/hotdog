@@ -1,10 +1,16 @@
 // The shared diff util: the algorithm every kind "diff" display part renders
 // from (the webui's gutters and the terminal's ANSI block both call in here,
-// so the numbering contract is pinned once, here). The webui's own DOM/
-// posture suite lives in tests/extensions/webui-tool-block.test.tsx.
+// so the numbering contract is pinned once, here), plus the gutter-mark engine
+// `diffLineStatuses` (line model in its docstring; the git parity suite below
+// is its machine authority). The webui's own DOM/posture suite lives in
+// tests/extensions/webui-tool-block.test.tsx.
 
-import { describe, it, expect } from "bun:test";
-import { addOnlyDiffLines, computeDiffLines, MAX_DIFF_LINES, diffStat } from "@utils/diff.ts";
+import { afterAll, describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { addOnlyDiffLines, computeDiffLines, MAX_DIFF_LINES, diffLineStatuses, diffStat } from "@utils/diff.ts";
+import type { GutterMark } from "@utils/diff.ts";
 
 describe("computeDiffLines", () => {
   it("trims the common prefix/suffix and bookends the change with one context row per side", () => {
@@ -124,4 +130,173 @@ describe("diffStat", () => {
     const capped = computeDiffLines("x", Array.from({ length: 12 }, (_, i) => `n${i}`).join("\n"), 5);
     expect(diffStat(capped)).toEqual({ add: 5, del: 1 });
   });
+});
+
+describe("diffLineStatuses", () => {
+  // Line model (the whole-file gutter contract): the diff runs on
+  // lines-with-terminators, so "b" and "b\n" are different lines; the returned
+  // array is indexed by the house split (newText.split("\n")), and its phantom
+  // final row carries only a deleted-before anchor, never added/modified.
+  it("marks an insertion `added` and leaves every other row (incl. the phantom) null", () => {
+    expect(diffLineStatuses("a\nb\nc\n", "a\nb\nNEW\nc\n")).toEqual([null, null, "added", null, null]);
+    expect(diffLineStatuses("a\nb\nc\n", "NEW\na\nb\nc\n")).toEqual(["added", null, null, null, null]);
+    expect(diffLineStatuses("a\nb\nc\n", "a\nb\nc\nNEW\n")).toEqual([null, null, null, "added", null]);
+  });
+
+  it("marks a content change `modified`", () => {
+    expect(diffLineStatuses("a\nb\nc\n", "a\nB\nc\n")).toEqual([null, "modified", null, null]);
+  });
+
+  it("anchors deletions as zero-width `deleted-before` marks: top, middle, and EOF", () => {
+    // Top of file: the anchor sits on row 0 (the unified `+0,0` posture).
+    expect(diffLineStatuses("a\nb\nc\n", "b\nc\n")).toEqual(["deleted-before", null, null]);
+    // Middle: between new lines 1 and 2 (the `+1,0` posture).
+    expect(diffLineStatuses("a\nb\nc\n", "a\nc\n")).toEqual([null, "deleted-before", null]);
+    // EOF: the phantom row carries the anchor (the `+2,0` posture, and the
+    // reason the phantom row exists in this array at all).
+    expect(diffLineStatuses("a\nb\nc\n", "a\nb\n")).toEqual([null, null, "deleted-before"]);
+    // Without the phantom there is no EOF anchor to speak of: dropping the
+    // last line's terminator modifies the last real line ("b\n" != "b").
+    expect(diffLineStatuses("a\nb\nc", "a\nb")).toEqual([null, "modified"]);
+  });
+
+  it("treats a trailing-newline-only edit as a modification of the last real line (never an added phantom row)", () => {
+    // "b" and "b\n" are different lines, so the mark lands on the real line,
+    // the phantom row (index 2) stays null.
+    expect(diffLineStatuses("a\nb", "a\nb\n")).toEqual([null, "modified", null]);
+    expect(diffLineStatuses("a\nb\n", "a\nb")).toEqual([null, "modified"]);
+    expect(diffLineStatuses("a\nb\nc", "a\nb\nc\n")).toEqual([null, null, "modified", null]);
+  });
+
+  it("marks every row of a both-sides region `modified` (git's -U0: +B,0 only for a pure delete)", () => {
+    expect(diffLineStatuses("a\nb\n", "x\ny\n")).toEqual(["modified", "modified", null]);
+    // One run of two deletes replaced by three lines: all three rows modified.
+    expect(diffLineStatuses("a\nb\nc\nd\n", "a\nX\nB\nY\nd\n")).toEqual([null, "modified", "modified", "modified", null, null]);
+  });
+
+  it("handles the empty extremes: empty-vs-empty, emptied file, content from empty", () => {
+    expect(diffLineStatuses("", "")).toEqual([null]);
+    expect(diffLineStatuses("a\nb\n", "")).toEqual(["deleted-before"]);
+    expect(diffLineStatuses("", "a\n")).toEqual(["added", null]);
+    expect(diffLineStatuses("a", "")).toEqual(["deleted-before"]);
+  });
+
+  it("returns all-null for an identical pair and keeps the house row count exactly", () => {
+    for (const text of ["a\nb\nc\n", "a\nb", "", "\n", "solo"]) {
+      expect(diffLineStatuses(text, text)).toEqual(new Array(text.split("\n").length).fill(null));
+    }
+  });
+
+  it("degrades to a coarse all-modified middle past the frontier budget, never a hang", () => {
+    // Alternating keep/replace over 400 pairs: edit distance 800, past the
+    // budget on purpose. The precise shape would null out every keep row; the
+    // degraded answer marks the whole middle. The prefix row c0 (trimmed
+    // before the search) and the phantom row stay honest nulls.
+    const oldT = Array.from({ length: 400 }, (_, i) => `c${i}\nx${i}\n`).join("");
+    const newT = Array.from({ length: 400 }, (_, i) => `c${i}\ny${i}\n`).join("");
+    const marks = diffLineStatuses(oldT, newT);
+    expect(marks).toHaveLength(801);
+    expect(marks[0]).toBe(null);
+    expect(marks.slice(1, 800).every((m) => m === "modified")).toBe(true);
+    expect(marks[800]).toBe(null);
+  });
+
+  it("measures the budget in edit distance, not file size: a big cheap diff stays precise", () => {
+    const base = Array.from({ length: 8000 }, (_, i) => `line ${i}`).join("\n");
+    const edited = base.replace("line 4000", "LINE four thousand");
+    const marks = diffLineStatuses(base + "\n", edited + "\n");
+    expect(marks.filter((m) => m === "modified")).toEqual(["modified"]);
+    expect(marks.indexOf("modified")).toBe(4000);
+  });
+});
+
+// The machine authority: same file pair through REAL git in a temp repo, and
+// the gutter marks must agree with `git diff HEAD --no-ext-diff --no-textconv
+// -U0` hunk headers (git's grammar: counts omitted when 1, `+B,0` =
+// the deleted anchor after new line B with B=0 for top of file, `@@ -0,0 +A,K
+// @@` for a pure add). With the HEAD rev: a no-rev diff is worktree-vs-index.
+// When our implementation disagrees with git on a common shape, the
+// implementation is wrong; the oracle never moves.
+const gitSuite = Bun.which("git") !== null ? describe : describe.skip;
+
+const tmpRoots: string[] = [];
+afterAll(() => {
+  for (const root of tmpRoots) rmSync(root, { recursive: true, force: true });
+});
+
+// User/global config out of the picture (autocrlf, diff.external, textconv
+// attributes): the oracle compares line bytes, nothing else. Identity via -c.
+const GIT_ENV = { ...process.env, HOME: "/nonexistent", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
+
+function git(cwd: string, ...args: string[]): string {
+  const r = Bun.spawnSync({ cmd: ["git", ...args], cwd, env: GIT_ENV, stdout: "pipe", stderr: "pipe" });
+  if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`);
+  return r.stdout.toString();
+}
+
+function commitAll(cwd: string, message: string): void {
+  git(cwd, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", message);
+}
+
+/**
+ * `git diff -U0` hunk headers -> the gutter marks git claims, on the same line
+ * model `diffLineStatuses` documents (house rows, clamped EOF anchor).
+ */
+function marksFromHunkHeaders(patch: string, newText: string): (GutterMark | null)[] {
+  const rows = newText.split("\n");
+  const marks: (GutterMark | null)[] = new Array(rows.length).fill(null);
+  for (const line of patch.split("\n")) {
+    const h = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (!h) continue; // body lines and the funcname suffix ride past the grammar
+    const n = h[2] === undefined ? 1 : Number(h[2]);
+    const b = Number(h[3]);
+    const k = h[4] === undefined ? 1 : Number(h[4]);
+    if (k === 0) marks[Math.min(b, rows.length - 1)] = "deleted-before";
+    else for (let i = b - 1; i < Math.min(b - 1 + k, rows.length); i++) marks[i] = n === 0 ? "added" : "modified";
+  }
+  return marks;
+}
+
+function expectParityWithGit(tag: string, baseText: string, worktreeText: string): void {
+  const dir = mkdtempSync(join(tmpdir(), `diff-parity-${tag}-`));
+  tmpRoots.push(dir);
+  git(dir, "init", "-b", "main");
+  git(dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "seed");
+  writeFileSync(join(dir, "f"), baseText);
+  git(dir, "add", "f");
+  commitAll(dir, "baseline");
+  writeFileSync(join(dir, "f"), worktreeText);
+  const patch = git(dir, "diff", "HEAD", "--no-ext-diff", "--no-textconv", "-U0", "--", "f");
+  const headBlob = git(dir, "show", "HEAD:f");
+  expect(diffLineStatuses(headBlob, worktreeText)).toEqual(marksFromHunkHeaders(patch, worktreeText));
+}
+
+gitSuite("diffLineStatuses vs real git -U0 hunk headers", () => {
+  const shapes: [string, string, string][] = [
+    ["single-add", "alpha\nbravo\ncharlie\n", "alpha\nbravo\nNEW\ncharlie\n"],
+    ["single-add-top", "alpha\nbravo\ncharlie\n", "NEW\nalpha\nbravo\ncharlie\n"],
+    ["single-modify", "alpha\nbravo\ncharlie\n", "alpha\nBRAVO\ncharlie\n"],
+    ["delete-first", "alpha\nbravo\ncharlie\n", "bravo\ncharlie\n"],
+    ["delete-middle", "alpha\nbravo\ncharlie\n", "alpha\ncharlie\n"],
+    ["delete-last", "alpha\nbravo\ncharlie\n", "alpha\nbravo\n"],
+    ["delete-last-no-newline", "alpha\nbravo\ncharlie", "alpha\nbravo\n"],
+    ["drop-trailing-newline-and-last-line", "alpha\nbravo\ncharlie", "alpha\nbravo"],
+    ["delete-only-line-no-newline", "alpha", ""],
+    ["trailing-newline-only", "alpha\nbravo", "alpha\nbravo\n"],
+    ["drop-trailing-newline", "alpha\nbravo\n", "alpha\nbravo"],
+    ["add-trailing-newline-keeps-edit", "alpha\nbravo\ncharlie", "alpha\nbravo\ncharlie\nNEW\n"],
+    ["file-emptied", "alpha\nbravo\ncharlie\n", ""],
+    ["multi-hunk-modify", "a\nb\nc\nd\ne\nf\ng\n", "a\nB\nc\nd\ne\nF\ng\n"],
+    ["multi-hunk-deletes", "a\nb\nc\nd\ne\nf\ng\nh\n", "b\nd\nf\ng\nh\n"],
+    ["both-sides-region", "a\nb\nc\nd\n", "a\nX\nB\nY\nd\n"],
+    ["replace-everything", "a\nb\n", "x\ny\n"],
+    ["crlf-modify", "a\r\nb\r\nc\r\n", "a\r\nB\r\nc\r\n"],
+    ["crlf-add", "a\r\nb\r\n", "a\r\nNEW\r\nb\r\n"],
+    ["crlf-drop-trailing-newline", "a\r\nb\r\n", "a\r\nb"],
+  ];
+  for (const [tag, before, after] of shapes) {
+    it(`agrees with git on the ${tag} shape`, () => {
+      expectParityWithGit(tag, before, after);
+    });
+  }
 });

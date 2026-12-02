@@ -12,7 +12,7 @@
 // claim here is the shipped path end to end (discover -> status -> snapshot
 // -> issued-oid blob reads).
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TMP_PARENT } from "../mocks/io.ts";
 import { discoverRepos, owningRepo } from "@extensions/git-status/discover.ts";
@@ -28,7 +28,10 @@ afterAll(() => {
 });
 
 function tmpTagged(tag: string): string {
-  const dir = mkdtempSync(join(TMP_PARENT, `gs-matrix-${tag}-`));
+  // realpath the fresh dir: macOS TMP_PARENT (/tmp) is a symlink to
+  // /private/tmp and git canonicalizes --show-toplevel, so byte-exact joins
+  // against fixture paths need canonical inputs (identity on Linux).
+  const dir = realpathSync(mkdtempSync(join(TMP_PARENT, `gs-matrix-${tag}-`)));
   tmpRoots.push(dir);
   return dir;
 }

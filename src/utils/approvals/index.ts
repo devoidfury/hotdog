@@ -1,11 +1,16 @@
 // Tool-call -> approval targets, for the user-gate approvals layer.
 //
-// `extractTargets` knows three things and nothing else:
-//   1. bash, whose command line goes through ./bash.ts (triage, not parsing);
-//   2. a handful of hotdog tools whose interesting argument has a name (`fetch.url`, `web_search.query`),
-//      and the two model-authored-code cases whose script IS the target (`agent_browser` evaluate, `codemode`);
-//   3. the path-shaped-parameter heuristic -- any tool with `path`, `paths`, `file_path`, `filePath`, `dir` or `directory` argument is a file tool,
-//      makes some MCP/extension file tools recognized too.
+// `extractTargets` knows four things and nothing else:
+//   1. SHELL calls -- a tool with a shellCall descriptor. Text shape goes through ./bash.ts; argv
+//      shape (program/args/env per the descriptor's commandParam/argsParam/envParam) through
+//      parseArgvCall. Both share bash's vocab, so bash-anchored rules decide every shell door.
+//   2. hotdog tools whose interesting argument has a name (`fetch.url`, `web_search.query`), plus
+//      the two model-authored-code cases whose script IS the target (`agent_browser` evaluate, codemode).
+//   3. the path-param heuristic -- `path`/`paths`/`file_path`/`filePath`/`dir`/`directory` -> file tool.
+//   4. tools declared via userGate.tools get their named params as targets.
+//
+// A shellCall descriptor resolves: userGate.shellTools overlay (glob, first match) >
+// registry metadata (getMetadata(name)?.shellCall, via readShellCall) > built-in bash.
 //
 // A call none of that covers is UNRECOGNIZED, which rules.ts turns into an ask unless an allow entry names the tool.
 //
@@ -13,7 +18,8 @@
 
 import { resolve as resolveAbs } from "node:path";
 import type { Workspace } from "@utils/workspace.ts";
-import { parseCommandline } from "./bash.ts";
+import type { ShellCallSpec } from "@core/extensions/tool-registry.ts";
+import { parseCommandline, parseArgvCall } from "./bash.ts";
 import { matchesGlob, flagShadowTarget } from "./rules.ts";
 import type { ApprovalCall, ApprovalRules, ApprovalTarget } from "./rules.ts";
 
@@ -27,8 +33,36 @@ const PATH_PARAM_NAMES = new Set([
   "directory",
 ]);
 
-/** Tool whose arguments are a shell command line. */
-const SHELL_TOOLS = new Set(["bash"]);
+/** Built-in shell entries: recognized with no registry (test doubles, bare cores).
+ *  Registry metadata and the overlay outrank this table. */
+const BUILTIN_SHELL_CALLS: Record<string, ShellCallSpec> = {
+  bash: { shape: "text", commandParam: "command" },
+};
+
+/** Spawn-gated doors: no env shadow (the tool's own allowlist is the gate). */
+const EMPTY_ENV_SHADOWS: ReadonlySet<string> = new Set<string>();
+
+/** Reads a tool's shell descriptor off the registry (getMetadata, like the display
+ *  hints). Absent registry/metadata reads as "not a shell". */
+export type ShellCallReader = (toolName: string) => ShellCallSpec | undefined;
+
+/** Resolve the descriptor for one tool: overlay > registry > built-in. */
+export function resolveShellCall(
+  toolName: string,
+  rules: ApprovalRules,
+  readShellCall?: ShellCallReader,
+): ShellCallSpec | undefined {
+  for (const entry of rules.shellTools) {
+    if (matchesGlob(entry.glob, toolName)) return entry;
+  }
+  const declared = readShellCall?.(toolName);
+  if (declared && (declared.shape === "text" || declared.shape === "argv")) return declared;
+  // Own-key only: a tool named like an Object.prototype member ("toString")
+  // must not resolve to the inherited Function and read as a shell call.
+  return Object.hasOwn(BUILTIN_SHELL_CALLS, toolName)
+    ? BUILTIN_SHELL_CALLS[toolName]
+    : undefined;
+}
 
 /** Hotdog tools whose value of interest is not a path. */
 const VALUE_PARAM_BY_TOOL: Record<string, string[]> = {
@@ -75,39 +109,20 @@ function pathTargets(workspace: Workspace, values: unknown, param: string): Appr
  * Build the approval view of one tool call.
  *
  * @param args - the call's arguments, already JSON-parsed by the caller.
+ * @param readShellCall - optional registry read for shellCall metadata
+ *   (resolution: userGate.shellTools overlay > this reader > built-in bash).
  */
 export function extractTargets(
   toolName: string,
   args: Record<string, unknown>,
   workspace: Workspace,
   rules: ApprovalRules,
+  readShellCall?: ShellCallReader,
 ): ApprovalCall {
-  const declared = declaredParams(toolName, rules);
-  const valueParams = VALUE_PARAM_BY_TOOL[toolName] ?? [];
-  const argNames = Object.keys(args);
-  const heuristicPaths = argNames.filter(isPathLikeParam);
-
-  const recognized =
-    SHELL_TOOLS.has(toolName) ||
-    valueParams.length > 0 ||
-    heuristicPaths.length > 0 ||
-    declared.length > 0;
-
-  if (SHELL_TOOLS.has(toolName)) {
-    const command = args.command ?? args.cmd;
-    if (typeof command !== "string") {
-      return { tool: toolName, recognized, targets: [], bailReason: "no command string to inspect" };
-    }
-    const parsed = parseCommandline(command, workspace);
-    if (!parsed.ok) {
-      // The bail's carry rides along (analyzed segments, the bailing argv0,
-      // and the salvaged segment-start names for tokenizer-refused lines):
-      // deny rules can veto a call the analysis could not finish.
-      return { tool: toolName, recognized, targets: parsed.targets ?? [], bailReason: parsed.reason };
-    }
-    return { tool: toolName, recognized, targets: parsed.targets };
-  }
-
+  // The two model-authored-code cases are script-target cases, not shellCall
+  // cases: they answer first, so a greedy overlay glob (`*`) can never turn
+  // the script IS the target into a cmd/path fold and lose the
+  // bailOnToolAllow / envelope-key semantics that only a PARAM rule admits.
   // agent_browser's evaluate action runs model-authored JavaScript inside the
   // loaded page. A tool-level allow (`agent_browser`) was granted without that
   // consent surface, so it must not admit this call (bailOnToolAllow): the
@@ -151,6 +166,68 @@ export function extractTargets(
       call.bailReason = "codemode was called with no code string to inspect";
     }
     return call;
+  }
+
+  const shellSpec = resolveShellCall(toolName, rules, readShellCall);
+  const declared = declaredParams(toolName, rules);
+  // Own-key, same guard as the shell table: an inherited member is not a
+  // value-param declaration.
+  const valueParams =
+    (Object.hasOwn(VALUE_PARAM_BY_TOOL, toolName) ? VALUE_PARAM_BY_TOOL[toolName] : undefined) ?? [];
+  const argNames = Object.keys(args);
+  const heuristicPaths = argNames.filter(isPathLikeParam);
+
+  const recognized =
+    shellSpec !== undefined ||
+    valueParams.length > 0 ||
+    heuristicPaths.length > 0 ||
+    declared.length > 0;
+
+  if (shellSpec) {
+    // Every shell door carries the family flag (see the aliasing in rules.ts).
+    const shapeShell = (parsed: ReturnType<typeof parseCommandline>): ApprovalCall =>
+      parsed.ok
+        ? { tool: toolName, recognized: true, shell: true, targets: parsed.targets }
+        : {
+            tool: toolName,
+            recognized: true,
+            shell: true,
+            targets: parsed.targets ?? [],
+            bailReason: parsed.reason,
+          };
+    const pname = shellSpec.commandParam ?? "command";
+    if (shellSpec.shape === "argv") {
+      const program = args[pname];
+      if (typeof program !== "string" || program === "") {
+        return {
+          tool: toolName,
+          recognized: true,
+          shell: true,
+          targets: [],
+          bailReason: "no command string to inspect",
+        };
+      }
+      // An `envSpawnGated` door refuses any name outside its own allowlist at
+      // spawn, so nothing here shadow-demotes (pass the empty set); every other
+      // argv door reads the compiled `execEnvVars`. The env channel is
+      // `envParam` (default "env") -- an undeclared renamed channel stays out of
+      // approval scope entirely.
+      const argvEnvShadows = shellSpec.envSpawnGated ? EMPTY_ENV_SHADOWS : rules.execEnvVars;
+      return shapeShell(
+        parseArgvCall(
+          program,
+          args[shellSpec.argsParam ?? "args"],
+          args[shellSpec.envParam ?? "env"],
+          workspace,
+          argvEnvShadows,
+        ),
+      );
+    }
+    const command = args[pname] ?? (pname === "command" ? args.cmd : undefined);
+    if (typeof command !== "string") {
+      return { tool: toolName, recognized: true, shell: true, targets: [], bailReason: "no command string to inspect" };
+    }
+    return shapeShell(parseCommandline(command, workspace, rules.execEnvVars));
   }
 
   const targets: ApprovalTarget[] = [];

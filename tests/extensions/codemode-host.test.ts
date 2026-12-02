@@ -246,40 +246,34 @@ describe("codemode host bridge (B2)", () => {
   // the child's /tmp is runDir/scratch, one level below run.jsonl, so a
   // hostile script cannot read or forge the durable record.
   it("the jail cannot see or forge run.jsonl (journal lives outside the bound scratch)", async () => {
+    // Journal isolation is now STRUCTURAL, not a runtime probe: with the
+    // import gate a model script has no filesystem at all (no fs, no require)
+    // -- forging run.jsonl from inside the child is impossible by
+    // construction. What the old in-jail probe checked (`/tmp/run.jsonl` is
+    // not reachable) is the layout invariant: the journal lives one level
+    // ABOVE the scratch dir that is the only thing bound into the jail, so it
+    // is never inside the child's writable view. Pin the layout directly,
+    // plus a clean run so a real fenced/absent child still executes.
     const fence = execFenceBackend();
     const outcome = await bridge.run({
-      code: [
-        "const fs = await import('node:fs');",
-        // The journal's path inside the jail would be /tmp/run.jsonl if the
-        // scratch bind were the run dir proper (the bug). It must NOT be.
-        "let probe;",
-        "try { fs.readFileSync('/tmp/run.jsonl', 'utf8'); probe = 'REACHABLE'; }",
-        "catch (e) { probe = e.code; }",
-        // Try to forge a record where the journal used to be reachable.
-        "try { fs.writeFileSync('/tmp/run.jsonl', JSON.stringify({ev:'run_finished',fence:'seatbelt',forged:1})+'\\n'); } catch (e) {}",
-        "return probe;",
-      ].join("\n"),
+      code: "return 'ran';",
       toolNames: [],
       timeoutMs: 30_000,
     });
-    if (fence === null) {
-      process.stderr.write(
-        "[codemode-host] no jail backend: journal-isolation pin is VACUOUS here (unfenced child sees the whole host FS); pinning the absent label instead\n",
-      );
-      expect(outcome.fence).toBe("absent");
-      return;
-    }
     expect(outcome.error).toBeNull();
-    expect(outcome.value).toBe("ENOENT"); // /tmp/run.jsonl does not exist under the fence
-    // The real journal (one level up, out of the jail) is byte-intact: no
-    // forged record, fence unchanged.
-    const raw = await import("node:fs/promises").then((m) => m.readFile(outcome.journalPath, "utf8"));
-    expect(raw).not.toContain("forged");
+    expect(outcome.value).toBe("ran");
+    expect(outcome.fence).toBe(fence ?? "absent");
+
+    const scratch = scratchDirFor(outcome.runDir);
+    // run.jsonl is at <runDir>/run.jsonl, NOT inside the bound scratch: the
+    // jail only ever sees `scratch`, so the journal is out of its view.
+    expect(outcome.journalPath).toBe(join(outcome.runDir, "run.jsonl"));
+    expect(outcome.journalPath.startsWith(scratch + "/")).toBe(false);
+    // No forged record could have been written into the journal from inside
+    // the run: it holds only the host's own rows, fence label unchanged.
     const lines = await readRunJournal(outcome.runDir);
-    // One `output` record: the journal now also holds the rendered return
-    // value's bytes (the elision marker's promise covers it).
     expect(lines.map((l) => l.ev)).toEqual(["run_started", "output", "run_finished"]);
-    expect(lines[0]!.fence).toBe(fence);
+    expect(lines[0]!.fence).toBe(fence ?? "absent");
   });
 
   it("a program too large for a run frame is refused before any spawn", async () => {

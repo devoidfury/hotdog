@@ -38,6 +38,7 @@
 
 import type { ToolDef } from "@core/extensions/tool-registry.ts";
 import type { CoreContext, ProviderRequestPayload } from "@core/extensions/types.ts";
+import { EXEC_TOOL_NAME } from "./exec-tool.ts";
 import { KEEP_DIRECT_TOOL_NAMES } from "./catalog.ts";
 import { CODEMODE_TOOL_NAME } from "./tool.ts";
 import { HEAD_TOOL_NAME, TAIL_TOOL_NAME } from "./files-tools.ts";
@@ -45,13 +46,14 @@ import { codeModeEnabledFor } from "./enablement.ts";
 
 const KEEP_DIRECT = new Set<string>(KEEP_DIRECT_TOOL_NAMES);
 
-/** What the gate drops for an agent codemode is off for: the tool itself
- *  plus its two bounded readers (head/tail exist to serve scripts; with no
- *  shadow the model would otherwise see them for free). */
+/** What the gate drops when codemode is off: the tool, its bounded readers, and
+ *  the exec door. exec must never reach a model with no codemode to script it,
+ *  nor any surface outside codemode. */
 const CODEMODE_SURFACE = new Set<string>([
   CODEMODE_TOOL_NAME,
   HEAD_TOOL_NAME,
   TAIL_TOOL_NAME,
+  EXEC_TOOL_NAME,
 ]);
 
 /**

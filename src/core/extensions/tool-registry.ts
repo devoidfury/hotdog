@@ -89,6 +89,40 @@ export interface ToolDisplaySpec {
 }
 
 /**
+ * How the approvals layer (src/utils/approvals/) reads this tool's arguments as a
+ * SHELL call. Declared next to the metadata (never in the JSON Schema), read via
+ * ToolRegistry.getMetadata. Its presence IS the recognition: the tool shares
+ * bash's target vocabulary (`cmd`/`path`/`arg`/`env`) and bash-anchored rules
+ * (`bash.cmd=rm`) decide its calls (the shell aliasing in approvals/rules.ts).
+ */
+export interface ShellCallSpec {
+  /**
+   * `"text"`: `commandParam` carries a shell command line (bash triage reads it).
+   * `"argv"`: `commandParam` a bare program name, `argsParam` a string array,
+   * `envParam` (default "env") an optional env -- spawned directly, so the argv
+   * is NEVER rejoined into shell text (`echo ";"` stays one argument).
+   */
+  shape: "text" | "argv";
+  /** Arg key carrying the command line / program name. Default "command". */
+  commandParam?: string;
+  /** Arg key carrying the argv string array (argv shape). Default "args". */
+  argsParam?: string;
+  /**
+   * Arg key carrying the env object (argv shape). Default "env". The env channel
+   * is read ONLY through this key: a runner that spells it differently
+   * (`environmentVariables`) and declares nothing is approval-blind on env.
+   */
+  envParam?: string;
+  /**
+   * The TOOL refuses `env` names outside an operator allowlist at spawn. A gated
+   * door's env targets skip the execEnvVars demotion (an ask about a value the
+   * spawn refuses anyway is theater); every other argv door earns it like a bash
+   * command-position assignment.
+   */
+  envSpawnGated?: boolean;
+}
+
+/**
  * Metadata describing a tool's behavior characteristics.
  * Used for sandbox mode filtering and difficulty-based tool hiding.
  */
@@ -156,6 +190,8 @@ export interface ToolMetadata {
    * e.g. a bash command preview IS the display.
    */
   headerKeys?: string[];
+  /** Shell-call descriptor (see ShellCallSpec): bash "text", exec "argv". Absent = not a shell call. */
+  shellCall?: ShellCallSpec;
 }
 
 export interface ToolDef {

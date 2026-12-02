@@ -51,10 +51,23 @@ type ToolCallHandler = (payload: ToolCallPayload) => Promise<GateAction | undefi
 /** The boot block: an allow-listed `git`, nothing denied, ask everything else.
  *  The rows below flip both directions from here. A primitive array in the file
  *  edits ELEMENT-wise (the array itself is chrome), so the boot list has exactly
- *  one element for the element rows to rewrite. */
+ *  one element for the element rows to rewrite. `shellTools` seeds EMPTY so the
+ *  overlay row can write a path the file gate can see: this harness mirrors no
+ *  userGate schema entry (only `websocket`), and a whole-object write to a key
+ *  with neither a schema entry nor a value in the file is refused as
+ *  unaddressable -- which is the file gate's rule, not this row's subject. */
 const gateSeed = () => ({
   ...seedFile(),
-  userGate: { enabled: true, default: "ask", allow: ["bash.cmd=git"], deny: [] },
+  userGate: {
+    enabled: true,
+    default: "ask",
+    allow: ["bash.cmd=git"],
+    deny: ["bash.cmd=rm"],
+    shellTools: {},
+    // Explicit and minimal: the shadow row below rewrites element 0, and a
+    // replace-semantics list of one says exactly what this host shadows.
+    execEnvVars: ["LD_PRELOAD"],
+  },
 });
 
 let env: LiveEnv;
@@ -251,7 +264,9 @@ describe("user-gate live: the swap reaches the rules the next call is decided by
     // The summary is a shape, not a dump of the operator's patterns: one element
     // rewritten keeps the counts and says exactly that.
     expect(audit).toContain("same shape, rule contents changed");
-    expect(audit).toContain("default=ask, 1 allow, 0 deny, 0 tool patterns");
+    expect(audit).toContain(
+      "default=ask, 1 allow, 1 deny, 0 tool patterns, 0 shell patterns, 1 env shadow",
+    );
     expect(audit).toContain("in-memory session grants survive the swap");
     expect(audit).not.toContain("bash.cmd=");
 
@@ -315,6 +330,75 @@ describe("user-gate live: the swap reaches the rules the next call is decided by
 
     const restore = await write("userGate.allow[0]", { value: "bash.cmd=git" });
     expect(restore.res.ok, restore.res.ok ? "" : restore.res.error).toBe(true);
+  });
+
+  it("a shellTools overlay write opens a new shell door that the bash-anchored rules decide", async () => {
+    // A tool whose registry the operator does not own (MCP). The boot deny
+    // already carries `bash.cmd=rm`, and it MISSES: nothing declares this tool
+    // a shell call, so there is no command line to read -- only an unknown
+    // envelope, which the posture decides.
+    const runner = () => call("mcp__ps__run", { command: "rm", args: ["-rf", "/"] });
+    const before = await verdict(runner());
+    expect(before.text).toContain("no interactive UI to approve mcp__ps__run");
+
+    // The overlay is the operator's answer: "this tool speaks shell, argv
+    // style, program in `command`". A whole-object write under the rule root,
+    // through the same transaction as every other row here.
+    const overlay = await write("userGate.shellTools", {
+      valueText: JSON.stringify({ "mcp__ps__*": { shape: "argv", commandParam: "command", argsParam: "args" } }),
+    });
+    expect(overlay.res.ok, overlay.res.ok ? "" : overlay.res.error).toBe(true);
+    expect(file()).toContain("mcp__ps__*");
+    // The record says a SHELL DOOR appeared, not "same shape": the count moves,
+    // and with it the reach of every bash-anchored rule already in the file.
+    const overlayAudit = userGateLines(overlay.notices)[0];
+    expect(overlayAudit, `the swap logged an audit line: ${JSON.stringify(overlay.notices)}`).toBeDefined();
+    expect(overlayAudit).not.toContain("same shape");
+    expect(overlayAudit).toMatch(/0 shell patterns, \d+ env shadows -> .*1 shell patterns/);
+
+    // And the veto that was already in the file reaches this door: one rule,
+    // both doors -- the whole point of the shared shell vocabulary. The block
+    // text reads the extracted cmd target, which the opaque tool never had.
+    const blocked = await verdict(runner());
+    expect(blocked.blocked).toBe(true);
+    expect(blocked.text).toContain(`cmd 'rm' matches the deny rule 'bash.cmd=rm'`);
+
+    // Overlay back to empty for the rows that follow: the tool is opaque
+    // again, the same rule means nothing to it, and the ask returns.
+    const restore = await write("userGate.shellTools", { valueText: "{}" });
+    expect(restore.res.ok, restore.res.ok ? "" : restore.res.error).toBe(true);
+    expect((await verdict(runner())).text).toContain("no interactive UI to approve mcp__ps__run");
+  });
+
+  it("an execEnvVars element write changes which assignment the next call reads as a shadow", async () => {
+    // The boot list names ONE shadow (LD_PRELOAD) and the allow covers `git`:
+    // the shadowed prefix holds the call to an ask, and a headless ask is a
+    // block, while an assignment core would have shadowed (NODE_OPTIONS) is
+    // ordinary data on this host -- replace semantics, live-gate level.
+    const shadowed = () => call("bash", { command: "LD_PRELOAD=/tmp/e.so git status" });
+    const ordinary = () => call("bash", { command: "NODE_OPTIONS=--max-old-space-size=4096 git status" });
+    const pathPrefixed = () => call("bash", { command: "PATH=/tmp/bin git status" });
+    expect((await verdict(shadowed())).blocked).toBe(true);
+    expect((await verdict(ordinary())).blocked).toBe(false);
+
+    // The panel's spelling for a list change is the element row: LD_PRELOAD
+    // out, PATH in. One write, and the very next call reads the other way.
+    const swap = await write("userGate.execEnvVars[0]", { value: "PATH" }, "panel-gate-c");
+    expect(swap.res.ok, swap.res.ok ? "" : swap.res.error).toBe(true);
+    expect(file()).toContain('"PATH"');
+    expect((await verdict(shadowed())).blocked).toBe(false);
+    expect((await verdict(ordinary())).blocked).toBe(false);
+    expect((await verdict(pathPrefixed())).blocked).toBe(true);
+
+    const audit = userGateLines(swap.notices)[0];
+    expect(audit, `the swap logged an audit line: ${JSON.stringify(swap.notices)}`).toBeDefined();
+    expect(audit).toContain("approval rules recompiled");
+    expect(audit).toContain("1 env shadow");
+    expect(audit).toContain("written by session panel-gate-c");
+
+    const back = await write("userGate.execEnvVars[0]", { value: "LD_PRELOAD" });
+    expect(back.res.ok, back.res.ok ? "" : back.res.error).toBe(true);
+    expect((await verdict(shadowed())).blocked).toBe(true);
   });
 
   it("the boot-only sibling field moves the root and recompiles nothing", async () => {

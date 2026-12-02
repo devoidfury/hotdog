@@ -24,6 +24,29 @@
           "description": "Extra tool patterns and which of their params are approval targets, e.g. { \"mcp__db__query\": [\"statement\"] }. Naming a tool here also marks it recognized (so it follows \"default\" instead of always asking).",
           "additionalProperties": { "type": "array", "items": { "type": "string" } }
         },
+        "shellTools": {
+          "type": "object",
+          "default": {},
+          "description": "Tool patterns marked as SHELL calls for the approvals layer, e.g. { \"mcp__powershell__*\": { \"shape\": \"argv\", \"commandParam\": \"command\", \"argsParam\": \"arguments\" } }. Tools with a shellCall registry descriptor (bash: text, codemode exec: argv) need no entry; this overlay is for tools whose registry you do not own (MCP). A shell call speaks bash's target vocabulary (cmd/path/arg/env), so bash-anchored rules decide it: the shipped `bash.cmd=rm` vetoes every shell door. shape \"text\" = commandParam carries a shell command line (parsed by the bash triage); \"argv\" = commandParam a program name, argsParam a string array, spawned directly (never rejoined into shell text). The env channel is a plain object read from `envParam` (default `env`): if the runner spells it differently (`environmentVariables`, ...), name the real key -- an undeclared env channel is invisible to approvals, no prompt, no deny, no shadow. `envSpawnGated: true` (argv only) declares that the tool refuses `env` names outside an operator allowlist at spawn itself (the codemode `exec` tool and its `execModelEnv`), so its env values skip the `execEnvVars` shadow; leave it out for tools you do not own -- nothing gates an MCP server's spawn, so an `env` name on `execEnvVars` there keeps the demotion a bash `LD_PRELOAD=` assignment earns. Malformed entries are a startup ConfigError, never a silently ignored overlay.",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "shape": { "type": "string", "enum": ["text", "argv"] },
+              "commandParam": { "type": "string" },
+              "argsParam": { "type": "string" },
+              "envParam": { "type": "string" },
+              "envSpawnGated": { "type": "boolean" }
+            },
+            "required": ["shape"],
+            "additionalProperties": false
+          }
+        },
+        "execEnvVars": {
+          "type": "array",
+          "default": ["LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "PATH", "BASH_ENV", "ENV", "PROMPT_COMMAND", "NODE_OPTIONS", "PYTHONPATH", "PERL5OPT", "RUBYOPT", "GIT_SSH_COMMAND", "GIT_CONFIG_GLOBAL", "GIT_EXEC_PATH"],
+          "description": "Environment variable NAMES whose command-position assignment shadows a clean argv0: `LD_PRELOAD=/tmp/e.so git status` names a harmless program while the value selects what runs, so the call demotes a tool-/cmd-level `bash` allow to one ask (an exact-value rule -- `bash.env=LD_PRELOAD=/tmp/e.so` -- is informed consent and lifts it). THIS LIST REPLACES THE SHIPPED BASE rather than adding to it, the same dialect as `deny`: the default below IS the base, so trusting one name means restating the ones you still want held, and `[]` turns the demotion off entirely (every such assignment then rides the ordinary cmd/path/arg rules). Exact names, case-sensitive; a spelling that could never be an assignment is a startup ConfigError, never an inert entry. An argv-shaped call consults this set too: `env: { LD_PRELOAD: ... }` on an UNGATED argv door (an overlay MCP runner) demotes a tool-/cmd-level allow exactly like the shell assignment. The exception is a door whose descriptor declares `envSpawnGated` -- the codemode `exec` tool refuses names outside `execModelEnv.allow` at spawn, so no prompt is spent on a value that never spawns; that is why the shipped `execModelEnv` list and this base share no name. Naming a variable here that IS on that allowlist gives that one name the opposite asymmetry: bash holds it at the prompt while the gated spawn accepts it.",
+          "items": { "type": "string" }
+        },
         "askTimeoutSecs": {
           "type": "number",
           "default": 0,

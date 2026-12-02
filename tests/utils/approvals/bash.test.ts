@@ -4,7 +4,7 @@
 
 import { describe, it, expect } from "bun:test";
 import { Workspace } from "@utils/workspace.ts";
-import { parseCommandline } from "@utils/approvals/bash.ts";
+import { EXEC_ENV_VARS, parseCommandline } from "@utils/approvals/bash.ts";
 import { compileApprovalRules, decide } from "@utils/approvals/rules.ts";
 
 const ws = new Workspace("/ws");
@@ -580,6 +580,71 @@ describe("command-position env assignments (the deny floor must see the program)
     for (const name of ["CI", "MAKEFLAGS", "DEBUG", "BROWSER"]) {
       expect(envs(`${name}=v make`), name).toEqual([`${name}=v`]);
     }
+  });
+
+  it("the shadow set is the operator's: the triage reads the set it is handed", () => {
+    const parseWith = (command: string, names: readonly string[]) => {
+      const r = parseCommandline(command, ws, new Set(names));
+      if (!r.ok) throw new Error(`unexpected bail: ${r.reason}`);
+      return r.targets;
+    };
+    const envsWith = (command: string, names: readonly string[]) =>
+      parseWith(command, names)
+        .filter((t) => t.param === "env")
+        .map((t) => `${t.value}${t.execFlag ? "[x]" : ""}`);
+    const decideWith = (
+      command: string,
+      names: readonly string[],
+      cfg: Parameters<typeof compileApprovalRules>[0],
+    ) =>
+      decide({ tool: "bash", recognized: true, targets: parseWith(command, names) }, compileApprovalRules(cfg))
+        .verdict;
+
+    // A name core never heard of: the operator says it selects code, so it is
+    // held exactly like LD_PRELOAD.
+    expect(envsWith("APP_JIT_HOOK=/tmp/h.so make", ["APP_JIT_HOOK"])).toEqual(["APP_JIT_HOOK=/tmp/h.so[x]"]);
+    expect(
+      decideWith("APP_JIT_HOOK=/tmp/h.so make", ["APP_JIT_HOOK"], { default: "ask", allow: ["bash.cmd=make"] }),
+    ).toBe("ask");
+
+    // And a shipped name the operator dropped: their GIT_SSH_COMMAND wrapper
+    // rides the ordinary cmd/path rules instead of being suspicious forever.
+    expect(envsWith("GIT_SSH_COMMAND=ssh-key git push", ["APP_JIT_HOOK"])).toEqual([
+      "GIT_SSH_COMMAND=ssh-key",
+    ]);
+    expect(
+      decideWith("GIT_SSH_COMMAND=ssh-key git push", ["APP_JIT_HOOK"], {
+        default: "ask",
+        allow: ["bash.cmd=git"],
+      }),
+    ).toBe("allow");
+
+    // `[]` shadows nothing at all -- the whole demotion is off.
+    expect(decideWith("LD_PRELOAD=/tmp/e.so git status", [], { default: "ask", allow: ["bash.cmd=git"] })).toBe(
+      "allow",
+    );
+
+    // Removal is NOT a deny loophole: the assignment is still an `env` target,
+    // and its path-shaped value pieces still reach the deny floor.
+    const dropped = parseWith("NODE_OPTIONS=/tmp/preload.js node build.js", []);
+    expect(dropped.filter((t) => t.execFlag)).toEqual([]);
+    expect(dropped.filter((t) => t.param === "env").map((t) => t.value)).toEqual([
+      "NODE_OPTIONS=/tmp/preload.js",
+    ]);
+    expect(
+      dropped.filter((t) => t.param === "path" && t.denyOnly).map((t) => t.value),
+    ).toContain("/tmp/preload.js");
+    expect(
+      decideWith("LD_PRELOAD=/tmp/evil.so git status", [], {
+        default: "allow",
+        deny: ["bash.path=/tmp/evil.so"],
+      }),
+    ).toBe("deny");
+
+    // Omitted argument is the shipped base: no direct caller silently parses
+    // with nothing shadowed.
+    expect(envs("PATH=v prog")).toEqual(["PATH=v[x]"]);
+    expect(EXEC_ENV_VARS.has("PATH")).toBe(true);
   });
 
   it("a path-shaped value reaches path denies, without ever demanding an allow", () => {

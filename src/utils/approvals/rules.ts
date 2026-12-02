@@ -8,6 +8,12 @@
 // - `paths` for the file tools' path params,
 // - and the tool's own param name otherwise (`url`, `query`, etc).
 //
+// Shell-family aliasing: a PARAM rule over shell vocab (`cmd`/`path`/`arg`/`env`)
+// whose tool part matches the `bash` anchor also matches any call flagged
+// `shell` -- same programs, same blast radius. One-directional (naming another
+// shell tool never leaks onto bash), vocab-bounded (`script`/`statement` stay
+// exact-tool), and tool-level rules never alias. See decide()/ruleCoversTool().
+//
 // Path-shaped values are matched with Workspace's rule matcher (`workspace.deny` dialect --
 // component sequences matched at any depth, `*`/`?` within a component) against BOTH the
 // resolved absolute path and the workspace-relative form. Everything else matches
@@ -24,7 +30,11 @@
 // quoting tricks exist, and nothing below it enforces any more (see docs/postmortems/sysbox.md).
 
 import { ConfigError } from "@core/error.ts";
+import type { ShellCallSpec } from "@core/extensions/tool-registry.ts";
 import { pathMatchesRule } from "@utils/workspace.ts";
+// Shipped env-shadow base (the triage's fallback). One-directional: bash.ts
+// imports only TYPES from this module.
+import { EXEC_ENV_VARS } from "./bash.ts";
 
 export type ApprovalVerdict = "allow" | "deny" | "ask";
 
@@ -83,6 +93,12 @@ export interface ApprovalCall {
    * sorted): two spellings of one envelope key as one entry.
    */
   envelopeKey?: string;
+  /**
+   * Shell-family flag: the tool declares a shellCall descriptor (registry or
+   * userGate.shellTools overlay), so bash-anchored PARAM rules reach this call.
+   * Set by extractTargets for both shapes, bails included.
+   */
+  shell?: boolean;
 }
 
 export interface ApprovalRule {
@@ -117,6 +133,16 @@ export const CONVERSATIONAL_TOOLS: ReadonlySet<string> = new Set(["question"]);
 
 export type ApprovalDefault = "ask" | "allow" | "deny";
 
+/** A compiled `userGate.shellTools` entry: one glob, one descriptor. */
+export type CompiledShellTool = { glob: string } & ShellCallSpec;
+
+/** The raw `userGate.shellTools` block: tool pattern -> shell descriptor.
+ *  Loosely typed on purpose; compileApprovalRules validates every field. */
+export type ShellToolsConfig = Record<
+  string,
+  { shape?: unknown; commandParam?: unknown; argsParam?: unknown; envParam?: unknown; envSpawnGated?: unknown } | undefined
+>;
+
 export interface ApprovalRules {
   /**
    * What an unmatched call does. `deny` is the allowlist-only mode: nothing prompts,
@@ -125,6 +151,19 @@ export interface ApprovalRules {
   default: ApprovalDefault;
   /** userGate.tools: extra recognized tools + which of their params are targets. */
   tools: Array<{ glob: string; params: string[] }>;
+  /**
+   * userGate.shellTools: operator overlays marking tools as SHELL calls, for
+   * hosts whose tools carry no registry descriptor. First match wins; read by
+   * extractTargets, which falls back to registry metadata then built-in bash.
+   */
+  shellTools: CompiledShellTool[];
+  /**
+   * Command-position assignments that shadow a clean argv0 (value IS code or a
+   * trust path), so a tool/cmd-only allow steps back to ask. userGate.execEnvVars
+   * REPLACES this set (absent = shipped base, `[]` = nothing shadows). Read by
+   * parseCommandline and parseArgvCall, except a door declaring `envSpawnGated`.
+   */
+  execEnvVars: ReadonlySet<string>;
   allow: ApprovalRule[];
   deny: ApprovalRule[];
 }
@@ -149,6 +188,13 @@ export interface UserGateConfig {
   enabled?: boolean;
   default?: ApprovalDefault;
   tools?: Record<string, string[]>;
+  /** Tool patterns marked as shell calls, for registry metadata the operator
+   *  cannot reach. Same glob matcher as `tools`; validated at compile. */
+  shellTools?: ShellToolsConfig;
+  /** ENV names whose command-position assignment shadows a clean argv0 (see
+   *  ApprovalRules.execEnvVars). REPLACES the shipped base (dialect of `deny`);
+   *  exact, case-sensitive names; validated at compile. */
+  execEnvVars?: string[];
   allow?: string[];
   deny?: string[];
 }
@@ -217,6 +263,27 @@ function asRuleList(value: unknown, key: "allow" | "deny"): unknown[] {
   return value;
 }
 
+/** An env assignment's left side; any other spelling is a typo that matches nothing. */
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** `userGate.execEnvVars` -> the shadow set. Absent compiles to the shipped base,
+ *  not empty: an absent list silently unshadowing LD_PRELOAD is the wrong silence.
+ *  Schema default mirrors the same base (pinned in tests/utils/approvals/rules.test.ts). */
+function compileExecEnvVars(value: unknown): ReadonlySet<string> {
+  if (value === undefined) return EXEC_ENV_VARS;
+  if (!Array.isArray(value)) {
+    throw new ConfigError("userGate.execEnvVars must be an array of environment variable names");
+  }
+  for (const name of value) {
+    if (typeof name !== "string" || !ENV_NAME.test(name)) {
+      throw new ConfigError(
+        `userGate.execEnvVars entries are environment variable names like "LD_PRELOAD", got: ${JSON.stringify(name)}`,
+      );
+    }
+  }
+  return new Set(value as string[]);
+}
+
 /**
  * Validate + compile the RESOLVED config. Throws ConfigError on anything
  * malformed -- including a missing block or a missing/invalid `default`:
@@ -247,10 +314,46 @@ export function compileApprovalRules(cfg: ResolvedUserGateConfig): ApprovalRules
     }
   }
 
+  // shellTools: strict -- a half-written overlay is a tool nobody recognized,
+  // worse than the crash that names it.
+  const shellTools: CompiledShellTool[] = [];
+  if (cfg.shellTools !== undefined) {
+    if (typeof cfg.shellTools !== "object" || cfg.shellTools === null || Array.isArray(cfg.shellTools)) {
+      throw new ConfigError('userGate.shellTools must be an object mapping tool patterns to { shape: "text" | "argv", commandParam?, argsParam?, envParam?, envSpawnGated? }');
+    }
+    for (const [glob, raw] of Object.entries(cfg.shellTools)) {
+      if (glob.trim() === "") throw new ConfigError("userGate.shellTools keys must be non-empty strings");
+      if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+        throw new ConfigError(`userGate.shellTools['${glob}'] must be an object: { shape: "text" | "argv", commandParam?, argsParam?, envParam?, envSpawnGated? }`);
+      }
+      if (raw.shape !== "text" && raw.shape !== "argv") {
+        throw new ConfigError(`userGate.shellTools['${glob}'].shape must be "text" or "argv", got: ${JSON.stringify(raw.shape)}`);
+      }
+      const entry: CompiledShellTool = { glob: glob.trim(), shape: raw.shape };
+      for (const key of ["commandParam", "argsParam", "envParam"] as const) {
+        const v = raw[key];
+        if (v === undefined) continue;
+        if (typeof v !== "string" || v.trim() === "") {
+          throw new ConfigError(`userGate.shellTools['${glob}'].${key} must be a non-empty string`);
+        }
+        entry[key] = v.trim();
+      }
+      if (raw.envSpawnGated !== undefined) {
+        if (typeof raw.envSpawnGated !== "boolean") {
+          throw new ConfigError(`userGate.shellTools['${glob}'].envSpawnGated must be a boolean`);
+        }
+        entry.envSpawnGated = raw.envSpawnGated;
+      }
+      shellTools.push(entry);
+    }
+  }
+
   const withSource = (rule: ApprovalRule, source: string): ApprovalRule => ({ ...rule, source });
   return {
     default: def,
     tools,
+    shellTools,
+    execEnvVars: compileExecEnvVars(cfg.execEnvVars),
     allow: asRuleList(cfg.allow, "allow").map((e) => withSource(parseRule(e as string), "userGate.allow")),
     // An entry equal to a shipped rule is labelled shipped-default either way.
     deny: asRuleList(cfg.deny, "deny").map((e) => {
@@ -289,8 +392,33 @@ export function flagShadowTarget(call: ApprovalCall): ApprovalTarget | null {
   return call.targets.find((t) => t.execFlag === true) ?? null;
 }
 
+/** The params that mean something on EVERY shell door (the shellCall
+ *  descriptor's shared target vocabulary). The alias anchor is the canonical
+ *  name `bash`; rules naming any other tool keep plain glob meaning. */
+const SHELL_VOCAB_PARAMS: ReadonlySet<string> = new Set(["cmd", "path", "arg", "env"]);
+const SHELL_ANCHOR = "bash";
+
+/**
+ * Does one rule speak to this call's tool? Plain glob, plus the shell-family
+ * alias: a PARAM rule over shell vocab matching the `bash` anchor covers any
+ * `shell`-flagged call. Asymmetries per the file header: one-directional,
+ * vocabulary-bounded, and tool-level rules never alias.
+ */
+function ruleCoversTool(rule: ApprovalRule, call: ApprovalCall): boolean {
+  if (globToRegExp(rule.toolGlob).test(call.tool)) return true;
+  return (
+    call.shell === true &&
+    rule.param !== null &&
+    SHELL_VOCAB_PARAMS.has(rule.param) &&
+    globToRegExp(rule.toolGlob).test(SHELL_ANCHOR)
+  );
+}
+
 /**
  * deny > allow > default.
+ *
+ * Shell-family aliasing rides the tool-match (see ruleCoversTool): a
+ * bash-anchored PARAM rule over shell vocab decides EVERY shell call.
  *
  * - a tool-level deny (`deny: ["bash"]`) blocks the whole call, no parse needed;
  * - a param deny that matches any target blocks, whatever else matches; bailed calls
@@ -321,7 +449,7 @@ export function flagShadowTarget(call: ApprovalCall): ApprovalTarget | null {
  * - otherwise every non-denyOnly target needs an allow, and leftovers fall to the posture above.
  */
 export function decide(call: ApprovalCall, rules: ApprovalRules): ApprovalDecision {
-  const forTool = (list: ApprovalRule[]) => list.filter((r) => globToRegExp(r.toolGlob).test(call.tool));
+  const forTool = (list: ApprovalRule[]) => list.filter((r) => ruleCoversTool(r, call));
   // "allow" is a posture, not a fallback: whoever picked it said the deny list is
   // the only thing that should hold a call. Every withhold below (a bail, a
   // flag-value shadow, model-authored code, an unrecognized tool) exists to stop

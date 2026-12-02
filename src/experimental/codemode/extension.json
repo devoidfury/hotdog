@@ -18,6 +18,23 @@
         { "source": "config", "key": "codeMode" },
         { "default": {} }
       ]
+    },
+    "execModelEnv": {
+      "type": "object",
+      "properties": {
+        "allow": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["LANG", "LC_ALL", "TZ", "NO_COLOR"],
+          "description": "Env variable NAMES a model-set `env` may carry (the argv-only program spawn registered by this extension). Any other name in an exec call is a hard spawn refusal with an error, never a silent drop. The base is always the scrubbed agent env (utils/env.ts); allowlisted model names merge last. The shipped list is provably disjoint from the bash approvals layer's SHIPPED env-shadow base (the default of the operator-editable userGate.execEnvVars; pinned by test) -- what the spawn gate does not admit, bash would hold at the prompt. The two lists are configured separately: a name added to execEnvVars that already sits here behaves oppositely at the two doors."
+        }
+      },
+      "additionalProperties": false,
+      "description": "Env gate for the experimental exec tool: the ONLY environment names a script may set on a spawned program.",
+      "layers": [
+        { "source": "config", "key": "execModelEnv" },
+        { "default": {} }
+      ]
     }
   }
 }

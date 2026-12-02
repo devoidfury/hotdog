@@ -618,3 +618,231 @@ describe("provenance (item 9: every verdict names its owner)", () => {
     expect(d.matchedRules?.map((r) => `${r.raw} (${r.source})`)).toEqual(["bash.cmd=git (userGate.allow)"]);
   });
 });
+
+describe("compileApprovalRules: shellTools overlay", () => {
+  it("compiles glob -> descriptor entries (trimmed, fields carried)", () => {
+    const rules = compileApprovalRules({
+      default: "ask",
+      shellTools: {
+        "mcp__shell__*": { shape: "argv", commandParam: "program", argsParam: "argv", envParam: "environmentVariables", envSpawnGated: true },
+        "mcp__ps": { shape: "text" },
+      },
+    });
+    expect(rules.shellTools).toEqual([
+      { glob: "mcp__shell__*", shape: "argv", commandParam: "program", argsParam: "argv", envParam: "environmentVariables", envSpawnGated: true },
+      { glob: "mcp__ps", shape: "text" },
+    ]);
+  });
+
+  it("defaults to empty when the block is absent", () => {
+    expect(compileApprovalRules({ default: "ask" }).shellTools).toEqual([]);
+  });
+
+  it("rejects malformed overlays with ConfigError (never a silent no-overlay)", () => {
+    // Unknown / missing shape.
+    expect(() => compileApprovalRules({ default: "ask", shellTools: { x: { shape: "pipe" } } })).toThrow(ConfigError);
+    expect(() => compileApprovalRules({ default: "ask", shellTools: { x: {} } })).toThrow(ConfigError);
+    // Non-object entry.
+    expect(() => compileApprovalRules({ default: "ask", shellTools: { x: "argv" as never } })).toThrow(ConfigError);
+    expect(() => compileApprovalRules({ default: "ask", shellTools: { x: ["argv"] as never } })).toThrow(ConfigError);
+    // Empty key.
+    expect(() => compileApprovalRules({ default: "ask", shellTools: { "  ": { shape: "argv" } } })).toThrow(ConfigError);
+    // Empty / non-string commandParam (and argsParam).
+    expect(() =>
+      compileApprovalRules({ default: "ask", shellTools: { x: { shape: "argv", commandParam: "" } } }),
+    ).toThrow(ConfigError);
+    expect(() =>
+      compileApprovalRules({ default: "ask", shellTools: { x: { shape: "argv", commandParam: 7 } } }),
+    ).toThrow(ConfigError);
+    expect(() =>
+      compileApprovalRules({ default: "ask", shellTools: { x: { shape: "argv", argsParam: " " } } }),
+    ).toThrow(ConfigError);
+    // envSpawnGated must be a boolean when present.
+    expect(() =>
+      compileApprovalRules({ default: "ask", shellTools: { x: { shape: "argv", envSpawnGated: "yes" } } }),
+    ).toThrow(ConfigError);
+    expect(() =>
+      compileApprovalRules({ default: "ask", shellTools: { x: { shape: "argv", envSpawnGated: 1 } } }),
+    ).toThrow(ConfigError);
+    // envParam must be a non-empty string like commandParam/argsParam.
+    expect(() =>
+      compileApprovalRules({ default: "ask", shellTools: { x: { shape: "argv", envParam: "" } } }),
+    ).toThrow(ConfigError);
+    expect(() =>
+      compileApprovalRules({ default: "ask", shellTools: { x: { shape: "argv", envParam: 7 } } }),
+    ).toThrow(ConfigError);
+    // The block itself must be an object.
+    expect(() => compileApprovalRules({ default: "ask", shellTools: [] as never })).toThrow(ConfigError);
+    expect(() => compileApprovalRules({ default: "ask", shellTools: "bash" as never })).toThrow(ConfigError);
+  });
+});
+
+describe("shell-vocabulary aliasing (every shell door shares bash's rule space)", () => {
+  // A shell-family call: what the extractor produces for `exec` (argv) or
+  // any descriptor-bearing tool. `shell: true` is the family flag.
+  const shellCall = (tool: string, targets: ApprovalTarget[]) =>
+    call(tool, targets, { shell: true });
+
+  it("the shipped bash.cmd denies reach a shell sibling's cmd target", () => {
+    const shipped = compileApprovalRules({ default: "allow", deny: [...SHIPPED_DENY_RULES] });
+    const d = decide(shellCall("exec", [{ param: "cmd", value: "rm" }]), shipped);
+    expect(d.verdict).toBe("deny");
+    expect(d.matched).toEqual(["bash.cmd=rm"]);
+    expect(d.matchedRules?.[0]?.source).toBe("shipped-default");
+  });
+
+  it("an allow on the anchor admits the sibling for every shell-vocabulary param", () => {
+    const rules = compileApprovalRules({
+      default: "ask",
+      allow: ["bash.cmd=git", "bash.path=src/**", "bash.env=LANG=C"],
+    });
+    const d = decide(
+      shellCall("exec", [
+        { param: "cmd", value: "git" },
+        { param: "path", value: "/ws/src/a.ts", relative: "src/a.ts", pathy: true },
+        { param: "env", value: "LANG=C", denyOnly: true },
+      ]),
+      rules,
+    );
+    expect(d.verdict).toBe("allow");
+    expect(d.matched).toContain("bash.cmd=git");
+    expect(d.matched).toContain("bash.path=src/**");
+  });
+
+  it("deny aliases too: bash.env rejects a sibling env assignment", () => {
+    const rules = compileApprovalRules({ default: "allow", deny: ["bash.env=LD_PRELOAD=*"] });
+    const d = decide(
+      shellCall("exec", [
+        { param: "cmd", value: "git" },
+        { param: "env", value: "LD_PRELOAD=/tmp/e.so", denyOnly: true },
+      ]),
+      rules,
+    );
+    expect(d.verdict).toBe("deny");
+    expect(d.matched).toEqual(["bash.env=LD_PRELOAD=*"]);
+  });
+
+  it("aliasing is one-directional: a sibling-scoped rule never covers bash", () => {
+    const ask = compileApprovalRules({ default: "ask" });
+    // allow exec.cmd=git: bash's own call is NOT covered (no leak upward).
+    const bash = decide(call("bash", [{ param: "cmd", value: "git" }]), compileApprovalRules({ default: "ask", allow: ["exec.cmd=git"] }));
+    expect(bash.verdict).toBe("ask");
+    // deny mcp__x__run.cmd=rm: an exec call runs (the rule means its tool).
+    const exec = decide(
+      shellCall("exec", [{ param: "cmd", value: "rm" }]),
+      compileApprovalRules({ default: "allow", deny: ["mcp__x__run.cmd=rm"] }),
+    );
+    expect(exec.verdict).toBe("allow");
+    // Exact-tool rules keep plain glob semantics both ways.
+    expect(decide(shellCall("exec", [{ param: "cmd", value: "git" }]), compileApprovalRules({ default: "ask", allow: ["exec.cmd=git"] })).verdict).toBe("allow");
+    expect(ask.default).toBe("ask");
+  });
+
+  it("aliasing covers only the shell vocabulary: paths/url/query/script/statement stay exact", () => {
+    // `bash.paths=x` cannot alias (a shell call carries no `paths` target)
+    // and `bash.script=*` must never reach the call: naming the bash anchor
+    // is not consent for model-authored code.
+    const rules = compileApprovalRules({ default: "ask", allow: ["bash.script=*", "bash.paths=*", "bash.url=*", "bash.query=*", "bash.statement=*"] });
+    const d = decide(shellCall("exec", [{ param: "cmd", value: "git" }]), rules);
+    expect(d.verdict).toBe("ask");
+    expect(d.reasons.join(" ")).toContain("cmd 'git'");
+  });
+
+  it("tool-level rules never alias: naming a tool means that tool", () => {
+    // deny bash does NOT deny the sibling...
+    const d = decide(
+      shellCall("exec", [{ param: "cmd", value: "git" }]),
+      compileApprovalRules({ default: "allow", deny: ["bash"] }),
+    );
+    expect(d.verdict).toBe("allow");
+    // ...and allow bash does NOT admit it.
+    const a = decide(
+      shellCall("exec", [{ param: "cmd", value: "git" }]),
+      compileApprovalRules({ default: "ask", allow: ["bash"] }),
+    );
+    expect(a.verdict).toBe("ask");
+  });
+
+  it("any glob that matches the anchor aliases (*.cmd=rm vetoes every shell)", () => {
+    const rules = compileApprovalRules({ default: "allow", deny: ["*.cmd=rm"] });
+    expect(decide(shellCall("exec", [{ param: "cmd", value: "rm" }]), rules).verdict).toBe("deny");
+  });
+
+  it("a non-shell call reads unaffected: the family flag gates the alias", () => {
+    // Same targets WITHOUT shell:true (a hand-built call, or an extractor
+    // path that never marks the family): the anchored rule does not apply.
+    const rules = compileApprovalRules({ default: "ask", allow: ["bash.cmd=git"] });
+    expect(decide(call("some_runner", [{ param: "cmd", value: "git" }]), rules).verdict).toBe("ask");
+  });
+
+  it("an exec shadow on a sibling demotes a cmd-only allow (flag triage is shared too)", () => {
+    const rules = compileApprovalRules({ default: "ask", allow: ["bash.cmd=sh"] });
+    const d = decide(
+      shellCall("exec", [
+        { param: "cmd", value: "sh" },
+        { param: "arg", value: "-c", denyOnly: true, execFlag: true },
+      ]),
+      rules,
+    );
+    expect(d.verdict).toBe("ask");
+    expect(d.reasons.join(" ")).toContain("flag value cannot be verified");
+  });
+});
+
+describe("userGate.execEnvVars: the shadow set is config, not code", () => {
+  it("absent compiles to the shipped base; a list REPLACES it; [] shadows nothing", async () => {
+    const { EXEC_ENV_VARS } = await import("@utils/approvals/bash.ts");
+    // Absent is the base, never the empty set: a hand-built host that says
+    // nothing must not silently unshadow LD_PRELOAD.
+    expect(compileApprovalRules({ default: "ask" }).execEnvVars).toBe(EXEC_ENV_VARS);
+
+    const mine = compileApprovalRules({ default: "ask", execEnvVars: ["MY_HOOK", "LD_PRELOAD"] });
+    expect([...mine.execEnvVars]).toEqual(["MY_HOOK", "LD_PRELOAD"]);
+    // Replace, not extend (the `deny` dialect): trusting one shipped name
+    // means restating the ones still wanted, so PATH is out here -- and the
+    // schema description says so out loud.
+    expect(mine.execEnvVars.has("PATH")).toBe(false);
+
+    expect(compileApprovalRules({ default: "ask", execEnvVars: [] }).execEnvVars.size).toBe(0);
+  });
+
+  it("an entry that could never be an assignment is a ConfigError, never inert", async () => {
+    for (const bad of [["LD PRELOAD"], ["LD_PRELOAD="], ["1BAD"], [""], ["LD_PRELOAD", 7], "LD_PRELOAD", null]) {
+      expect(
+        () => compileApprovalRules({ default: "ask", execEnvVars: bad as never }),
+        JSON.stringify(bad),
+      ).toThrow(ConfigError);
+    }
+  });
+});
+
+describe("EXEC_ENV_VARS <-> execModelEnv.allow disjointness mirror", () => {
+  it("the shipped shadow base and the userGate schema default are one list", async () => {
+    // The code-side base (what the triage falls back to) and the schema-owned
+    // default (what production resolves) are twins; drift would mean a host
+    // booting with a different shadow posture than the triage assumes.
+    const { EXEC_ENV_VARS } = await import("@utils/approvals/bash.ts");
+    const ext = JSON.parse(
+      readFileSync(new URL("../../../src/extensions/user-gate/extension.json", import.meta.url), "utf8"),
+    );
+    const base: string[] = ext.configSchema.userGate.properties.execEnvVars.default;
+    expect(new Set(base)).toEqual(new Set([...EXEC_ENV_VARS]));
+    expect(base.length).toBe(EXEC_ENV_VARS.size); // neither list carries a duplicate
+  });
+
+  it("the exec spawn allowlist default shares no name with the bash env shadow set", async () => {
+    // The two sets must never intersect: a name exec spawns on the model's
+    // word must never be one whose bash assignment is an exec shadow (the
+    // spawn gate makes the bash demotion moot for exec; an overlap would
+    // mean exec spawns a code-bearing variable bash holds at the prompt).
+    const { EXEC_ENV_VARS } = await import("@utils/approvals/bash.ts");
+    const ext = JSON.parse(
+      readFileSync(new URL("../../../src/experimental/codemode/extension.json", import.meta.url), "utf8"),
+    );
+    const allow: string[] = ext.configSchema.execModelEnv.properties.allow.default;
+    for (const name of allow) {
+      expect(EXEC_ENV_VARS.has(name), name).toBe(false);
+    }
+    expect(allow).toEqual(["LANG", "LC_ALL", "TZ", "NO_COLOR"]);
+  });
+});

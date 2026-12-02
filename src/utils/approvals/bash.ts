@@ -57,6 +57,12 @@ const INLINE_CODE_FLAGS: Record<string, string[]> = {
 /** `awk` takes its program as an argument, always. */
 const ALWAYS_INLINE_INTERPRETERS = new Set(["awk", "gawk", "mawk"]);
 
+/** Own-key read: a program named like an Object.prototype member ("constructor")
+ *  must not inherit a flag list. */
+function inlineCodeFlags(cmd: string): string[] | undefined {
+  return Object.hasOwn(INLINE_CODE_FLAGS, cmd) ? INLINE_CODE_FLAGS[cmd] : undefined;
+}
+
 /** `find` can execute and delete on its own. */
 const FIND_BAIL_FLAGS = new Set(["-exec", "-execdir", "-ok", "-okdir", "-delete"]);
 
@@ -69,14 +75,19 @@ const FIND_BAIL_FLAGS = new Set(["-exec", "-execdir", "-ok", "-okdir", "-delete"
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 /**
- * Assignment values that ARE code, or a search path the program trusts:
- * `LD_PRELOAD=/tmp/e.so git status` has a harmless-looking argv0 and a payload
- * in the value. Such a shadow is `execFlag`-marked, so a tool/cmd-only allow
- * steps back to ask (the same demotion `git -c` gets). A nameable rule lifts
- * it: `bash.env=NODE_OPTIONS=--require ./preload.js`, or `<name>=*` to trust
- * every value of that variable.
+ * Assignment values that ARE code or a trusted search path: `LD_PRELOAD=... git`
+ * hides a payload behind a clean argv0. Such a shadow is `execFlag`-marked, so a
+ * tool/cmd-only allow steps back to ask; a nameable rule lifts it
+ * (`bash.env=LD_PRELOAD=*`).
+ *
+ * THE SHIPPED BASE, not a hard rule: userGate.execEnvVars replaces it (its schema
+ * default IS this list -- equality pinned). Removal is the point: a legitimate
+ * wrapper earns one informed prompt, not permanent suspicion.
+ *
+ * Exported for the mirrors in tests/utils/approvals/rules.test.ts: disjoint from
+ * exec's `execModelEnv.allow`, and equal to the `execEnvVars` schema default.
  */
-const EXEC_ENV_VARS = new Set([
+export const EXEC_ENV_VARS = new Set([
   "LD_PRELOAD",
   "LD_LIBRARY_PATH",
   "DYLD_INSERT_LIBRARIES",
@@ -517,8 +528,15 @@ function salvageTargets(src: string): ApprovalTarget[] {
  *          never demands a rule); a value that IS code or a trust path (`LD_PRELOAD`, `PATH`,
  *          `NODE_OPTIONS`, ...) carries `execFlag` for the same demotion. The program behind the
  *          assignment is analyzed as the segment's `cmd`, which is what the deny floor needs.
+ *
+ * `envShadows` = the compiled userGate.execEnvVars (default: shipped base),
+ * so a direct caller never parses with nothing shadowed by accident.
  */
-export function parseCommandline(command: string, workspace: Workspace): BashParse {
+export function parseCommandline(
+  command: string,
+  workspace: Workspace,
+  envShadows: ReadonlySet<string> = EXEC_ENV_VARS,
+): BashParse {
   if (typeof command !== "string") return { ok: false, reason: "command is not a string" };
   const tokenized = tokenize(command);
   if (!Array.isArray(tokenized)) {
@@ -575,7 +593,7 @@ export function parseCommandline(command: string, workspace: Workspace): BashPar
         param: "env",
         value: text,
         denyOnly: true,
-        ...(EXEC_ENV_VARS.has(text.slice(0, eq)) ? { execFlag: true } : {}),
+        ...(envShadows.has(text.slice(0, eq)) ? { execFlag: true } : {}),
       });
       // The value may name paths, several of them: LD_PRELOAD splits on
       // whitespace, PATH on ':'. Every path-shaped piece becomes a denyOnly
@@ -610,7 +628,7 @@ export function parseCommandline(command: string, workspace: Workspace): BashPar
     });
     if (ALWAYS_BAIL.has(cmd)) return bailWithCmd(`'${cmd}' runs arbitrary programs`);
     if (ALWAYS_INLINE_INTERPRETERS.has(cmd)) return bailWithCmd(`'${cmd}' takes its program as an argument`);
-    const inlineFlags = INLINE_CODE_FLAGS[cmd];
+    const inlineFlags = inlineCodeFlags(cmd);
     if (inlineFlags && words.slice(wi + 1).some((w) => runsInlineCode(cmd, inlineFlags, w.word.text))) {
       return bailWithCmd(`'${cmd}' is running inline code`);
     }
@@ -719,4 +737,124 @@ function resolvePathTarget(workspace: Workspace, base: string, text: string): Ap
   if (INERT_TARGETS.some((p) => value === p || value.startsWith(`${p}/`))) return null;
   const relative = workspace.relative(value);
   return { param: "path", value, ...(relative !== null ? { relative } : {}), pathy: true };
+}
+
+/**
+ * Approval targets for an ARGV-shaped shell call (`{ command, args?, env? }`,
+ * spawned directly -- the codemode `exec` door and overlay MCP runners).
+ *
+ * NO tokenizer, NO concatenation: argv is already separated, and rejoining to
+ * re-parse is the bug factory (`echo ";"` reads as a compound). Target vocab and
+ * the required/denyOnly split mirror the bash clean-parse so bash-anchored rules
+ * decide both doors: `cmd` (program basename, required; path-shaped program also
+ * emits its `path`), `path` (path-shaped argv + glued flag values, resolved to
+ * the root; bare words shadow as denyOnly `path`), `arg` (bare/flag words,
+ * denyOnly; exec-shaped ones carry `execFlag`), `env` (NAME=value deny targets;
+ * a name in `envShadows` carries `execFlag` like a bash assignment).
+ *
+ * THE BAIL DOCTRINE RIDES element-wise (ALWAYS_BAIL, program-as-arg interpreters,
+ * inline-code flags, find's executing flags): a cmd-level allow is consent to run
+ * the program, never to run code the bash door refuses to read.
+ *
+ * Garbage (`args` not a string array, `env` not an object) bails like an
+ * unparseable line, carrying the analyzed `cmd` so the deny floor still speaks.
+ *
+ * `envShadows` is the compiled userGate.execEnvVars (EMPTY for an `envSpawnGated`
+ * door, which refuses the name at spawn); default = shipped base, same contract
+ * as parseCommandline.
+ */
+export function parseArgvCall(
+  program: string,
+  rawArgs: unknown,
+  rawEnv: unknown,
+  workspace: Workspace,
+  envShadows: ReadonlySet<string> = EXEC_ENV_VARS,
+): BashParse {
+  const targets: ApprovalTarget[] = [];
+  const cmd = basename(program);
+  targets.push({ param: "cmd", value: cmd });
+  if (looksLikePath(program)) {
+    const planted = resolvePathTarget(workspace, workspace.root, program);
+    if (planted) targets.push(planted);
+  }
+  const bail = (reason: string): BashParse => ({ ok: false, reason, targets: [...targets] });
+
+  const argv: readonly unknown[] = rawArgs === undefined ? [] : (rawArgs as unknown[]);
+  if (!Array.isArray(argv) || argv.some((raw) => typeof raw !== "string")) {
+    return bail("args is not an array of strings");
+  }
+  const words = argv as readonly string[];
+
+  // Bail doctrine element-wise (see doc). The analyzed `cmd` rides the bail
+  // targets (pushed above), so the deny floor keeps its veto.
+  if (ALWAYS_BAIL.has(cmd)) return bail(`'${cmd}' runs arbitrary programs`);
+  if (ALWAYS_INLINE_INTERPRETERS.has(cmd)) return bail(`'${cmd}' takes its program as an argument`);
+  const inlineFlags = inlineCodeFlags(cmd);
+  if (inlineFlags && words.some((text) => runsInlineCode(cmd, inlineFlags, text))) {
+    return bail(`'${cmd}' is running inline code`);
+  }
+  if (cmd === "find" && words.some((text) => FIND_BAIL_FLAGS.has(text))) {
+    return bail("find is executing or deleting");
+  }
+
+  for (const text of words) {
+    if (text === "") continue;
+    if (text.startsWith("-")) {
+      const eq = text.indexOf("=");
+      if (eq > 0) {
+        const gluedExec = isExecFlagWord(cmd, text.slice(0, eq));
+        targets.push({
+          param: "arg",
+          value: text,
+          denyOnly: true,
+          ...(gluedExec ? { execFlag: true } : {}),
+        });
+        const value = text.slice(eq + 1);
+        if (value !== "" && looksLikePath(value)) {
+          const p = resolvePathTarget(workspace, workspace.root, value);
+          if (p) targets.push(p);
+        }
+      } else if (isExecFlagWord(cmd, text)) {
+        targets.push({ param: "arg", value: text, denyOnly: true, execFlag: true });
+      }
+      // Plain flags are inert, exactly as in the bash parse: the flag NAME is
+      // not data at risk, and glued/exec forms were covered above.
+      continue;
+    }
+    if (looksLikePath(text)) {
+      const p = resolvePathTarget(workspace, workspace.root, text);
+      if (p) targets.push(p);
+    } else {
+      targets.push({ param: "arg", value: text, denyOnly: true });
+      const shadow = resolvePathTarget(workspace, workspace.root, text);
+      if (shadow) targets.push({ ...shadow, denyOnly: true });
+    }
+  }
+
+  if (rawEnv !== undefined) {
+    if (typeof rawEnv !== "object" || rawEnv === null || Array.isArray(rawEnv)) {
+      return bail("env is not an object");
+    }
+    for (const [name, value] of Object.entries(rawEnv as Record<string, unknown>)) {
+      // A non-string value never spawns (own validation refuses it); the
+      // string form is bash triage's vocabulary.
+      if (typeof value !== "string") continue;
+      targets.push({
+        param: "env",
+        value: `${name}=${value}`,
+        denyOnly: true,
+        ...(envShadows.has(name) ? { execFlag: true } : {}),
+      });
+    }
+  }
+
+  // Same fold as bash clean-parse: one value one target, allow-demanded form
+  // wins over the denyOnly shadow.
+  const byKey = new Map<string, ApprovalTarget>();
+  for (const t of targets) {
+    const key = `${t.param}\u0000${t.value}`;
+    const prev = byKey.get(key);
+    if (!prev || (prev.denyOnly && !t.denyOnly)) byKey.set(key, t);
+  }
+  return { ok: true, targets: [...byKey.values()] };
 }

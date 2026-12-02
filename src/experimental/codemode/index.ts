@@ -22,9 +22,14 @@ import type { ToolDef } from "@core/extensions/tool-registry.ts";
 import type { CoreContext, ExtensionInstance } from "@core/extensions/types.ts";
 import { shadowedNames } from "./catalog.ts";
 import { codeModeEnabledFor } from "./enablement.ts";
+import { createExecTool, EXEC_TOOL_NAME } from "./exec-tool.ts";
 import { createHeadTool, createTailTool, HEAD_TOOL_NAME, TAIL_TOOL_NAME } from "./files-tools.ts";
 import { createShadowHandler } from "./shadow.ts";
 import { CODEMODE_TOOL_NAME, CodeModeTool } from "./tool.ts";
+
+// The loader reads WIRE_FACTORIES_EXPORT off the entry point, so re-exporting it
+// here is what registers exec's pool descriptor (module URL == this file).
+export { WIRE_TOOL_FACTORIES } from "./exec-tool.ts";
 
 // Mid priority: after delegation (250), before project-context (300).
 const CHUNK_PRIORITY = 260;
@@ -61,6 +66,10 @@ export function create(core: CoreContext): ExtensionInstance {
         // the shadow is on, fully callable from scripts and any dispatcher.
         registry.register(HEAD_TOOL_NAME, createHeadTool());
         registry.register(TAIL_TOOL_NAME, createTailTool());
+        // The argv spawn door: registered ONLY here (never outside codemode),
+        // shadowed like head/tail. The two-door rule (both shell doors leave the
+        // model wire together) rides the shadow subtraction, not a name convention.
+        registry.register(EXEC_TOOL_NAME, createExecTool(core));
       },
 
       /**

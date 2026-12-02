@@ -114,6 +114,9 @@ export class BashTool {
     difficulty: 2,
     tags: ["system"],
     execution: "worker",
+    // Approvals reads `command` as a shell command line (bash triage). Like the
+    // display hints: read via getMetadata, never sent to the provider.
+    shellCall: { shape: "text", commandParam: "command" },
     argDisplay: { command: { preview: "first-line", syntax: "shell" } },
     // Sinks with a display spec render the WHOLE multi-line command block
     // unfolded, shell-highlighted (the terminal keeps the argsSummary fold).

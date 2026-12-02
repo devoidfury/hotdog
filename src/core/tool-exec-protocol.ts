@@ -40,6 +40,13 @@ export interface WireToolConfig {
   coreTools?: Record<string, unknown>;
   envScrubbing?: boolean;
   envScrubExtra?: string[];
+  /**
+   * Env gate for model-driven exec calls: names a model's tool call may set.
+   * REQUIRED plain data at construction -- the factory REFUSES a missing/
+   * malformed value rather than mirror the schema default (a runner must not
+   * enforce a different spawn gate than the host).
+   */
+  execModelEnv?: { allow?: string[] };
 }
 
 export interface WireToolCtx {

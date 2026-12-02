@@ -63,3 +63,19 @@ export const DIGEST_MAX_ROWS = 256;
 export const DIGEST_ARGS_MAX_CHARS = 8192;
 export const DIGEST_ARGS_TOTAL_MAX_CHARS = 32768;
 export const DIGEST_ERROR_MAX_CHARS = 500;
+
+// ── exec tool (argv-only program spawn) ─────────────────────────────────────
+// v1 constants like every other cap here; no speculative config keys. The
+// only knob the tool carries is the ENV ALLOWLIST, which is schema-owned
+// (extension.json execModelEnv) because it is a security posture, not a cap.
+
+/** Wall deadline for one spawned program (the tool schema has no timeout
+ *  parameter: the script that wants a longer budget runs a longer command). */
+export const EXEC_TIMEOUT_MS = 60_000;
+
+/** Grace between SIGTERM and SIGKILL for the spawned process group. */
+export const EXEC_KILL_GRACE_MS = 2_000;
+
+/** In-memory output buffering cap across both streams (the bash tool's
+ *  stream-guard budget; past it the result says `[output truncated]`). */
+export const EXEC_MAX_OUTPUT_CHARS = 1_000_000;

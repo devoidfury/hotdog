@@ -182,6 +182,9 @@ export function createAgentFactory(
       },
       envScrubbing: resolved.envScrubbing !== false,
       envScrubExtra: envScrubExtraKeys(baseConfig),
+      // exec env gate: the merged top-level `execModelEnv` carries the schema
+      // default; the wire factory refuses a missing list rather than duplicate it.
+      execModelEnv: baseConfig.execModelEnv as { allow?: string[] } | undefined,
     };
 
     // Resolved-sourced values the agent needs (the resolved-bucket ledger). On

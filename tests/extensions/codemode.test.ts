@@ -106,9 +106,11 @@ describe("codemode manifest", () => {
     expect(meta.manifestError).toBeUndefined();
     expect(meta.provides).toEqual([]);
     // codeMode.enabled (global default true): the profile `codeMode` bool
-    // overrides it per agent (enablement.ts).
+    // overrides it per agent (enablement.ts). execModelEnv is the argv exec
+    // tool's env gate (schema-owned allowlist, no code-resident default).
     expect(Object.keys((meta.configSchema ?? {}) as Record<string, unknown>)).toEqual([
       "codeMode",
+      "execModelEnv",
     ]);
     expect(meta.loadOrder).toBe(10);
   });
@@ -117,13 +119,14 @@ describe("codemode manifest", () => {
 describe("codemode domain index", () => {
   it("self-excludes codemode from buckets and counts", async () => {
     const { core } = await bootCodemode();
-    // codemode itself carries tags ["system"]; one fixture system tool means
-    // the count must be 1, not 2. head/tail are registered too: they add one
-    // to files AND utility each (both tags), so files reads 3.
+    // codemode itself carries tags ["system"], and the exec spawn door too;
+    // one fixture system tool means the count must be 2, not 3. head/tail
+    // are registered too: they add one to files AND utility each (both
+    // tags), so files reads 3.
     core.toolRegistry.register("bashish", makeFixtureTool("bashish", { sideEffects: true, tags: ["system"] }));
     core.toolRegistry.register("readish", makeFixtureTool("readish", { tags: ["files"] }));
     const line = await indexLine(core.toolRegistry);
-    expect(line).toContain("system(1)");
+    expect(line).toContain("system(2)");
     expect(line).toContain("files(3)");
     expect(line).toContain("utility(2)");
     expect(line).not.toContain("codemode");
@@ -195,12 +198,13 @@ describe("codemode domain index", () => {
       'Domains: files(3) utility(2) untagged(0). searchTools("<domain>") lists names + descriptions; describeTool(name) gives arguments.',
     );
 
-    // Contrast: unsandboxed shows all three legs.
+    // Contrast: unsandboxed shows all three legs (exec's own system tag
+    // joins bashish's: system(2)).
     const open = await bootCodemode();
     open.core.toolRegistry.register("readish", makeFixtureTool("readish", { tags: ["files"] }));
     open.core.toolRegistry.register("bashish", makeFixtureTool("bashish", { sideEffects: true, tags: ["system"] }));
     open.core.toolRegistry.register("srv__x", makeFixtureTool("srv__x", { sideEffects: true, tags: [] }));
-    expect(await indexLine(open.core.toolRegistry)).toContain("system(1)");
+    expect(await indexLine(open.core.toolRegistry)).toContain("system(2)");
 
     // The difficulty + blacklist legs filter too.
     const capped = await bootCodemode({ defaultMaxToolDifficulty: 1 });

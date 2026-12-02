@@ -42,7 +42,7 @@ import {
   type ApprovalRules,
   type ResolvedUserGateConfig,
 } from "@utils/approvals/rules.ts";
-import { extractTargets, suggestRuleLine } from "@utils/approvals/index.ts";
+import { extractTargets, resolveShellCall, suggestRuleLine } from "@utils/approvals/index.ts";
 import type { ToolDisplaySpec } from "@core/extensions/tool-registry.ts";
 import { resolveCliDiff, renderCliDiff } from "@utils/cli/diff-render.ts";
 import { spoofSafe } from "@utils/spoof.ts";
@@ -511,18 +511,24 @@ function candidateBlock(next: unknown, core: CoreContext): ResolvedUserGateConfi
 function ruleFieldsMoved(previous: unknown, next: unknown): boolean {
   const pick = (v: unknown) => {
     const b = (v ?? {}) as Record<string, unknown>;
-    return { default: b.default ?? null, allow: b.allow ?? null, deny: b.deny ?? null, tools: b.tools ?? null };
+    return {
+      default: b.default ?? null,
+      allow: b.allow ?? null,
+      deny: b.deny ?? null,
+      tools: b.tools ?? null,
+      shellTools: b.shellTools ?? null,
+      execEnvVars: b.execEnvVars ?? null,
+    };
   };
   return !canonEqual(pick(previous), pick(next));
 }
 
-/** Rule-set shape, secret-free: counts + the default posture. The rule strings
- *  themselves are patterns the operator wrote, not secrets, but the audit line
- *  stays a summary rather than a dump -- a large allow list would otherwise
- *  bury the one fact that matters (what changed shape). */
+/** Rule-set shape, secret-free: counts + the default posture. A summary, not a
+ *  dump. shellTools and env shadows each get their own count: a new shell pattern
+ *  or a list that dropped LD_PRELOAD is a posture change "same shape" would bury. */
 function describeRuleSwap(before: ApprovalRules, after: ApprovalRules): string {
   const shape = (r: ApprovalRules) =>
-    `default=${r.default}, ${r.allow.length} allow, ${r.deny.length} deny, ${r.tools.length} tool patterns`;
+    `default=${r.default}, ${r.allow.length} allow, ${r.deny.length} deny, ${r.tools.length} tool patterns, ${r.shellTools.length} shell patterns, ${r.execEnvVars.size} env shadows`;
   const b = shape(before);
   const a = shape(after);
   return b === a ? `same shape, rule contents changed (${a})` : `${b} -> ${a}`;
@@ -609,6 +615,11 @@ export function create(core: CoreContext): ExtensionInstance {
   const displayOf = (toolName: string): ToolDisplaySpec[] | undefined =>
     core.toolRegistry?.getMetadata(toolName)?.display;
 
+  /** Shell descriptor via getMetadata, like the display hints (optional chain:
+   *  bare doubles have no registry). Overlay/built-in resolution is in resolveShellCall. */
+  const shellCallOf = (toolName: string) =>
+    core.toolRegistry?.getMetadata(toolName)?.shellCall;
+
   const handler = async (payload: ToolCallPayload): Promise<GateAction | undefined> => {
     try {
       const parsedArgs = parseToolArgs(payload.input);
@@ -624,7 +635,7 @@ export function create(core: CoreContext): ExtensionInstance {
           bailReason: "no workspace on the tool context",
         };
       } else {
-        call = extractTargets(payload.toolName, parsedArgs.args, workspace, gate.rules);
+        call = extractTargets(payload.toolName, parsedArgs.args, workspace, gate.rules, shellCallOf);
       }
 
       const decision = decide(call, gate.rules);
@@ -676,18 +687,29 @@ export function create(core: CoreContext): ExtensionInstance {
         return;
       }
 
+      // The text the persist-time compound sniff may inspect: a text-shape shell
+      // command line, or a non-shell tool's `command`/`cmd`. argv passes undefined
+      // -- its elements are data, separators mean nothing.
+      const persistCommandText = (): unknown => {
+        if (!parsedArgs.ok) return undefined;
+        const args = parsedArgs.args;
+        const spec = resolveShellCall(payload.toolName, gate.rules, shellCallOf);
+        if (!spec) return args.command ?? args.cmd;
+        if (spec.shape === "argv") return undefined;
+        const pname = spec.commandParam ?? "command";
+        return args[pname] ?? (pname === "command" ? args.cmd : undefined);
+      };
+
       // "Allow and save rule" is offered only when the host can persist
       // (live store + bound config dir) and saveCandidates vetted the rule.
-      // Doubles without a store keep the plain options.
+      // Doubles without a store keep the plain options. The compound sniff
+      // applies ONLY to text-shape (an argv filename containing `;` is one arg,
+      // so it must not silently lose the save offer).
       const saveEntries =
         core.configStore &&
         typeof core.resolved?.configDir === "string" &&
         core.resolved.configDir !== ""
-          ? saveCandidates(
-              call,
-              candidateBlock(undefined, core),
-              parsedArgs.ok ? parsedArgs.args.command ?? parsedArgs.args.cmd : undefined,
-            )
+          ? saveCandidates(call, candidateBlock(undefined, core), persistCommandText())
           : null;
 
       // Approve what you can read: a call whose tool declares a kind "diff"

@@ -76,10 +76,10 @@ Then point it at your inference server (`HOTDOG_AI_URL`/`HOTDOG_API_KEY` or `pro
 - **Tiny core, extensions to build out the agent you want.** Disable any feature you don't like, drop in your own extensions to add new functionality.
 
 ### UI Modes
-- **One-shot CLI** -- non-interactive single prompt (`hotdog -p "your prompt"`). _(stable)_
-- **Interactive CLI** -- readline-based interactive session (`hotdog` or `hotdog cli`). _(stable)_
-- **Web UI** -- webserver mode (`hotdog webui`). _(beta)_
-- **Machine interface** -- JSONL over stdio: `hotdog rpc` (persistent) or `-p --json-events` (single turn). _(stable)_
+- **One-shot CLI** -- non-interactive single prompt (`hotdog -p "your prompt"`).
+- **Interactive CLI** -- readline-based interactive session (`hotdog` or `hotdog cli`).
+- **Web UI** -- webserver mode (`hotdog webui`).
+- **Machine interface** -- JSONL over stdio: `hotdog rpc` (persistent) or `-p --json-events` (single turn).
 
 ### Features
 - **Tool calling** -- File operations, bash, HTTP requests, web search, and more

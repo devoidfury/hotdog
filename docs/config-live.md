@@ -94,7 +94,7 @@ A `webui.port` write rebinds the listener. The reply is composed and sent FIRST,
 
 ### Approvals gate rules
 
-`userGate.allow`/`deny`/`default`/`tools` field writes recompile BEFORE the swap; a rule that fails to compile is refused pre-swap, so a bad live edit reaches neither fail-closed block-all nor silent allow-all. Post-swap, the gate's rules holder takes the fresh set; in-memory per-session grants survive (they are grants, not rules), a decision already in flight keeps the answer that was asked about it, and the boot fail-closed posture is unchanged for boots. The panel's write paths pre-compile gate rules before the file, on both write tails: a whole-field write and a single rule appended or removed. (A rule added or removed through the panel is a list op: pre-compiled, persisted, and folded into the running set at the next field write of any key or at restart.) A gate that is OFF at boot registers no hook: on that host these writes honestly answer restart-required.
+`userGate.allow`/`deny`/`default`/`tools`/`shellTools`/`execEnvVars` field writes recompile BEFORE the swap; a rule that fails to compile is refused pre-swap, so a bad live edit reaches neither fail-closed block-all nor silent allow-all. Post-swap, the gate's rules holder takes the fresh set; in-memory per-session grants survive (they are grants, not rules), a decision already in flight keeps the answer that was asked about it, and the boot fail-closed posture is unchanged for boots. The panel's write paths pre-compile gate rules before the file, on both write tails: a whole-field write and a single rule appended or removed. (A rule added or removed through the panel is a list op: pre-compiled, persisted, and folded into the running set at the next field write of any key or at restart.) A gate that is OFF at boot registers no hook: on that host these writes honestly answer restart-required.
 
 ### Speech-to-text
 
@@ -136,7 +136,7 @@ Changing a security-relevant setting mid-run never passes silently. Every audite
 - `webSearch.braveApiKey`, `tavilyApiKey`, `searxngInstanceUrl`: live per search. Keys render only as set/unset/changed states; the SearXNG endpoint renders as host only. Zero key bytes in any line.
 - Shared-client endpoint and credential changes (`baseUrl`/`aiUrl`, `apiKey`, and provider-list changes that move the resolved endpoint): the audit line renders the redacted host for an endpoint and "credential replaced (value not shown)" for a key.
 - Webui auth changes: the credential is reported as replaced and `trustedProxy` as changed, both without value bytes; the TTL is a duration and prints. STT endpoint changes render host:port only.
-- `userGate` rule swaps: the line is a shape summary (default posture + rule counts), not a dump. `execFence`/`toolExec` posture lines name the posture values and the writing session.
+- `userGate` rule swaps: the line is a shape summary (default posture + allow/deny counts + tool-pattern, shell-pattern and env-shadow counts), not a dump. `execFence`/`toolExec` posture lines name the posture values and the writing session.
 
 ## When a write fails
 
@@ -161,6 +161,7 @@ The complete list. Anything not listed as live above answers `restart-required`,
 **By physics:**
 
 - The exec fence and the pooled-runner environment snapshot for **running** pool entries: entries spawned after the change fence per the new posture; in-flight runners keep theirs until the entry turns over. The pool's tool set is fixed at the first worker-plane build.
+- `execModelEnv` (the experimental codemode `exec` spawn-env gate): registers no apply hook, so its rows answer `restart-required`. On the pool door that is literally true -- the allowlist rides the invoke frame and running entries keep their spawn-time gate, the same snapshot as the previous bullet -- and only the inline door is under-claimed: it re-reads the block per call, so a saved field write governs the next inline `exec`.
 - A **running agent's** pinned trust and build-frozen scalars (new builds honor the file; see "New builds only").
 - The websocket frame-size cap, fixed at listener construction (the send-path upload limits themselves read per send; the cap rides the next `webui.port` rebind or restart).
 - `webui.port: 0` -- "any free port" needs a fresh listener and is never a rebind target.

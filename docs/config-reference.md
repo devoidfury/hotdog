@@ -59,7 +59,7 @@ All three forms above are equivalent.
 { "api_key": "$MY_API_TOKEN" }
 ```
 
-Rules: whole-string only (`"http://$HOST"` and `"cost $5"` are left alone); an unset variable is a hard config error at startup, not a silent literal. No escape syntax -- there is no way to write a literal value that is exactly `$SOMETHING`. `env` objects (`bashTool.env`, `mcpServers[].env`) are exempt from key normalization and keep variable names verbatim (`http_proxy`, not `httpProxy`), and so are the model ids in [`modelPricing`](#modelpricing) -- their rate entries still normalize normally.
+Rules: whole-string only (`"http://$HOST"` and `"cost $5"` are left alone); an unset variable is a hard config error at startup, not a silent literal. No escape syntax -- there is no way to write a literal value that is exactly `$SOMETHING`. `env` objects (`bashTool.env`, `mcpServers[].env`) are exempt from key normalization and keep variable names verbatim (`http_proxy`, not `httpProxy`), and so are the model ids in [`modelPricing`](#modelpricing) -- their rate entries still normalize normally. The same exemption covers the keys of the two [`userGate`](#usergate) pattern maps (`tools`, `shellTools`): those keys are TOOL NAME patterns, not config keys, so `mcp__db__query` stays `mcp__db__query` (camelCasing it renames the tool the pattern was written to reach); the pattern map's own members and each entry below it still normalize.
 
 ---
 
@@ -1348,10 +1348,22 @@ Extensions register their own configuration namespaces. Each extension's config 
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `enabled` | `boolean` | `true` | Global default for the codemode surface (tool, shadow, prompt chunk). A profile's `codeMode` bool overrides it per agent, in both directions: `codeMode: false` opts one profile out of an on-by-default session, `codeMode: true` opts one profile back into a session with the global default off. Off per agent means the `codemode`/`head`/`tail` defs leave the wire and no prompt chunk renders; resolved per request, so a profile switch lands immediately. |
+| `enabled` | `boolean` | `true` | Global default for the codemode surface (tool, shadow, prompt chunk). A profile's `codeMode` bool overrides it per agent, in both directions: `codeMode: false` opts one profile out of an on-by-default session, `codeMode: true` opts one profile back into a session with the global default off. Off per agent means the `codemode`/`head`/`tail`/`exec` defs leave the wire and no prompt chunk renders; resolved per request, so a profile switch lands immediately. |
 
 ```json
 { "codeMode": { "enabled": false } }
+```
+
+### `execModelEnv`
+
+Env gate for the codemode `exec` tool (the argv-only program spawn; see the extension README). Registers as a top-level key through the extension `configSchema`; only reachable once `@experimental` is in `extensionPaths`. `exec` runs a program with `{ command, args?, env? }` and NO shell; the `env` object may set only the names on this allow. Any other name is a **hard spawn refusal carrying an error** -- the spawn does not happen, nothing is silently dropped. The base env is always the scrubbed agent env (`agentSpawnEnv`); allowlisted model names merge last. On the pooled exec plane the list rides the invoke frame as a required value and a missing one refuses the tool's construction -- the runner never re-reads config. The shipped list is disjoint by test from the bash approvals layer's code/trust-path variables (`LD_PRELOAD`, `NODE_OPTIONS`, ...), so a name the spawn gate admits is never one whose shell assignment the gate would hold at the prompt.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `allow` | `string[]` | `["LANG","LC_ALL","TZ","NO_COLOR"]` | Env variable NAMES a model-set `exec` call may carry. `[]` refuses every `env` a script sets (env-less spawns still run). |
+
+```json
+{ "execModelEnv": { "allow": ["LANG", "TZ", "NODE_ENV"] } }
 ```
 
 ### `showMe`
@@ -1625,7 +1637,7 @@ Rule grammar, for `allow` and `deny` entries:
 | Entry | Matches |
 |-------|---------|
 | `bash` | every call to that tool; `*` works in the tool part (`mcp__*`) |
-| `bash.cmd=git` | a bash segment whose command basename is `git` |
+| `bash.cmd=git` | a bash segment whose command basename is `git` -- and (shell-family aliasing, see below) the program of any shell-descriptor call, e.g. `exec {command:"git"}` |
 | `edit.paths=src` | a file-tool path argument (any of `path`, `paths`, `file_path`, `filePath`, `dir`, `directory`), matched in the `workspace.deny` dialect -- component sequence at any depth, `*`/`?` inside one component -- against BOTH the absolute and the workspace-relative path |
 | `bash.path=/etc/passwd` | a path-shaped bash argument or redirection target (same dialect) |
 | `bash.env=LD_PRELOAD=/tmp/e.so` | a `NAME=value` assignment in **command position**; the matched value is the whole `NAME=value` text, so `bash.env=LD_PRELOAD=*` covers every value of that variable |
@@ -1725,23 +1737,66 @@ assignments with those variables set, and the analysis agrees. It consumes the a
 `CI=true make` needs no rule), names the program behind them, and keeps each assignment as an `env` target for rules. This
 is what the shipped floor depends on: without it `FOO=x rm -rf /` has `FOO=x` as its command basename and `bash.cmd=rm`
 watches it walk past. Values are split the way their variables split (whitespace for `LD_PRELOAD`, `:` for `PATH`) so each
-path-shaped piece reaches `bash.path` denies. A handful of variables have values that ARE code or a search path the program
-trusts -- `LD_PRELOAD`, `LD_LIBRARY_PATH`, `DYLD_*`, `PATH`, `BASH_ENV`, `ENV`, `PROMPT_COMMAND`, `NODE_OPTIONS`,
-`PYTHONPATH`, `PERL5OPT`, `RUBYOPT`, `GIT_SSH_COMMAND`, `GIT_CONFIG_GLOBAL`, `GIT_EXEC_PATH` -- and one of those is an exec
-shadow: under `"ask"`/`"deny"`, an allow earned by a bare tool- or `cmd`-level rule alone steps back to ask ("flag value
-cannot be verified"); under `"allow"` the posture runs it, so veto the variable itself (`"deny": ["bash.env=LD_PRELOAD=*"]`). A
-rule naming the value lifts it (`bash.env=NODE_OPTIONS=--require ./preload.js`), as does `bash.env=NODE_OPTIONS=*` if you
-mean every value. A quoted NAME is not an assignment to bash (`'LD_PRELOAD'=x` is a command literally named `LD_PRELOAD=x`),
-and since one word of quoting cannot be resolved here, that bails; a quoted VALUE is an assignment, as in bash.
+path-shaped piece reaches `bash.path` denies. Which variables count that way is a list you own: `execEnvVars`. Its shipped
+base -- `LD_PRELOAD`, `LD_LIBRARY_PATH`, `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`, `PATH`, `BASH_ENV`, `ENV`,
+`PROMPT_COMMAND`, `NODE_OPTIONS`, `PYTHONPATH`, `PERL5OPT`, `RUBYOPT`, `GIT_SSH_COMMAND`, `GIT_CONFIG_GLOBAL`,
+`GIT_EXEC_PATH` -- is the schema default, not a hardcoded suspicion: a project whose `GIT_SSH_COMMAND` wrapper is routine
+drops that name and stops paying a prompt for it, and a project whose in-house runtime selects code (`APP_JIT_HOOK`) adds
+its own and gets held like the rest. The field REPLACES the base (the `deny` dialect), so trusting one shipped name means
+restating the ones you still want held; `[]` turns the demotion off entirely. A name on the list is an exec shadow: under
+`"ask"`/`"deny"`, an allow earned by a bare tool- or `cmd`-level rule alone steps back to ask ("flag value cannot be
+verified"); under `"allow"` the posture runs it, so veto the variable itself (`"deny": ["bash.env=LD_PRELOAD=*"]`). A rule
+naming the value lifts it (`bash.env=NODE_OPTIONS=--require ./preload.js`), as does `bash.env=NODE_OPTIONS=*` if you mean
+every value. Dropping a name never hides anything from `deny`: the assignment stays an `env` target and its path-shaped
+value pieces still reach `bash.path`. A quoted NAME is not an assignment to bash (`'LD_PRELOAD'=x` is a command literally
+named `LD_PRELOAD=x`), and since one word of quoting cannot be resolved here, that bails; a quoted VALUE is an assignment,
+as in bash.
+
+**Shell-family aliasing -- one rule space for every shell door.** A tool with a
+`shellCall` descriptor (built-in `bash`, or any tool declared via `shellTools`
+or registry metadata) is a SHELL call, and its targets speak bash's vocabulary
+(`cmd`, `path`, `arg`, `env`). A PARAM rule whose tool part matches the `bash`
+anchor therefore decides EVERY shell call, not just `bash`: the shipped
+`bash.cmd=rm` vetoes a direct-spawn `exec {command:"rm"}`, and `allow:
+["bash.cmd=git"]` admits it -- a second door onto the same programs cannot
+escape the rules that cover the first, and no overlay pattern can make a
+sibling self-scoping. The aliasing is deliberately **asymmetric**:
+one-directional (a rule naming another shell tool like `exec` or `mcp__*` is
+exact-glob and never leaks onto `bash` or a sibling); vocabulary-bounded (`paths`,
+`url`, `query`, `script`, `statement` keep exact-tool meaning -- naming the bash
+anchor is not consent for model-authored code, so `bash.script=*` matches
+nothing); and tool-level rules never alias (naming a tool means that tool, so
+`allow: ["bash"]` never admits a sibling). An argv-shaped call is triaged
+without a tokenizer -- `command`/`args`/`env` are read directly and NEVER joined
+back into shell text -- so a data value containing `;` or `&&` stays one
+argument and is never misread as a compound; its `env` object yields
+`bash`-vocabulary `env` targets. The bash BAIL DOCTRINE rides element-wise --
+always-bail prefixes (`env`, `xargs`), program-as-argument interpreters (`awk`),
+inline-code flags (`sh -lc`, `node -e`, glued `-c'...'`), find's executing words
+-- so a cmd-level allow is never consent to inline code at either door. An
+argv `env` object yields `env` targets that carry the SAME exec-flag shadow a
+shell `LD_PRELOAD=` assignment earns, so an UNGATED argv door (an overlay MCP
+runner -- nothing gates an external server's spawn) steps a tool-/cmd-level
+allow back to one ask. The exception is a door whose descriptor declares
+`envSpawnGated` -- the codemode `exec` tool refuses env names outside
+`execModelEnv.allow` at spawn itself, so no prompt is spent on a value that
+never spawns.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `enabled` | `boolean` | `true` | Gate on. Set `false` to load nothing: no prompts, no deny enforcement, no hooks. Boot-owned: toggling it is restart-required. |
 | `default` | `string` | `"allow"` | The posture after deny and allow: `allow` runs everything the deny list does not veto (the default, nothing prompts), `ask` prompts on everything the allow list does not cover (and on anything unreadable), `deny` blocks it without prompting (allowlist-only; also denies unrecognized tools and unanalyzable bash). |
 | `tools` | `object` | `{}` | Extra tool patterns and which of their params are approval targets, e.g. `{ "mcp__db__query": ["statement"] }`. Naming a tool also marks it recognized, so it follows `default` instead of always asking. |
+| `shellTools` | `object` | `{}` | Mark a tool pattern as a SHELL call for tools whose registry you do not own (argv-shaped MCP runners and the like), e.g. `{ "mcp__powershell__*": { "shape": "argv", "commandParam": "command", "argsParam": "arguments" } }`. Tools with a registry `shellCall` descriptor (`bash`: text; the codemode `exec` tool: argv) need no entry -- this overlay is only for registry-less tools, and it outranks metadata. `shape: "text"` reads `commandParam` as a shell command line through the bash triage; `"argv"` reads `commandParam` as a program name + `argsParam` as a string array + a plain-object env read from `envParam` (default `env`; name the real key if the runner spells it otherwise, or its env values stay invisible to approvals), triaged WITHOUT a tokenizer and never rejoined into shell text (an argument containing `;` is one argument, never a compound); the bash bail doctrine still rides element-wise (inline-code flags bail). A shell call shares bash's target vocabulary, so bash-anchored rules decide it (see below). First matching pattern wins. `envSpawnGated: true` (argv only) marks a door that refuses env names outside its own allowlist at spawn (the codemode `exec` tool); its env values skip the `execEnvVars` shadow -- leave it out for MCP runners, which nothing else gates. A malformed entry is a startup `ConfigError`, never a silently ignored overlay. |
+| `execEnvVars` | `string[]` | `["LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "PATH", "BASH_ENV", "ENV", "PROMPT_COMMAND", "NODE_OPTIONS", "PYTHONPATH", "PERL5OPT", "RUBYOPT", "GIT_SSH_COMMAND", "GIT_CONFIG_GLOBAL", "GIT_EXEC_PATH"]` | The env variable NAMES whose command-position assignment is an exec shadow (see above): the value selects code or a trust path, so a tool-/`cmd`-level allow steps back to one ask. Exact names, case-sensitive. **Replacing the list replaces the base** -- adding one of your own means restating the shipped names you still want, and `[]` switches the demotion off. UNGATED argv doors consult this set too (`env: { LD_PRELOAD: ... }` on an MCP runner demotes just like the shell assignment); only a door declaring `envSpawnGated` -- the codemode `exec` tool, whose env is refused at spawn unless named by `execModelEnv.allow` -- skips it, and there a name that appears on BOTH lists behaves oppositely on the two doors: bash holds it at the prompt, the gated spawn accepts it. A spelling that could never be an assignment is a startup `ConfigError`. |
 | `askTimeoutSecs` | `number` | `0` | How long an approval prompt holds for a human before it expires into a deny ("approval window expired (no human answer within Ns)"; never an allow, never a grant). `0` holds forever. Precedence vs `websocket.questionStrategy`/`questionTimeoutSecs`: the gate timer applies on **every** surface and the two race -- whichever fires first settles the hold, and both settle toward deny (`questionStrategy: "default"` resolves the question with its default, which for an approval is `deny`; `"cancel"` additionally interrupts the session). The timer is live-configurable under the `userGate` root. |
 | `allow` | `string[]` | `[]` | Rules that silence the ask. |
 | `deny` | `string[]` | `["bash.cmd=rm", "bash.cmd=curl", "bash.cmd=wget", "bash.cmd=nc", "bash.cmd=sudo", "bash.cmd=dd"]` | Rules that block without prompting; deny beats allow. Ships with a default list vetoing the classic destructive/exfiltrating commands; `[]` restores broad trust. |
+
+Keys of the two pattern maps (`tools`, `shellTools`) are TOOL NAME patterns, not config keys, and they survive config
+key normalization verbatim: `mcp__db__query` stays `mcp__db__query` (the same rule that keeps `env` variable names and
+`modelPricing` model ids intact). The block's own members still normalize -- `shell_tools` reads as `shellTools`, and a
+`command_param` spelling inside an entry reads as `commandParam`.
 
 The default posture is the second shape below: broad trust, specific vetoes.
 

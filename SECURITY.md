@@ -128,6 +128,43 @@ containment for an actively adversarial model, only as friction against honest
 mistakes. The real mediation planes stay the exec fence (`toolExec`/`execFence`)
 and `workspace.deny`, with their own stated limits above.
 
+A command-position `NAME=value` assignment naming a code/trust-path variable
+(`LD_PRELOAD`, `NODE_OPTIONS`, `PATH`, ...) demotes a bash tool-/cmd-level allow
+to an ask -- the argv0 looks clean while the value selects what runs. WHICH
+names count is operator config (`userGate.execEnvVars`): the list above is its
+shipped default, and replacing it -- dropping a routine wrapper's variable, or
+adding an in-house one that selects code -- is the operator's informed choice.
+Dropping a name removes the demotion, never the visibility: the assignment stays
+an `env` target and its path-shaped value pieces still reach `bash.cmd`/`bash.path`
+denies. On the argv side the demotion depends on whether the door gates env
+at spawn. A door that declares `envSpawnGated` (the codemode `exec` tool)
+refuses env names outside its allowlist (`execModelEnv`) before anything spawns,
+so it carries no shadow and a tool-level allow holds -- an ask about a value
+that never spawns would be theater. An UNGATED argv door -- an MCP runner named
+by `userGate.shellTools`, whose spawn nothing here controls -- earns the same
+shadow as a shell assignment: `env: { LD_PRELOAD: ... }` steps a tool-/cmd-level
+allow back to one ask. The shipped `execModelEnv` list shares no name with the
+shipped shadow base, pinned by test; the two lists are configured separately, so
+on a gated door a name an operator puts on BOTH behaves oppositely (bash holds
+it at the prompt, the gated spawn accepts it).
+
+The bash target vocabulary is shared by every shell door. A PARAM rule over
+`cmd`/`path`/`arg`/`env` whose tool part matches the `bash` anchor also decides
+a direct-spawn (`argv`-shaped) call, so the shipped `bash.cmd=rm` vetoes
+`exec {command:"rm"}` -- a second door onto the same programs cannot escape the
+rules that cover the first. The aliasing is one-directional (a rule naming a
+different shell tool never covers bash or a sibling), bounded to that vocabulary
+(`paths`/`url`/`query` stay exact-tool; `script`/`statement` -- model-authored
+code -- are never reached by naming the bash anchor), and tool-level rules never
+alias (naming a tool means that tool). An argv call is triaged without a
+tokenizer: its `command`/`args`/`env` are read directly and NEVER joined back
+into shell text, so a data value containing `;` or `&&` is never misread as a
+compound command. The bash BAIL DOCTRINE rides the argv triage element-wise --
+always-bail prefixes (`env`, `xargs`), program-as-argument interpreters (`awk`),
+inline-code flags (`sh -lc`, `node -e`, glued `-c'...'`), find's executing words
+-- so a cmd-level allow is never consent to inline code at either door:
+`exec {command:"sh",args:["-lc",...]}` holds exactly like `sh -lc ...` in bash.
+
 ## Reporting a Vulnerability
 
 Report any discovered vulnerability to devoidfury at `hotdog.agent.hotline@gmail.com` or via `furycodes.com`.

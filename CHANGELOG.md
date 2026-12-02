@@ -2,6 +2,110 @@
 
 ## Unreleased
 
+- **Shell-family rule aliasing: one rule space for every shell door.** A tool
+  carrying a `shellCall` descriptor is a shell call, and PARAM rules over
+  bash's target vocabulary (`cmd`/`path`/`arg`/`env`) whose tool part matches
+  the `bash` anchor now decide it: the shipped `bash.cmd=rm` vetoes a
+  direct-spawn `exec {command:"rm"}`, and `allow: ["bash.cmd=git"]` admits it.
+  The aliasing is one-directional (a rule naming another shell tool never
+  leaks onto bash or a sibling), bounded to that vocabulary (`paths`/`url`/
+  `query` stay exact-tool; `script`/`statement` -- model-authored code -- are
+  never reached by naming the bash anchor), and tool-level rules never alias.
+  Recognition is per-tool metadata (`ToolMetadata.shellCall`, read via
+  `getMetadata` like the display hints) with an operator overlay
+  `userGate.shellTools` (glob -> `{ shape: "text" | "argv", commandParam?,
+  argsParam?, envParam?, envSpawnGated? }`) for tools whose registry you do not own, e.g. an argv-shaped
+  MCP runner; the registry itself cannot be changed for those. `bash` declares
+  `text`. An argv-shaped call is triaged WITHOUT a tokenizer (bash's
+  clean-parse required/denyOnly rules AND its bail doctrine applied
+  element-wise -- always-bail prefixes, `awk`-style interpreters, inline-code
+  flags (`sh -lc`, `node -e`, glued `-c'...'`), find's executing words -- so a
+  cmd-level allow is never consent to inline code at either door; the env
+  object (read from the descriptor's `envParam`, default `env` -- an
+  undeclared renamed env channel is approval-blind) yields `bash.env=`-vocabulary
+  targets) and its argv is NEVER concatenated
+  back into shell text -- an argument containing `;` is one argument, never a
+  compound. `saveCandidates`' compound-line sniff applies only to text-shape
+  commands.
+- **`exec`: the argv-only program spawn, registered by codemode.**
+  `{ command, args?, env? }`, `additionalProperties: false` -- a direct
+  `spawn`, no shell, no assembled command line. `sideEffects: true`,
+  `execution: worker`, tagged `system`, difficulty 2; shadowed from the model
+  wire exactly like `head`/`tail` (invisible to the model, fully callable from
+  scripts and any dispatcher) and never exposed outside codemode. Combined
+  stdout/stderr, an `exit_code` result entry, a fixed timeout killing the
+  process group (constants in `options.ts`, no new knobs). Two-door rule:
+  while codemode is enabled the shadow takes both shell doors off the model
+  wire -- the text door (`bash`) and the argv door (`exec`) -- together, so
+  the model reaches programs only through a script; when codemode is off,
+  `exec` leaves the wire with the rest of the codemode surface
+  (`CODEMODE_SURFACE`) and the direct `bash` door stays. The shadow is a
+  name-based subtraction (keep-direct and `pinned` tools are exempt), so this
+  holds only because no `shellCall`-bearing tool is keep-direct or `pinned` --
+  pinned by a fleet-wide test (`tests/extensions/codemode-shell-doors.test.ts`),
+  not by the type system.
+- **Exec env allowlist (`execModelEnv`).** New top-level config key (the
+  codemode extension's `configSchema`; schema default
+  `["LANG","LC_ALL","TZ","NO_COLOR"]`, no code-resident default -- unset
+  allowlists nothing). The ONLY env names a model-set `exec` call may carry;
+  any other name is a hard spawn refusal carrying an error, never a silent
+  drop. Both execution paths build the child env through the bash tool's
+  shared `agentSpawnEnv` builder (scrubbed base, agent defaults, allowlisted
+  model env merged last); on the pooled plane the list rides the invoke frame
+  as a required plain value (`WireToolConfig.execModelEnv`) and the wire
+  factory refuses a missing or malformed one instead of defaulting (E1
+  doctrine). The shipped list is pinned disjoint (mirror test) from the bash
+  approvals layer's `EXEC_ENV_VARS` code/trust-path set -- and because THIS
+  door gates env at spawn, its descriptor declares `envSpawnGated` and its env
+  targets carry no exec-flag shadow; an UNGATED argv door (an MCP runner named
+  via `userGate.shellTools`) earns the demotion exactly like a shell
+  `LD_PRELOAD=` assignment, since nothing else controls that server's spawn.
+- **The env-shadow list is config now (`userGate.execEnvVars`).** Which
+  command-position assignments demote a tool-/cmd-level `bash` allow
+  (`LD_PRELOAD`, `NODE_OPTIONS`, `PATH`, `GIT_SSH_COMMAND`, ...) was hardcoded
+  in the triage; the set is now a field whose schema default IS that shipped
+  base. Replacing it replaces the base -- the `deny` dialect -- so a routine
+  `GIT_SSH_COMMAND` wrapper drops off the list, an in-house code-bearing
+  variable (`APP_JIT_HOOK`) joins it and is held exactly like the rest, and
+  `[]` turns the demotion off altogether. Exact, case-sensitive names; a
+  spelling that could never be an assignment is a startup `ConfigError`, never
+  an inert entry. Removal costs no visibility: the assignment stays an `env`
+  target and its path-shaped value pieces still reach `bash.path` denies.
+  Live under the `userGate` root (the swap's audit line now counts tool
+  patterns, shell patterns and env shadows), and UNGATED argv doors consult the
+  set too (`env: { LD_PRELOAD: ... }` on an MCP runner demotes like the shell
+  assignment); only a door declaring `envSpawnGated` (the codemode `exec` tool)
+  skips it, its env refused at spawn unless `execModelEnv.allow` names it.
+- **codemode import gate (breaking, experimental tier).** `import`/`export`
+  statements and dynamic `import(...)` in a script are refused by the bridge
+  BEFORE the child spawns, with an actionable error ("imports are not
+  available in codemode; use tools.read/tools.exec"). The scan is
+  syntax-level (Bun.Transpiler over the script in module context, then the
+  body context the runner compiles), so the word inside a string, comment, or
+  identifier runs clean, and a genuine syntax bug still reaches the runner's
+  own located error rather than being masked. No `require` compat shim --
+  there never was one. The superseded "use `require` for filesystem work in a
+  degraded session" escape text in the codemode README and SECURITY.md is
+  replaced: files go through `tools.read`/`tools.head`/`tools.tail`, programs
+  through `tools.exec`.
+- Docs: `docs/config-reference.md` gains the `userGate.shellTools` field row,
+  the shell-family aliasing section, and the `execModelEnv` key;
+  `docs/agents/tools-and-skills.md` gains the `shellCall` ToolMetadata bullet
+  and the `exec` tool-table row; the codemode README documents `exec`, the env
+  gate, and the import gate (and its journal-isolation pin is now
+  structural). `src/core/` carries zero 'codemode' occurrences
+  (lint-enforced; the wire field and the extension stay decoupled).
+- **Fix: config key normalization no longer mangles map keys that are DATA --
+  `userGate.tools` / `userGate.shellTools` in particular.** Config loading
+  camelCases keys (`chat_timeout_secs` -> `chatTimeoutSecs`), with verbatim
+  carve-outs for `env` variable names and `modelPricing` model ids. The two
+  userGate pattern maps were missing from that list, and their keys are TOOL
+  NAME GLOBS: the documented `{ "mcp__db__query": ["statement"] }` resolved as
+  `mcp_Db_Query`, so the overlay read correctly in the file and matched nothing
+  at runtime -- an operator's declared tool stayed unrecognized. The block's
+  own members and each entry's fields still normalize (`shell_tools` ->
+  `shellTools`, `command_param` -> `commandParam`), and a `tools` object under
+  any other root keeps the old behavior.
 - **behavior change** -- `userGate` is now ON by default and its default posture is `default: "allow"` (was `enabled` `false` / `default: "ask"`). That posture means **deny, then run**: the shipped `deny` list (`bash.cmd=rm`, `bash.cmd=curl`, `bash.cmd=wget`, `bash.cmd=nc`, `bash.cmd=sudo`, `bash.cmd=dd`) is the only thing that withholds a call, and nothing prompts -- not a command the analyzer bailed on, not a newly connected MCP tool, not model-authored code (`agent_browser` `evaluate`, `codemode`). Veto what you do not want with a `deny` rule (`"deny": ["codemode"]`, `["mcp__*"]`, `["bash.env=LD_PRELOAD=*"]`). The withholds for unreadable calls belong to the other two postures: `default: "ask"` makes the allow list the capability list and prompts for whatever it omits (including model-authored code that no param rule names), and `default: "deny"` blocks the same set without a prompt. Set `enabled: false` to load nothing, or `deny: []` to drop the vetoes too.
 
 - **userGate - the approval plumbing around the decision core.** The gate's asks are now visible, journaled, bounded, and able to persist:

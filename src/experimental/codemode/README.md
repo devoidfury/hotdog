@@ -17,7 +17,7 @@ adds `@experimental` to `extensionPaths` (which **replaces** the default
 Loading is the outer opt-in; **enablement** is a chain: a profile's
 `codeMode` bool (front matter / in-config profile) beats the global
 `codeMode.enabled` config default (**true**), per agent. `enabled: false`
-with no opting-in profile means the `codemode`/`head`/`tail` defs leave the
+with no opting-in profile means the `codemode`/`head`/`tail`/`exec` defs leave the
 wire, no prompt chunk renders, and the shadow never fires -- per-request, so
 a profile switch lands on the next turn. Non-boolean profile values are
 ignored (a typo'd `codeMode: "yes"` never reads as false). Unloaded means
@@ -32,7 +32,8 @@ codeMode: true
 ---
 ```
 
-Three tools register: `codemode` (the runner) and `head` / `tail` (below). A
+Four tools register: `codemode` (the runner), `head` / `tail` (bounded line
+readers, below), and `exec` (the argv program spawn, below). A script runs the
 `SYSTEM_PROMPT_BUILD` chunk carries the usage guidance and the shadow
 inventory; nothing renders for a disabled agent or when the extension is not
 loaded.
@@ -43,7 +44,12 @@ loaded.
 an invented key is a schema error, not silently carried.
 
 - `code`: plain JavaScript (not TS), run as the **body of an async
-  function** -- top-level `await` and `return` work.
+  function** -- top-level `await` and `return` work. `import`/`export`
+  statements and dynamic `import(...)` are refused by the bridge **before the
+  child spawns** (the script is a function body with no module graph; the
+  runner plane resolves nothing on its behalf). Filesystem work goes through
+  `tools.read`/`tools.head`/`tools.tail`, programs through `tools.exec` -- a
+  bare `require` was never available either; there is no compat shim.
 - `timeout_ms`: wall-clock deadline. Default 60 000; host ceiling 300 000.
   Non-integer / zero / negative values are refused pre-execution with a
   schema error; values above the ceiling are **clamped down, never honored**.
@@ -126,8 +132,12 @@ What the fence does **not** protect:
   bash-with-JSON. Mitigations: the whole-script approval gate, fence-state
   honesty in every header, the same operator rule language that guards bash.
   (`--unshare-net` is reserved for a future `no-net` fence class; not here.)
-- **The JS realm inside the child is not a boundary** -- `import("node:fs")`
-  works there; the boundary is the OS jail.
+- **The JS realm inside the child is not a boundary** -- the boundary is the
+  OS jail, never the language. The bridge refuses `import`/`export`/dynamic
+  `import(...)` before the child spawns (the script has no module to resolve
+  against), but that gate is about honesty-of-surface, not containment: a
+  script still reaches the fenced filesystem and network through its globals
+  (`fetch`, the inner-call dispatch). Do not read the import gate as a wall.
 - **Tools executing in the host on the program's behalf** are as privileged
   as the model's own calls -- that is the design: the child holds *no*
   authority; every frame passes the host gate anew (validation, approval,
@@ -206,6 +216,49 @@ the window, they never refuse outright. Paths go through the same
 + denylist, lexical and realpath) that read/grep/bash use; binary content is
 refused with a pointer to `read` (which handles images).
 
+## exec
+
+`await tools.exec({ command, args?, env? })` -- **argv, never a shell**.
+`command` is the program (PATH-resolved or an absolute path), `args` its
+argument vector verbatim, `env` optional extra variables. There is no command
+line to tokenize and none is ever assembled: an argument containing `;`, `|`,
+`&&`, `$VAR`, or a glob is passed as **one literal argument** -- operators are
+data, not syntax. If you need pipes/redirection/globs, batch and filter around
+`exec` in the script (`args` derived from `await tools.read(...)`, results
+filtered in JS), which is exactly what the shell was doing badly.
+`{ command, args?, env? }`, `additionalProperties: false`; combined
+stdout/stderr returned, a non-zero exit is a normal result (the `exit_code`
+meta entry says), a missing program is an error result, and a fixed
+`EXEC_TIMEOUT_MS` deadline kills the process group (constants in `options.ts`,
+no envelope override). `sideEffects: true`, `execution: worker`, tagged
+`system`, and it carries the **argv shellCall descriptor**, so the approvals
+layer reads it as a shell call sharing bash's rule space (Approvals, below).
+
+### The env gate (`execModelEnv`)
+
+A spawn env IS mediable, so it is enforced here: `env` may set **only** the
+names on the top-level `execModelEnv.allow` config (schema default: `LANG`,
+`LC_ALL`, `TZ`, `NO_COLOR`). Any other name is a **hard spawn refusal carrying
+an error** -- never a silent drop -- and the spawn does not happen. The base
+env is always the scrubbed agent env (`agentSpawnEnv`, `utils/env.ts`, the same
+builder the bash tool uses; provider keys never cross), and the allowlisted
+model names merge last so a model `LANG` wins. On the pooled plane the
+allowlist rides the invoke frame as a required plain value (E1 doctrine -- the
+runner never re-reads config and a silently-defaulted second copy of the gate
+would enforce differently than the host); a missing value **refuses
+construction**. The shipped list is provably disjoint from the bash approvals
+layer's shipped env-shadow base (its `EXEC_ENV_VARS`, the default of the
+operator-editable `userGate.execEnvVars`; pinned by test), so no name the
+spawn gate admits is one whose bash assignment the gate would hold at the
+prompt -- and because THIS door gates env at spawn, its descriptor declares
+`envSpawnGated`, so the approvals layer skips the bash env-flag demotion for
+it (an ask about a value that never spawns is theater); an UNGATED argv door --
+an MCP runner an overlay names -- keeps that demotion, earning it exactly like a
+shell `LD_PRELOAD=` assignment.
+The two lists are configured separately: a name an operator adds to
+`execEnvVars` that already sits on this allowlist behaves oppositely at the two
+doors, held at the prompt by bash and accepted by the spawn.
+
 ## Approvals
 
 Two gates, both pre-existing mechanisms:
@@ -236,6 +289,12 @@ Two gates, both pre-existing mechanisms:
    **not** journaled (a parented pending question would replay as a live
    prompt with no call to answer), and the script's deadline or an abort
    releases the prompt fail-closed: the call is denied.
+
+Because `exec` carries the argv shellCall descriptor, an inner `tools.exec`
+is decided in bash's rule space: the shipped `bash.cmd=rm` vetoes
+`exec {command:"rm"}` and an `allow: ["bash.cmd=git"]` admits it, with the same
+`cmd`/`path`/`arg` targets -- no separate exec rule vocabulary. See the
+shell-family aliasing in `src/utils/approvals/rules.ts`.
 
 Durability: inner dispatch fsyncs its own `tool_started` barrier before any
 side effect, and answers land as `nested_tool_result` audit records keyed by

@@ -124,6 +124,12 @@
     - the approval prompt shows the whole call: every argument on its own line with the value verbatim (multi-line strings included), every target in full, and the `env` assignments an otherwise clean argv0 hides. The transcript's summarizing fold has a budget, and a byte past that budget is a byte consent would be missing -- two scripts sharing a visible prefix must not share a question. The durable `approval` log row keeps its bounded echoes (the row indexes the call; the call's own rows carry its bytes).
     - posture presets ship as data: `examples/posture-presets` (`locked-down` / `baseline` / `headless-automated`) bundle `userGate.*` and the secret-directory floors -- gate-side over bash and every file-tool param, enforcement-side via a verbatim-frozen `workspace.deny` -- with `toolExec`/`execFence` (docs/config-reference.md).
 
+- **codemode - no more bun cache junk in run scratch.** The fenced jail's `HOME` is the run's scratch dir, and bun's runtime transpiler cache obeyed it: every run dropped a fresh pile of `.pile` files into `scratch/.bun`, ~85 KB per run, never reusable. The jail now sets `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`. Already-written junk lives under the codemode data dir; one line to clear it:
+
+    ```sh
+    find "${HOTDOG_DATA_DIR:-$HOME/.cache/hotdog}/codemode" -maxdepth 3 -type d -name .bun -exec rm -rf {} +
+    ```
+
 **Full Changelog**: https://github.com/devoidfury/hotdog/compare/v0.17.1...main
 
 ## [v0.17.1] - 2026-11-29

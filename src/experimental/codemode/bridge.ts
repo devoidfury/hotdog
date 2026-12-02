@@ -668,6 +668,10 @@ export class CodemodeBridge {
     const jailEnv: Record<string, string> = {
       PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
       LANG: process.env.LANG ?? "C.UTF-8",
+      // The jail's HOME is this run's scratch, so bun's runtime transpiler
+      // cache would drop a fresh pile set into every per-run directory --
+      // scratch a run can never reuse. Off at the source.
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
     };
     const { prefixArgv, probe } = planFor({
       roots: request.roots ?? [],

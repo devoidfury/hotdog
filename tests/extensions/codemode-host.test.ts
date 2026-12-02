@@ -304,13 +304,25 @@ describe("codemode host bridge (B2)", () => {
     expect(outcome.error).toBeNull();
     expect(outcome.fence).toBe(execFenceBackend());
     const env = JSON.parse(String(outcome.value)) as Record<string, string>;
-    // Jail path: bwrap/seatbelt receive ONLY PATH/LANG at spawn, --setenv
-    // adds HOME/TMPDIR; bun normalizes PWD itself. Nothing else can appear.
-    const allowed = new Set(["PATH", "LANG", "HOME", "TMPDIR", "PWD"]);
+    // Jail path: bwrap/seatbelt receive ONLY PATH/LANG/
+    // BUN_RUNTIME_TRANSPILER_CACHE_PATH at spawn, --setenv adds HOME/TMPDIR;
+    // bun normalizes PWD itself. Nothing else can appear. The transpiler
+    // cache is pinned OFF (and off as seen INSIDE the jail, not just passed):
+    // its pile files would otherwise litter this run's scratch, the one HOME
+    // the run can never reuse.
+    const allowed = new Set([
+      "PATH",
+      "LANG",
+      "HOME",
+      "TMPDIR",
+      "PWD",
+      "BUN_RUNTIME_TRANSPILER_CACHE_PATH",
+    ]);
     for (const key of Object.keys(env)) {
       expect(allowed.has(key)).toBe(true);
       expect(isSensitiveEnvVar(key)).toBe(false);
     }
+    expect(env.BUN_RUNTIME_TRANSPILER_CACHE_PATH).toBe("0");
     expect(JSON.stringify(env)).not.toContain(`sentinel-${process.pid}`);
   });
 

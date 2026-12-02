@@ -7,6 +7,7 @@ import { TMP_PARENT } from "../mocks/io.ts";
 import { join } from "node:path";
 import { createWebuiServer as createWebuiServerServed, attachSocketPeerIp } from "@extensions/webui/server.ts";
 import { DDG_SOLVE_SERVICE } from "@extensions/web-search/index.ts";
+import { WORKSPACE_STATUS_SERVICE } from "@extensions/websocket/workspace-status.ts";
 import { ServiceRegistry } from "@core/extensions/service-registry.ts";
 import { logger } from "@utils/logger.ts";
 import { LlmClient } from "@core/llm-client/client.ts";
@@ -153,6 +154,73 @@ describe("createWebuiServer", () => {
       expect(resp.status).toBe(200);
       expect(await resp.text()).toBe("solved");
       expect(seenBaseUrls).toContain(`http://127.0.0.1:${result.server.port}`);
+    });
+
+    // The webui's HTTP surface as a probe vector: every status below is what
+    // the route table answers at HEAD. The workspace-status feature is a WS
+    // PUSH service: registering a provider -- even one carrying `routes`-
+    // shaped debris from the retired HTTP grammar -- must NOT touch this
+    // table: no mount site exists anymore, in either posture.
+    const ROUTE_SNAPSHOT: Record<string, number> = {
+      "/": 200,
+      "/export/x": 401,
+      "/download/x": 401,
+      "/upload/x": 405,
+      "/verify": 401,
+      "/ws": 403,
+      "/solve/x": 404,
+      "/tiles/x": 404,
+      "/git/status": 404,
+      "/git/blob/x": 404,
+      "/login": 404,
+      "/nope": 404,
+    };
+
+    async function routeProbe(port: number): Promise<Record<string, number>> {
+      const seen: Record<string, number> = {};
+      for (const path of Object.keys(ROUTE_SNAPSHOT)) {
+        const resp = await fetch(`http://127.0.0.1:${port}${path}`);
+        seen[path] = resp.status;
+        await resp.body?.cancel();
+      }
+      return seen;
+    }
+
+    it("no workspace-status provider: the route table is unchanged", async () => {
+      const result = await createWebuiServer(createMockCore(), {
+        port: 0,
+        host: "127.0.0.1",
+        apiKey: "test-key",
+        sessionTokenTtlMin: 60,
+      });
+      server = result.server;
+      wsServer = result.wsServer;
+      expect(await routeProbe(result.server.port!)).toEqual(ROUTE_SNAPSHOT);
+    });
+
+    it("workspace-status provider registered: the route table is STILL unchanged (push, not HTTP)", async () => {
+      const core = createMockCore();
+      const registry = new ServiceRegistry();
+      registry.register(WORKSPACE_STATUS_SERVICE as any, {
+        // The push-service surface. Even the retired grammar's leftovers
+        // (a routes map) must not resurrect a mount: the webui listener
+        // has no probe site for this service anymore.
+        snapshot: () => null,
+        onChanged: () => () => {},
+        refresh: async () => {},
+        readBlob: async () => null,
+        routes: { "/git/status": () => Response.json({ repos: [] }) },
+      } as any);
+      (core as any).services = registry;
+      const result = await createWebuiServer(core, {
+        port: 0,
+        host: "127.0.0.1",
+        apiKey: "test-key",
+        sessionTokenTtlMin: 60,
+      });
+      server = result.server;
+      wsServer = result.wsServer;
+      expect(await routeProbe(result.server.port!)).toEqual(ROUTE_SNAPSHOT);
     });
   });
 

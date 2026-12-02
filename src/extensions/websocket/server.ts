@@ -37,6 +37,11 @@ import { SessionRegistry } from "./session-registry.ts";
 import { attachResumedSession, attachToMostRecentSession, fallbackAttach } from "./attach.ts";
 import { createAndAttachSession, parseResumeParams, resumedHeldQuestions } from "./resume.ts";
 import { routeMessage } from "./message-routing.ts";
+import {
+  WORKSPACE_STATUS_SERVICE,
+  createWorkspaceStatusRelay,
+  type WorkspaceStatusService,
+} from "./workspace-status.ts";
 import type { HotdogServerSocket } from "./socket.ts";
 
 /** Junk guard for a reassigned numeric client field (the file/write gate is
@@ -262,6 +267,19 @@ export function createWsServer(
       bridge?.dropSession(sid);
     },
   });
+
+  // Workspace-status push relay (see workspace-status.ts): an optional
+  // provider (registered by an extension at load, restart-bound) relays its
+  // snapshot over THIS server's authenticated sockets. No provider => no
+  // relay, no frame ever, no subscribe -- the dormant posture is structural,
+  // not a per-message test.
+  const statusRelay = core.services?.has(WORKSPACE_STATUS_SERVICE)
+    ? createWorkspaceStatusRelay(
+        core.services.get(WORKSPACE_STATUS_SERVICE) as WorkspaceStatusService,
+        registry,
+        Boolean(auth),
+      )
+    : undefined;
 
   // Subagent tasks for webui/ws sessions: the registry's SessionManager is built without taskConfig,
   // so the TaskManager lives here. Publishing it as the taskManager service lets delegate_task
@@ -747,6 +765,8 @@ export function createWsServer(
       }
       ws.authToken = token;
       registry.registerConnection(ws);
+      // The auth gate opened at upgrade: the snapshot rides once, if any.
+      statusRelay?.onAuthGate(ws);
     } else if (auth && !token) {
       // Socket stays open so the client can still authenticate via a
       // protocol AUTH message; routeMessage() gates everything else.
@@ -757,6 +777,8 @@ export function createWsServer(
       return;
     } else {
       registry.registerConnection(ws);
+      // Auth disabled: every socket is past the gate.
+      statusRelay?.onAuthGate(ws);
     }
 
     // Reconnect first, then fall back to the historical default. attachStarted
@@ -816,6 +838,10 @@ export function createWsServer(
 
     try {
       await routeMessage(ws, msg, registry, auth, bridge!, core);
+      // The AUTH-message path opens the gate inside routeMessage; the relay
+      // lands the snapshot once, right after (a no-op when the gate is
+      // closed, already pushed, or no snapshot exists).
+      statusRelay?.onAuthGate(ws);
     } catch (err: unknown) {
       // Don't let errors from dropped connections kill the server.
       const typedErr = err as Error;

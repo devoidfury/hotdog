@@ -52,6 +52,15 @@ export class ChannelHub {
     this.#allConnections.add(ws);
   }
 
+  /** Registered connections == connections past the auth gate (registration
+   *  only happens on a validated token upgrade or a successful AUTH; with
+   *  auth disabled every socket counts, which is the open posture). Push
+   *  producers gate on this BEFORE serializing (the worker-tail
+   *  channelCount doctrine: zero listeners, zero cost). */
+  connectionCount(): number {
+    return this.#allConnections.size;
+  }
+
   unregisterConnection(ws: HotdogServerSocket<unknown>): void {
     this.#allConnections.delete(ws);
   }

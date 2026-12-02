@@ -146,6 +146,12 @@ export class SessionRegistry {
     this.#hub.registerConnection(ws);
   }
 
+  /** Registered (auth-gate-passed) connection count; push producers gate
+   *  on it before serializing. See ChannelHub.connectionCount. */
+  connectionCount(): number {
+    return this.#hub.connectionCount();
+  }
+
   unregisterConnection(ws: HotdogServerSocket<unknown>): void {
     this.#hub.unregisterConnection(ws);
   }

@@ -211,6 +211,20 @@ export const C2S = {
   // every list write. Replied with EDIT_CONFIG_LIST_RESULT, requesting socket
   // only.
   EDIT_CONFIG_LIST: "editConfigList",
+  // Explicit workspace-status refresh: { type }. The server asks the
+  // optional workspace-status provider (workspace-status.ts) for one forced
+  // run and pushes the resulting snapshot frame to the REQUESTING socket.
+  // With no provider registered it is a silent no-op. The bump sites are
+  // the webui's focus/visibility resume, the tree reopen, and the tree's
+  // Refresh button.
+  WORKSPACE_STATUS_REFRESH: "workspaceStatusRefresh",
+  // One HEAD-blob read for the editor gutter's base: { type, requestId,
+  // oid }. The oid must be 40-hex AND one the provider has issued in a
+  // snapshot (the allowlist IS the access control; no path ever crosses).
+  // Correlated back with WORKSPACE_BLOB_RESPONSE by requestId (the
+  // searchLogs precedent); refusals ride the reply's `error` field, still
+  // correlated -- never an uncorrelated guess.
+  WORKSPACE_BLOB_REQUEST: "workspaceBlobRequest",
 } as const;
 
 // ── Server → Client ─────────────────────────────────────────────────────────
@@ -319,6 +333,19 @@ export const S2C = {
   // echoed `logId`/`entryIndex`/`imageIndex` let the client settle the exact
   // placeholder the reply belongs to. See handleFetchImage in handlers-logs.ts.
   FETCH_IMAGE_RESULT: "fetchImageResult",
+  // Workspace status snapshot (see workspace-status.ts): pushed by the
+  // provider's relay -- on generation change to every authenticated socket,
+  // once per socket right after its auth gate opens, and to the requester
+  // after a workspaceStatusRefresh. DATA ARRIVAL is the client's whole
+  // capability signal: a server with no provider never sends this frame.
+  // { type, gen, refreshedAt, repos } -- see WorkspaceStatusSnapshotWire.
+  WORKSPACE_STATUS: "workspaceStatus",
+  // Reply to C2S WORKSPACE_BLOB_REQUEST (requesting socket only),
+  // correlated by requestId. Success: `oid` echoed + `data` base64 (the
+  // wireImages encoding convention, no data: prefix). Refusals (junk oid,
+  // unissued oid, over-cap blob, no provider) carry requestId + `error` and
+  // nothing else (the LIST_DIR_RESULT posture).
+  WORKSPACE_BLOB_RESPONSE: "workspaceBlobResponse",
   // Reply to C2S CONFIG_SNAPSHOT (requesting socket only), correlated by
   // requestId. See the Config snapshot section below and handlers-config.ts.
   CONFIG_SNAPSHOT_RESULT: "configSnapshotResult",
@@ -410,6 +437,55 @@ export const S2C = {
 
 export type C2SType = (typeof C2S)[keyof typeof C2S];
 export type S2CType = (typeof S2C)[keyof typeof S2C];
+
+/**
+ * Workspace-status wire vocabulary (the payload the optional provider
+ * publishes; see workspace-status.ts). The provider computes a status --
+ * one flavor is a VCS status; nothing here names it -- and the webui only
+ * ever sees paths, glyphs, and this tone enum. `renamed` deliberately does
+ * not exist: the shipped provider spawns with rename detection off, so a
+ * staged rename arrives as a delete of the old path plus an add of the new.
+ */
+export type WorkspaceStatusTone =
+  | "modified"
+  | "staged"
+  | "added"
+  | "deleted"
+  | "conflict"
+  | "untracked"
+  | "submodule";
+
+/** One entry: p = repo-root-relative POSIX path, g = the provider's glyph
+ *  (shown verbatim), t = tone, h = the base-blob oid a gutter can be built
+ *  on -- present ONLY when one can exist (40-hex, issued for the blob
+ *  request). Conflicts and never-in-base paths carry no h by construction. */
+export interface WorkspaceStatusEntryWire {
+  p: string;
+  g: string;
+  t: WorkspaceStatusTone;
+  h?: string;
+}
+
+/** One repo: key is a stable short hash of root (never the join key's
+ *  subject); stale = the snapshot is the frozen last-good after a failed
+ *  run; truncated = the provider hit its entry cap and its entries are a
+ *  partial truth (absence from it is never a clean-claim). */
+export interface WorkspaceStatusRepoWire {
+  key: string;
+  root: string;
+  stale: boolean;
+  truncated: boolean;
+  entries: WorkspaceStatusEntryWire[];
+}
+
+/** The snapshot payload; the S2C workspaceStatus frame is this spread under
+ *  its type. gen is the provider's monotonic generation: a client that has
+ *  seen gen N ignores any frame at gen <= N. */
+export interface WorkspaceStatusSnapshotWire {
+  gen: number;
+  refreshedAt: number;
+  repos: WorkspaceStatusRepoWire[];
+}
 
 /**
  * Wire-safe error text: message only. Deliberately NOT `formatError()` --

@@ -2,133 +2,42 @@
 
 ## Unreleased
 
-- **Shell-family rule aliasing: one rule space for every shell door.** A tool
-  carrying a `shellCall` descriptor is a shell call, and PARAM rules over
-  bash's target vocabulary (`cmd`/`path`/`arg`/`env`) whose tool part matches
-  the `bash` anchor now decide it: the shipped `bash.cmd=rm` vetoes a
-  direct-spawn `exec {command:"rm"}`, and `allow: ["bash.cmd=git"]` admits it.
-  The aliasing is one-directional (a rule naming another shell tool never
-  leaks onto bash or a sibling), bounded to that vocabulary (`paths`/`url`/
-  `query` stay exact-tool; `script`/`statement` -- model-authored code -- are
-  never reached by naming the bash anchor), and tool-level rules never alias.
-  Recognition is per-tool metadata (`ToolMetadata.shellCall`, read via
-  `getMetadata` like the display hints) with an operator overlay
-  `userGate.shellTools` (glob -> `{ shape: "text" | "argv", commandParam?,
-  argsParam?, envParam?, envSpawnGated? }`) for tools whose registry you do not own, e.g. an argv-shaped
-  MCP runner; the registry itself cannot be changed for those. `bash` declares
-  `text`. An argv-shaped call is triaged WITHOUT a tokenizer (bash's
-  clean-parse required/denyOnly rules AND its bail doctrine applied
-  element-wise -- always-bail prefixes, `awk`-style interpreters, inline-code
-  flags (`sh -lc`, `node -e`, glued `-c'...'`), find's executing words -- so a
-  cmd-level allow is never consent to inline code at either door; the env
-  object (read from the descriptor's `envParam`, default `env` -- an
-  undeclared renamed env channel is approval-blind) yields `bash.env=`-vocabulary
-  targets) and its argv is NEVER concatenated
-  back into shell text -- an argument containing `;` is one argument, never a
-  compound. `saveCandidates`' compound-line sniff applies only to text-shape
-  commands.
-- **`exec`: the argv-only program spawn, registered by codemode.**
-  `{ command, args?, env? }`, `additionalProperties: false` -- a direct
-  `spawn`, no shell, no assembled command line. `sideEffects: true`,
-  `execution: worker`, tagged `system`, difficulty 2; shadowed from the model
-  wire exactly like `head`/`tail` (invisible to the model, fully callable from
-  scripts and any dispatcher) and never exposed outside codemode. Combined
-  stdout/stderr, an `exit_code` result entry, a fixed timeout killing the
-  process group (constants in `options.ts`, no new knobs). Two-door rule:
-  while codemode is enabled the shadow takes both shell doors off the model
-  wire -- the text door (`bash`) and the argv door (`exec`) -- together, so
-  the model reaches programs only through a script; when codemode is off,
-  `exec` leaves the wire with the rest of the codemode surface
-  (`CODEMODE_SURFACE`) and the direct `bash` door stays. The shadow is a
-  name-based subtraction (keep-direct and `pinned` tools are exempt), so this
-  holds only because no `shellCall`-bearing tool is keep-direct or `pinned` --
-  pinned by a fleet-wide test (`tests/extensions/codemode-shell-doors.test.ts`),
-  not by the type system.
-- **Exec env allowlist (`execModelEnv`).** New top-level config key (the
-  codemode extension's `configSchema`; schema default
-  `["LANG","LC_ALL","TZ","NO_COLOR"]`, no code-resident default -- unset
-  allowlists nothing). The ONLY env names a model-set `exec` call may carry;
-  any other name is a hard spawn refusal carrying an error, never a silent
-  drop. Both execution paths build the child env through the bash tool's
-  shared `agentSpawnEnv` builder (scrubbed base, agent defaults, allowlisted
-  model env merged last); on the pooled plane the list rides the invoke frame
-  as a required plain value (`WireToolConfig.execModelEnv`) and the wire
-  factory refuses a missing or malformed one instead of defaulting (E1
-  doctrine). The shipped list is pinned disjoint (mirror test) from the bash
-  approvals layer's `EXEC_ENV_VARS` code/trust-path set -- and because THIS
-  door gates env at spawn, its descriptor declares `envSpawnGated` and its env
-  targets carry no exec-flag shadow; an UNGATED argv door (an MCP runner named
-  via `userGate.shellTools`) earns the demotion exactly like a shell
-  `LD_PRELOAD=` assignment, since nothing else controls that server's spawn.
-- **The env-shadow list is config now (`userGate.execEnvVars`).** Which
-  command-position assignments demote a tool-/cmd-level `bash` allow
-  (`LD_PRELOAD`, `NODE_OPTIONS`, `PATH`, `GIT_SSH_COMMAND`, ...) was hardcoded
-  in the triage; the set is now a field whose schema default IS that shipped
-  base. Replacing it replaces the base -- the `deny` dialect -- so a routine
-  `GIT_SSH_COMMAND` wrapper drops off the list, an in-house code-bearing
-  variable (`APP_JIT_HOOK`) joins it and is held exactly like the rest, and
-  `[]` turns the demotion off altogether. Exact, case-sensitive names; a
-  spelling that could never be an assignment is a startup `ConfigError`, never
-  an inert entry. Removal costs no visibility: the assignment stays an `env`
-  target and its path-shaped value pieces still reach `bash.path` denies.
-  Live under the `userGate` root (the swap's audit line now counts tool
-  patterns, shell patterns and env shadows), and UNGATED argv doors consult the
-  set too (`env: { LD_PRELOAD: ... }` on an MCP runner demotes like the shell
-  assignment); only a door declaring `envSpawnGated` (the codemode `exec` tool)
-  skips it, its env refused at spawn unless `execModelEnv.allow` names it.
-- **codemode import gate (breaking, experimental tier).** `import`/`export`
-  statements and dynamic `import(...)` in a script are refused by the bridge
-  BEFORE the child spawns, with an actionable error ("imports are not
-  available in codemode; use tools.read/tools.exec"). The scan is
-  syntax-level (Bun.Transpiler over the script in module context, then the
-  body context the runner compiles), so the word inside a string, comment, or
-  identifier runs clean, and a genuine syntax bug still reaches the runner's
-  own located error rather than being masked. No `require` compat shim --
-  there never was one. The superseded "use `require` for filesystem work in a
-  degraded session" escape text in the codemode README and SECURITY.md is
-  replaced: files go through `tools.read`/`tools.head`/`tools.tail`, programs
-  through `tools.exec`.
-- Docs: `docs/config-reference.md` gains the `userGate.shellTools` field row,
-  the shell-family aliasing section, and the `execModelEnv` key;
-  `docs/agents/tools-and-skills.md` gains the `shellCall` ToolMetadata bullet
-  and the `exec` tool-table row; the codemode README documents `exec`, the env
-  gate, and the import gate (and its journal-isolation pin is now
-  structural). `src/core/` carries zero 'codemode' occurrences
-  (lint-enforced; the wire field and the extension stay decoupled).
-- **Fix: config key normalization no longer mangles map keys that are DATA --
-  `userGate.tools` / `userGate.shellTools` in particular.** Config loading
-  camelCases keys (`chat_timeout_secs` -> `chatTimeoutSecs`), with verbatim
-  carve-outs for `env` variable names and `modelPricing` model ids. The two
-  userGate pattern maps were missing from that list, and their keys are TOOL
-  NAME GLOBS: the documented `{ "mcp__db__query": ["statement"] }` resolved as
-  `mcp_Db_Query`, so the overlay read correctly in the file and matched nothing
-  at runtime -- an operator's declared tool stayed unrecognized. The block's
-  own members and each entry's fields still normalize (`shell_tools` ->
-  `shellTools`, `command_param` -> `commandParam`), and a `tools` object under
-  any other root keeps the old behavior.
-- **behavior change** -- `userGate` is now ON by default and its default posture is `default: "allow"` (was `enabled` `false` / `default: "ask"`). That posture means **deny, then run**: the shipped `deny` list (`bash.cmd=rm`, `bash.cmd=curl`, `bash.cmd=wget`, `bash.cmd=nc`, `bash.cmd=sudo`, `bash.cmd=dd`) is the only thing that withholds a call, and nothing prompts -- not a command the analyzer bailed on, not a newly connected MCP tool, not model-authored code (`agent_browser` `evaluate`, `codemode`). Veto what you do not want with a `deny` rule (`"deny": ["codemode"]`, `["mcp__*"]`, `["bash.env=LD_PRELOAD=*"]`). The withholds for unreadable calls belong to the other two postures: `default: "ask"` makes the allow list the capability list and prompts for whatever it omits (including model-authored code that no param rule names), and `default: "deny"` blocks the same set without a prompt. Set `enabled: false` to load nothing, or `deny: []` to drop the vetoes too.
+- **userGate - on by default, deny-then-run.**
+    - **behavior change**: the gate now ships `enabled: true` with posture `default: "allow"` (was off / `ask`). That posture means **deny, then run**: the shipped `deny` list (`bash.cmd=rm`, `curl`, `wget`, `nc`, `sudo`, `dd`) is the only thing that withholds a call, and nothing prompts -- not a command the bash analyzer bailed on, not a newly connected MCP tool, not model-authored code (`agent_browser` evaluate, `codemode`). Veto what you do not want with a `deny` rule (`"deny": ["codemode"]`, `["mcp__*"]`); `default: "ask"` makes the allow list the capability list and prompts for whatever it omits, `"deny"` blocks that same set without prompting, and `enabled: false` loads nothing at all. Ready-made postures ship in `examples/posture-presets` (locked-down / baseline / headless-automated).
+    - One rule space for every shell door: a tool carrying a `shellCall` descriptor (bash is text-shaped, codemode's `exec` is argv-shaped) is decided by bash-anchored rules, so the shipped `bash.cmd=rm` vetoes a direct `exec {command:"rm"}` and `allow: ["bash.cmd=git"]` admits it. A shell tool whose registry you do not own (an MCP runner) joins that space with one `userGate.shellTools` entry naming its command/args/env params; an env channel you do not name there is invisible to approvals. The aliasing is one-directional (naming the bash anchor never leaks rules onto siblings), an argv call is never rejoined into shell text (an argument containing `;` stays one argument), and a bare cmd allow at either door is still not consent to inline code (`sh -lc`, `node -e`, tar's `-x*`) -- those step back to a hold.
+    - Which command-position env assignments (`LD_PRELOAD`, `NODE_OPTIONS`, `PATH`, `GIT_SSH_COMMAND`, ...) demote a bare tool/cmd allow is now the `userGate.execEnvVars` list; its default is the shipped set, replacing it replaces the base, and `[]` turns the demotion off.
+    - Fix: config loading no longer camelCases the map keys of `userGate.tools` / `userGate.shellTools`, which are tool-name globs -- the documented `{ "mcp__db__query": [...] }` used to resolve as `mcp_Db_Query` and match nothing at runtime.
 
-- **userGate - the approval plumbing around the decision core.** The gate's asks are now visible, journaled, bounded, and able to persist:
-    - every ask is evented (the `question` event with the real tool-call id), so the webui shows the approval card on first hold and the session log journals `question_asked` durably; every verdict the gate renders follows on a new `approval` output event (tool, bounded targets, rule provenance, `allow`/`deny`, answer scope `once`/`session`/`persisted`), fsynced as an `approval` session-log record joined to the ask by `toolCallId` -- a crash mid-hold now leaves an ask row with no verdict row, and that is detectable.
-    - verdicts name their source: every decision carries the matched rule and the layer it came from (`userGate.allow` / `userGate.deny` / `shipped-default`), printed in the log line and the block text.
-    - prompt queues are per session (one unattended hold no longer stalls every other session's approvals), and the session memo is re-checked inside the acquired slot (two parallel identical calls answer once).
-    - `deny` is no longer the only way to talk back: free text at the prompt denies WITH an instruction ("denied by user: ..."), and a new `cancel turn` option raises the real run interrupt instead of a synthetic denial. A hold that settles without an answer (RPC disconnect, answerer gone) is recorded as "no human decision (interrupted/disconnected)", not as a human veto.
-    - `userGate.askTimeoutSecs` (default 0 = hold forever) bounds the human wait; expiry denies with its own reason and writes no grant. The expiry also aborts the prompt's seam signal, so the interactive CLI releases readline instead of leaving a live prompt in front of the next question.
-    - `enabled: false` loads nothing: the extension registers no hooks -- no prompts, no deny enforcement (a disabled extension has no effects; the exec fence and `workspace.deny` are the enforcement planes). With the gate ON, the deny floor is basename-scoped: a bailed bash parse carries its argv0 names to the deny list, so `bash.cmd=sudo` vetoes `sudo ...` even though the analysis stops at `sudo`; a line the tokenizer refuses outright (an unquoted glob, `$()`, backtick, brace group, `~`, or an unbalanced quote) now SALVAGES each segment's leading argv0 from the raw bytes so the deny list still speaks -- `bash.cmd=rm` vetoes `rm -rf *` instead of letting the `*` make the parse return nothing and the call run, and an expansion glued to the command name cuts at its `$`/`{`, so the line still names the program when the expansion empties (`rm$(true)`, `sudo${x}`, `curl{,-s}`). Salvage is denyOnly (it can never demand an allow or lift a withhold) and quote-aware (a denied word inside a quoted string, a `>` redirection target, or a heredoc body is data, not a program). A bail-inducing wrapper (`env`, `xargs`, ...) still hides its wrapped payload from any rule (SECURITY.md).
-    - `allow and save rule`: a fourth prompt option that appends the suggested rule into `userGate.allow` through the panel's own write transaction (compile-before-write, verify, rollback) and applies it live -- offered only for rules safe to persist (never for `codemode`/`agent_browser` model-authored code, never a bare tool/`cmd` rule for a banned interpreter or `sudo`/`env`, never for compound command lines, never for a candidate a dry-run would still deny or ask about). The persisted path is printed; a failed save still runs the approved call as an allow-once and says so.
-    - session grants are no longer invisible: over the machine RPC, `status.sessionGrants` lists the live "allow for session" memos (`{key, addedAt}` per session) and the new `revoke` command drops one or all of them. Revoking removes prompt suppression -- a deny rule that fires before the memo already binds (docs/machine-rpc.md).
-    - `question` is no longer gated (conversational tool, no side-effect surface): the prompt-about-a-prompt is gone.
-    - the three postures are now a contract pinned by `tests/utils/approvals/rules.test.ts`: **allow** = deny list then run; **ask** = allow list, then prompt; **deny** = allow list, then block. Every withhold for a call the layer could not fully read (a bash bail, an unrecognized tool, `bailOnToolAllow` model-authored code, a flag-value or exec-env shadow) belongs to `ask`/`deny` and no longer outvotes `allow`. A `deny` rule still beats all three.
-    - bash triage sees flag-carriers: glued `--flag=/path` values become path targets, and an allow earned by a bare tool/cmd rule alone steps back to ask when the call hides an EXEC-shaped flag -- bare (`-c`, `--rcfile`, `-exec`, tar's `-x*`) or glued (`--rcfile=x`) -- since the name still picks what runs. A glued DATA flag is NOT a shadow: the old rule demoted on any arg containing `=`, which held `ls --color=auto` and `git log --format=%h` at the prompt forever under a bare cmd allow; a data value is data (path-shaped ones already demand their own path rule). Exec shadows withhold only under `ask`/`deny`; the `to persist:` hint suggests a lift for an exec-env shadow's EXACT value only.
-    - bash triage reads command-position assignments the way bash does: in `FOO=x rm -rf /` the command is `rm`, not `FOO=x` (any `VAR=` prefix walked past the shipped `bash.cmd=rm` floor). Each assignment stays an `env` target for `bash.env=` rules, its path-shaped pieces reach `bash.path` denies (`LD_PRELOAD` splits on whitespace, `PATH` on `:`), and a value that IS code or a trust path (`LD_PRELOAD`, `PATH`, `NODE_OPTIONS`, `PYTHONPATH`, `GIT_SSH_COMMAND`, ...) is an exec shadow -- a bare tool/cmd allow is not consent to it. A quoted value is an assignment, as in bash; a quoted name bails rather than being misread.
-    - the approval prompt shows the whole call: every argument on its own line with the value verbatim (multi-line strings included), every target in full, and the `env` assignments an otherwise clean argv0 hides. The transcript's summarizing fold has a budget, and a byte past that budget is a byte consent would be missing -- two scripts sharing a visible prefix must not share a question. The durable `approval` log row keeps its bounded echoes (the row indexes the call; the call's own rows carry its bytes).
-    - posture presets ship as data: `examples/posture-presets` (`locked-down` / `baseline` / `headless-automated`) bundle `userGate.*` and the secret-directory floors -- gate-side over bash and every file-tool param, enforcement-side via a verbatim-frozen `workspace.deny` -- with `toolExec`/`execFence` (docs/config-reference.md).
+- **userGate - the approval plumbing.**
+    - Asks are visible and durable: the webui shows the approval card on first hold (the `question` event carries the real tool-call id), and every verdict rides an fsynced `approval` row in the session log naming the matched rule and the layer it came from -- a crash mid-hold leaves an ask row with no verdict row, which is detectable.
+    - Prompt queues are per session: one abandoned hold no longer stalls every other session's approvals, and two parallel identical calls answer once.
+    - The prompt can talk back: free text denies WITH an instruction, a `cancel turn` option raises the real run interrupt instead of a synthetic denial, and a hold that settles with no human answer (disconnect, timeout) is recorded honestly as such, never as a human veto.
+    - A new `allow and save rule` option appends the suggested rule into `userGate.allow` through the config write chain (compile-before-write, verify, rollback) and applies it live -- offered only for rules safe to persist (never model-authored code, never a bare rule for a banned interpreter or `sudo`/`env`, never compound command lines). A failed save still runs the approved call once and says so.
+    - `userGate.askTimeoutSecs` (new key, default 0 = hold forever) bounds the human wait; expiry denies with its own reason and writes no grant.
+    - Over the machine RPC, `status.sessionGrants` lists the live "allow for session" memos and the new `revoke` command drops one or all of them.
+    - The `question` tool is no longer gated: the approval-about-a-prompt is gone.
 
-- **codemode - no more bun cache junk in run scratch.** The fenced jail's `HOME` is the run's scratch dir, and bun's runtime transpiler cache obeyed it: every run dropped a fresh pile of `.pile` files into `scratch/.bun`, ~85 KB per run, never reusable. The jail now sets `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`. Already-written junk lives under the codemode data dir; one line to clear it:
+- **codemode - the exec door, the env gate, the import gate.**
+    - codemode registers `exec`: an argv-only program spawn (`{ command, args?, env? }`, no shell, no assembled command line, combined output plus an exit code, killed on timeout), shadowed from the model wire exactly like `head`/`tail` -- invisible to the model, fully callable from scripts. While codemode is enabled both shell doors leave the model's wire (the text door `bash` and the argv door `exec`), so the model reaches programs only through a script; with codemode off, the direct `bash` door stays.
+    - `execModelEnv` (new top-level key) is the env gate: its `allow` list (default `["LANG","LC_ALL","TZ","NO_COLOR"]`) names the ONLY environment a model-set `exec` call may carry; any other name is a hard spawn refusal with an error, never a silent drop.
+    - The import gate (breaking, experimental tier): `import`/`export` statements and dynamic `import(...)` in a script are refused before the child spawns, with an actionable error ("imports are not available in codemode; use tools.read/tools.exec"). The scan is syntax-level, so the word inside a string or comment runs clean, and a real syntax bug still reaches the runner's own located error.
+    - The fenced jail pins `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`, so runs no longer pile ~85 KB of never-reusable bun transpiler cache into every run's scratch dir; leftover junk lives in `.bun` dirs under the codemode data dir.
 
-    ```sh
-    find "${HOTDOG_DATA_DIR:-$HOME/.cache/hotdog}/codemode" -maxdepth 3 -type d -name .bun -exec rm -rf {} +
-    ```
+- **experimental - git workspace status in the webui.** Read-only git decorations in the workbench, like the editor you already know: it never stages, commits, or touches the repo. Opt in by adding `@experimental` to `extensionPaths` (keep `@extensions` in the list); the server needs git 2.11+ on its PATH, and without it everything looks exactly as before. Docs: `docs/experimental/git-status.md`.
+    - A new extension polls `git status` per repo -- discovering repos nested under your configured workspace paths, bounded and deterministic -- and pushes snapshots over the websocket; nothing is polled or serialized while no client is connected.
+    - The file tree pins a status letter (M / A / D / U / conflict / submodule) to the panel edge and tints the name; folder markers bubble up from their contents, and open tab labels take the status color. A marker means "reported changed"; absence never promises the file is clean.
+    - The editor gutter marks your buffer against the last commit: a rail on changed lines and a marker where content was deleted, using git's own line identity (a trailing-newline edit marks exactly what git would mark).
+    - `gitStatus.refreshIntervalSecs` (default 3) applies live; `0` stops automatic checks but focusing the window or hitting Refresh still updates. `gitStatus.enabled` needs a restart.
+
+- **webui - the initial bundle stopped carrying every language.** All 41 syntax tokenizers are no longer inlined into the client: scanners ship as per-language chunks the page fetches on first use, and surfaces render plain immediately then repaint once a scanner lands. The terminal is untouched.
+
+- **webui - workbench and chat.**
+    - A reasoning-effort picker joins the composer controls: pick `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or `unset` for the session (it sends the `/reasoning` command), and the display follows server-side changes.
+    - The editor gained a word-wrap toggle (off by default, remembered per browser), and the goto-line chip's jump survives the focus handoff instead of snapping back to the stale caret row.
+    - `file://` links in markdown and the path header on tool calls now open the file in the workbench -- still gated by the server's path safety check -- instead of the browser chasing `file:`.
+    - File attachment boxes in chat are syntax-highlighted.
+    - Sidebar subagent rows: the label tints by status (accent means moving or needing attention, completed fades, failed reddens), and a "?" pill marks a row waiting on your answer.
+    - Clicking into a switched-to editor tab no longer jumps the view: the remounted viewport re-plants at its retained scroll position, and click-focus no longer teleports to the parked caret.
 
 **Full Changelog**: https://github.com/devoidfury/hotdog/compare/v0.17.1...main
 

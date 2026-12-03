@@ -4237,6 +4237,9 @@ body.workbench-resizing {
     /* Containing block for the ws-mark gutter overlay below (the viewer's
        .file-ln cells simply have no overlay children); width untouched. */
     position: relative;
+    /* Wrap mode: a logical line spread over 2+ visual rows; the number cell
+       must fill the row's full height. */
+    height: 100%;
 }
 
 /* Workspace-status gutter marks (the editor's row vnodes; editor.tsx owns

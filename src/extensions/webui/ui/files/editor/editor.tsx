@@ -806,8 +806,8 @@ export interface FileEditorProps {
   onSave: (path: string) => void;
   onReload: (path: string) => void;
   onToggleWs: () => void;
-  /** Word wrap: grid soft wrap at the live code width; editor-wrap.ts owns
-   *  the geometry contract, files.ts the pref. */
+  /** Word wrap: greedy word-boundary soft wrap at the live code width;
+   *  editor-wrap.ts owns the geometry contract, files.ts the pref. */
   wrap: boolean;
   onToggleWrap: () => void;
   /** HOT EXIT: the session stash is OFF (a sessionStorage write failed with
@@ -1601,7 +1601,7 @@ export function FileEditor(p: FileEditorProps): JsxChild {
         <button
           type="button"
           className={`file-reload-btn editor-wrap-btn${p.wrap ? " is-on" : ""}`}
-          title="Toggle word wrap (grid soft wrap at the pane width)"
+          title="Toggle word wrap (soft wrap at the pane width)"
           aria-label="Toggle word wrap"
           aria-pressed={p.wrap ? "true" : "false"}
           onClick={() => p.onToggleWrap()}

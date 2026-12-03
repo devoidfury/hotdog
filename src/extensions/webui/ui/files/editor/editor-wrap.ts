@@ -1,16 +1,17 @@
 // Soft-wrap segmentation for the editor's word-wrap mode -- the geometry
-// twin of the wrap CSS (`.editor.is-wrap .editor-code`). Chrome lays
-// pre-wrap + line-break:anywhere as a strict CELL GRID: the break lands
-// BEFORE the overflowing character (anywhere kills the UAX#14 no-break
-// rules), whitespace never breaks a row but hangs at the wrap point, and
-// tab stops count from the row's own start. The row capacity K is PROBED
-// from the live layout (searchWrapCols), never arithmetic on a measured
-// cell width -- sub-pixel advances must not misplace a break. Everything is
-// pure over (line, cols); non-finite cols means "no wrap measured" and
-// degrades every function to the unwrapped geometry (one row, cells from
-// the line start). Ceiling inherited from the one-unit-one-cell model:
-// characters the mono face renders at another advance (CJK fallback) break
-// the grid in both modes.
+// twin of the wrap CSS (`.editor.is-wrap .editor-code`): Chrome lays
+// pre-wrap + overflow-wrap:break-word as a greedy pack. Chunks (runs up to
+// and including a break opportunity) move whole to the next row, trailing
+// whitespace hangs, an over-capacity chunk hard-splits at K. Opportunities
+// are MEASURED in Chromium, not UAX#14: after '-' (hyphen family), '?' and
+// CJK/kana/CJK punctuation; never after / . , : ; -- dotted names and
+// paths hard-split like base64. Tabs never break; stops count from the
+// row's own start. K is PROBED from the live layout (searchWrapCols);
+// arithmetic on a measured cell width lets sub-pixel advances misplace a
+// break. Pure over (line, cols); non-finite cols degrades to the unwrapped
+// geometry. Ceilings: glyphs the mono face renders at another advance (CJK
+// fallback) land on wrong rows, and kinsoku can pull a full-width closer
+// onto an over-wide row.
 
 import { TAB_STOP } from "./editor-buffer.ts";
 
@@ -23,23 +24,69 @@ export interface SelSeg {
   width: number | null;
 }
 
+/** Chrome may break AFTER these (probed glyph-by-glyph); the opportunity
+ *  char keeps its chunk. Everything else measured dead, notably / . , : ;
+ *  _ and the em dash. */
+function breakAfter(ch: string): boolean {
+  const c = ch.charCodeAt(0);
+  return (
+    c === 0x2d // -
+    || c === 0x3f // ?
+    || c === 0x2010 // hyphen
+    || c === 0x2013 // en dash
+    || c === 0x3001 // 、
+    || c === 0x3002 // 。
+    || c === 0x300d // 」
+    || c === 0xff09 // ）
+    || c === 0xff0c // ，
+    || c === 0xff0d // －
+    || (c >= 0x3040 && c <= 0x30ff) // kana (incl. ー)
+    || (c >= 0x3400 && c <= 0x4dbf) // CJK ext A
+    || (c >= 0x4e00 && c <= 0x9fff) // CJK unified
+    || (c >= 0xf900 && c <= 0xfaff) // CJK compat
+  );
+}
+
 /** Start column of every visual row of `line` at capacity `cols` cells.
  *  Empty line and non-finite cols: one row. */
 export function rowStartCols(line: string, cols: number): number[] {
   const starts = [0];
   if (!(cols > 0) || !Number.isFinite(cols)) return starts;
   let pen = 0;
-  for (let i = 0; i < line.length; i++) {
+  let i = 0;
+  while (i < line.length) {
     const ch = line[i]!;
     if (ch === " " || ch === "\t") {
+      // Whitespace rides the row; a trailing run hangs (the canvas clips it).
       pen += ch === "\t" ? TAB_STOP - (pen % TAB_STOP) : 1;
+      i++;
       continue;
     }
-    if (pen + 1 > cols) {
-      starts.push(i);
-      pen = 1;
+    const from = i;
+    while (i < line.length) {
+      const c = line[i]!;
+      if (c === " " || c === "\t") break;
+      const closed = breakAfter(c);
+      i++;
+      if (closed) break;
+    }
+    const len = i - from;
+    if (pen + len <= cols) {
+      pen += len;
+      continue;
+    }
+    if (pen > 0) {
+      // The chunk moves whole to a new row.
+      starts.push(from);
+      pen = 0;
+    }
+    if (len > cols) {
+      // Over-capacity chunk: fill rows edge to edge from its start.
+      const full = Math.floor((len - 1) / cols);
+      for (let r = 1; r <= full; r++) starts.push(from + r * cols);
+      pen = len - full * cols;
     } else {
-      pen += 1;
+      pen = len;
     }
   }
   return starts;

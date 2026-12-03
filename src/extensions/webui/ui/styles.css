@@ -4380,7 +4380,7 @@ body.workbench-resizing {
    selection rect reaches the right edge, while white-space:pre keeps long
    lines scrollable instead of wrapping (a real editor's geometry). Wrap
    mode (the foot-bar toggle, .is-wrap on the root) flips the same element
-   to a soft-wrapped grid below; editor-wrap.ts reproduces THAT layout, so
+   to a word-wrapped pack below; editor-wrap.ts reproduces THAT layout, so
    these blocks and that module are one contract. */
 .editor-code {
     display: block;
@@ -4404,23 +4404,21 @@ body.workbench-resizing {
     -o-tab-size: 4;
 }
 
-/* Word wrap: pre-wrap + line-break:anywhere lays the line out as a strict
-   CELL GRID; editor-wrap.ts models exactly that layout (see its header).
-   min-width:0 + shrink make the code box the viewport's own width (the
-   unwrapped min-width:100% above would keep scrolling it), so long unbroken
-   tokens -- base64 walls included -- cannot overflow horizontally. */
+/* Word wrap: greedy word-boundary pack at the row width; editor-wrap.ts
+   models exactly this layout. min-width:0 + shrink pin the box to the
+   viewport width, so over-long tokens hard-split instead of overflowing. */
 .editor.is-wrap .editor-code {
     white-space: pre-wrap;
-    line-break: anywhere;
+    overflow-wrap: break-word;
     flex-shrink: 1;
     min-width: 0;
 }
 
-/* Wrap paints no horizontal overflow at ANY pane width: hung whitespace or
-   a selection rect can overshoot the code box by a sub-cell sliver at
-   fractional widths, and the overlays must size zero scroll area. clip (not
-   hidden) so overflow-y is not coerced to auto; the canvas height is the
-   full row sum, so the vertical axis clips nothing. */
+/* Wrap paints zero horizontal overflow: hung whitespace, a kinsoku overrun
+   or a selection rect can overshoot the box by a sliver, and the overlays
+   must size zero scroll area. clip (not hidden) so overflow-y is not
+   coerced to auto; the canvas height is the full row sum, so vertical
+   clips nothing. */
 .editor.is-wrap .editor-canvas {
     overflow-x: clip;
     overflow-y: visible;

@@ -1,8 +1,7 @@
 /// <reference lib="dom" />
-// Unit pins for the word-wrap segmentation model (editor-wrap.ts). These
-// expectations ARE the model's contract: the cell grid Chrome paints for
-// pre-wrap + line-break:anywhere (break before the overflowing character,
-// hanging whitespace, per-row tab stops).
+// Unit pins for the word-wrap model (editor-wrap.ts): these expectations
+// ARE the contract -- chunks move whole, over-capacity chunks split at K,
+// whitespace hangs, tab stops count from the row start.
 
 import { describe, it, expect } from "bun:test";
 import {
@@ -31,16 +30,51 @@ const MEM = (): {
   };
 };
 
-describe("rowStartCols: the cell grid Chrome paints for pre-wrap + line-break:anywhere", () => {
-  it("plain cells fill exactly K per row", () => {
-    expect(rowStartCols("abcdefghij", 4)).toEqual([0, 4, 8]);
-    expect(rowStartCols("abcd", 4)).toEqual([0]);
-    expect(rowStartCols("", 4)).toEqual([0]);
+describe("rowStartCols: the greedy word-boundary pack Chrome paints", () => {
+  it("words move whole to the next row", () => {
+    expect(rowStartCols("hello world", 7)).toEqual([0, 6]);
+    expect(rowStartCols("hello world", 11)).toEqual([0]);
+    expect(rowStartCols("aaa bbb ccc", 6)).toEqual([0, 4, 8]);
   });
 
-  it("a break lands BEFORE the character that overflows (long token, base64 wall)", () => {
+  it("a chunk longer than a row hard-splits at capacity (no break opportunities)", () => {
     expect(rowStartCols("abcde", 4)).toEqual([0, 4]);
     expect(rowStartCols("abcdefgh", 3)).toEqual([0, 3, 6]);
+    // The breaker finds no opportunity in / . , : -- paths hard-split.
+    expect(rowStartCols("file.ts", 6)).toEqual([0, 6]);
+    expect(rowStartCols("a/b/c/d", 4)).toEqual([0, 4]);
+    expect(rowStartCols("1.2.3.4", 3)).toEqual([0, 3, 6]);
+    expect(rowStartCols("x=1&&y=2", 6)).toEqual([0, 6]);
+  });
+
+  it("a hyphen keeps its chunk and opens the break AFTER it", () => {
+    expect(rowStartCols("foo-bar", 4)).toEqual([0, 4]); // the hyphen fits exactly, it stays
+    // Never before the hyphen: a stranded '-' takes its own row.
+    expect(rowStartCols("ab-cd", 2)).toEqual([0, 2, 3]);
+    // Digits on both sides do not resist (measured).
+    expect(rowStartCols("2024-01-15", 6)).toEqual([0, 5]);
+    expect(rowStartCols("12-34-56", 6)).toEqual([0, 6]);
+    // A hyphen stranded by a hard-split rides the next row's start.
+    expect(rowStartCols("verylong-hyphenated", 8)).toEqual([0, 8, 9, 17]);
+    // The hyphen family breaks; the em dash does not.
+    expect(rowStartCols("a‐b‐c", 2)).toEqual([0, 2, 4]);
+    expect(rowStartCols("a–a–a–a", 3)).toEqual([0, 2, 4]);
+    expect(rowStartCols("a—a—a—a", 3)).toEqual([0, 3, 6]);
+  });
+
+  it("the question mark opens the break after; the bang does not", () => {
+    expect(rowStartCols("x?y?z", 2)).toEqual([0, 2, 4]);
+    expect(rowStartCols("x!y!z", 2)).toEqual([0, 2, 4]);
+    expect(rowStartCols("ab?c?", 4)).toEqual([0, 3]);
+    expect(rowStartCols("ab!c!", 4)).toEqual([0, 4]);
+  });
+
+  it("CJK breaks AFTER ideographs/kana/punctuation, never before", () => {
+    // Row starts land mid-run like hard splits; the pin is the break AFTER.
+    expect(rowStartCols("中22222", 5)).toEqual([0, 1]);
+    expect(rowStartCols("22中22", 4)).toEqual([0, 3]);
+    expect(rowStartCols("中中中", 2)).toEqual([0, 2]);
+    expect(rowStartCols("、a、a", 2)).toEqual([0, 1, 3]);
   });
 
   it("tab stops count from the row start, never mid-row (tabs never split)", () => {
@@ -50,6 +84,8 @@ describe("rowStartCols: the cell grid Chrome paints for pre-wrap + line-break:an
     expect(rowStartCols("\tabc", 4)).toEqual([0, 1]);
     // K<4: the tab can never fit; it still rides one row (never splits).
     expect(rowStartCols("a\tb", 2)).toEqual([0, 2]);
+    // A tab at capacity hangs; the word still moves whole.
+    expect(rowStartCols("aaaa\tab", 4)).toEqual([0, 5]);
   });
 
   it("whitespace never breaks a row: it hangs at the wrap point", () => {
@@ -60,6 +96,8 @@ describe("rowStartCols: the cell grid Chrome paints for pre-wrap + line-break:an
     // A space that fills exactly to the capacity still hangs; the next
     // character starts the new row (the space belongs to the old one).
     expect(rowStartCols("ab cd", 3)).toEqual([0, 3]);
+    // A pushed word takes no spaces with it: the run stays on the old row.
+    expect(rowStartCols("words   with    multiple  spaces", 6)).toEqual([0, 8, 16, 22, 26]);
   });
 
   it("trailing whitespace on a full row does not add a row", () => {

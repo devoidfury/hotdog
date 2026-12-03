@@ -196,8 +196,20 @@ jobs:
           bun -e 'const { walLifecycleProbe } = await import("./tests/mocks/wal-lifecycle.ts"); console.log("walLifecycleProbe=" + JSON.stringify(walLifecycleProbe()));' \
             || echo "walLifecycleProbe=IMPORT/BOOT-FAILED (output above)"
 
+      # Serial, NOT `bun run loud-test`: on macOS, bun <=1.4.5 can lose the
+      # one-shot kqueue event for a spawned child's exit/pipe watchers under
+      # `bun test --parallel` (implies --isolate) on a loaded runner -- the
+      # child spawns and runs, but the worker never sees stdout/exit/close and
+      # the test dies on bun's 5s timeout (oven-sh/bun#49704, filed against
+      # 1.4.4 on macOS 26 arm64; this suite's first spawn per worker is the
+      # usual victim). Runner bug, not product or test code: the sibling
+      # ExecTool spawns pass ms apart from the hung one, and the linux job is
+      # green on the same pin. Upstream repro: the hang needs isolate (serial
+      # no-isolate: 0/90 runs), the fix is in main but 1.4.5 was cut without
+      # it; it ships with 1.4.6. Revert this step to `bun run loud-test` when
+      # BUN_VERSION >= 1.4.6.
       - name: "Run tests"
-        run: bun run loud-test
+        run: bun test
         
       - name: "Seatbelt live jail suite"
         if: steps.seatbelt_probe.outputs.available == 'true'

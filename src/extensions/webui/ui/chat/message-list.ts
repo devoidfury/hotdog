@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 // Per-session message list: renders OUTPUT_EVENTs, incl. streaming markdown.
 
-import { sanitize, resolveQuestionAnswer, formatTokenCount, formatClock, formatDuration, formatCallDuration, copyText } from "../utils.ts";
+import { sanitize } from "../utils.ts";
 import {
   parseMarkdown,
   createStreamingParser,
@@ -14,9 +14,18 @@ import { mdFenceLangs } from "./md-fences.ts";
 import { kickLangs } from "../syntax-load.ts";
 import { toolContentMeta, toolContentMetaAll, toolContentText, wrapperContentText, splitFileIncludes } from "@utils/tool-content.ts";
 import { ctxByIndex, deriveCallDurationsByIndex, parseEntryTs, turnFinalDurationsByIndex, type CtxUsage } from "@utils/session-turns.ts";
-import { ToolBlockController, codeRuns, type CodeRun, type ToolDisplayWire } from "./tool-block.tsx";
-import { guessLangForBase } from "@utils/syntax/index.ts";
-import { collectMdLangs, hasFrontmatter, tokenizeMarkdownDoc } from "@utils/syntax/markdown.ts";
+import { ToolBlockController, type ToolDisplayWire } from "./tool-block.tsx";
+import { createRowMounts, type RowHandle, type RowMounts } from "./row-mount.ts";
+import { BubbleNotice, ErrorRow } from "./rows/bubble-row.tsx";
+import { SystemRow } from "./rows/system-row.tsx";
+import { AttachFallbackRow } from "./rows/attach-fallback-row.tsx";
+import { mountFooterBar, type FooterBar } from "./rows/footer-row.tsx";
+import { mountImageStrip } from "./rows/images.tsx";
+import { ToolPreview } from "./rows/tool-preview.tsx";
+import { mountCommandResultRow, type CommandResultRow } from "./rows/command-result-row.tsx";
+import { mountUserPromptRow, userPromptRowFor, type UserPromptRow } from "./rows/user-prompt.tsx";
+import { mountQuestionRow, questionRowFor } from "./rows/question-form.tsx";
+import { mountAssistantRow, type AssistantRow } from "./rows/assistant-row.tsx";
 import type { DomNode } from "@utils/jsx";
 
 // Debug instrumentation, enabled with ?debug=1 in the URL.
@@ -78,21 +87,6 @@ interface UserMessage {
   droppedAttachments?: boolean;
 }
 
-/**
- * Long user prompts (workflow task descriptions, pasted docs) render folded
- * to this many SOURCE lines with a chevron toggle (one message ate a
- * viewport). Folding is a CSS clamp: the full text stays in the DOM,
- * so the row's textContent search still sees the hit, and revealMatch opens
- * the fold before flashing (expand-on-hit). User messages only -- assistant
- * prose is structured markdown, and attachments already ride details boxes.
- */
-const USER_PROMPT_FOLD_LINES = 4;
-/** Fold-toggle chevron: the jump-button glyph in the .fold-chevron family,
- *  sized to the sidebar header chevron (#logs-toggle). Open state rotates
- *  180°, CSS-attested by aria-expanded. */
-const ICON_CHEVRON_FOLD =
-  '<svg class="fold-chevron" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" tabindex="-1">' +
-  '<path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 /**
  * A committed assistant message. The optional footer meta is data the wire
  * path carries: `ts` (epoch ms, when the message completed), `durationMs`
@@ -190,8 +184,10 @@ interface QuestionAnsweredMessage {
   sessionId?: string;
   answers: Record<string, string>;
 }
-/** Question fields after normalizing aliases and defaults. */
-interface NormalizedQuestion {
+/** Question fields after normalizing aliases and defaults. Exported for
+ *  rows/question-form.tsx (which consumes the resolved shape and runs the
+ *  shared validator on it). */
+export interface NormalizedQuestion {
   key: string;
   prompt: string;
   options: string[];
@@ -374,35 +370,6 @@ export interface MessageListManager {
   revealMatch: (needle: string) => boolean;
 }
 
-/** Attachment bytes as escaped HTML, syntax-highlighted when the shared
- *  registry claims the path's language (tok-* classes, same as tool code
- *  blocks); plain escaped text otherwise. */
-function highlightedContentHtml(content: string, path: string): string {
-  const lang = guessLangForBase(path.split(/[/\\]/).pop() ?? "");
-  // Markdown is the registry's one scannerless lang: its stateful scanner
-  // (fences, YAML frontmatter) lives in markdown.ts, driven the same way
-  // the file viewer drives it -- frontmatter opens only behind the prescan.
-  if (lang === "markdown") {
-    const lines = content.split("\n");
-    const toRun = (r: { type: string; text: string }): CodeRun => ({
-      cls: r.type === "default" ? null : `tok-${r.type}`,
-      text: r.text,
-    });
-    return tokenizeMarkdownDoc(lines, hasFrontmatter(lines))
-      .map((runs) => runsHtml(runs.map(toRun)))
-      .join("\n");
-  }
-  const runs = codeRuns(content, lang);
-  if (!runs) return sanitize(content);
-  return runsHtml(runs);
-}
-
-function runsHtml(runs: CodeRun[]): string {
-  return runs
-    .map((r) => (r.cls === null ? sanitize(r.text) : `<span class="${r.cls}">${sanitize(r.text)}</span>`))
-    .join("");
-}
-
 // ── Lazy fence repaint (shared with the registry's lazy client posture) ────
 // A rendered markdown div remembers the tree it shows; when a fence lang
 // that rendered plain later lands (chunk fetch through ensureTokenizer),
@@ -429,24 +396,24 @@ function kickFences(tree: MdDocument, div: HTMLElement): void {
   kickLangs(mdFenceLangs(tree), () => rerenderMdTree(div));
 }
 
-/** The langs one attachment's highlighted pass will pull (markdown docs
- * contribute their fence langs plus the frontmatter yaml; every other lang
- * is itself). */
-function attachmentLangs(content: string, path: string): string[] {
-  const lang = guessLangForBase(path.split(/[/\\]/).pop() ?? "");
-  if (lang === undefined) return [];
-  if (lang === "markdown") {
-    const lines = content.split("\n");
-    return collectMdLangs(lines, hasFrontmatter(lines));
-  }
-  return [lang];
-}
+// Container -> the row-mount registry appending into it. Side-channel, not
+// a MessageListManager field (frozen surface): the lazy-history mirror
+// renders on a scratch div, splices hosts into THIS container, and its
+// REGISTRATIONS must follow (row-mount.ts transferAllTo) -- which needs the
+// mirror's RowMounts, an object inside the mirror's closure. The container
+// is what both sides hold. WeakMap: no prune; entries die with the scratch.
+const registryByContainer = new WeakMap<HTMLElement, RowMounts>();
 
 export function createMessageList(
   container: HTMLElement,
   { hideThinking = false, onQuestionAnswer, onNearTop, jumpHost, onFetchImage, onEditResend }: MessageListOptions = {},
 ): MessageListManager {
-  let currentAssistantEl: HTMLDivElement | null = null;
+  // In-flight assistant row (rows/assistant-row.tsx): one mount whose
+  // childless `.content.md-content` host the md engine writes. Every reader
+  // and writer goes through this handle; drops are MOUNT drops
+  // (handleStreamReset, finalize's empty-drop, settleEdit via removeRow,
+  // clear()/destroy() via unmountAllRows), never a bare host.remove().
+  let currentAssistantRow: AssistantRow | null = null;
   let currentThinkingEl: HTMLDivElement | null = null;
   // Tool-call/result pairing: by tool-call id when the wire carries one,
   // else the oldest unresolved call with the same name (id-less log replay).
@@ -559,7 +526,7 @@ export function createMessageList(
    *  `plainOnly` the visible-reasoning lane drops out -- the question the
    *  hidden-reasoning phase answers. */
   function inFlightContent(plainOnly: boolean): boolean {
-    if (currentAssistantEl !== null) return true;
+    if (currentAssistantRow !== null) return true;
     if (pendingToolResults > 0) return true;
     if (inflightSlots.length > 0) return true;
     if (!plainOnly && !hideThinkingValue && currentThinkingEl?.textContent?.trim()) return true;
@@ -571,18 +538,24 @@ export function createMessageList(
   // harness is about to ask the model again, not run another tool).
   let pendingToolResults = 0;
 
-  // In-flight tool calls, keyed by the wire slot index the streamingToolCall
-  // frame carries. One host div per slot: the regular toolCall frame mounts
-  // the real ToolBlockController into the SAME host (claimInflightHost), so
-  // the bubble upgrades in place -- same node, no second bubble, no frame
-  // where the row is empty.
-  const inflightToolHosts = new Map<number, HTMLDivElement>();
-  // Slots that already have a bubble, in arrival order: the pairing key for
-  // the final frame (the delta carries no provider tool-call id -- see
-  // s2cStreamingToolCall -- so a same-name preview is claimed first, then the
-  // oldest preview at all, exactly like the name-pairing of results without
-  // ids).
-  let inflightSlots: Array<{ index: number; name: string }> = [];
+  // In-flight tool preview bubbles: registry rows keyed by this kind + the
+  // wire slot index (streamingToolCall `index`) -- the task-rows upsert
+  // idiom, so no host map exists to prune at cut paths. One bubble per
+  // slot; the final toolCall frame claims it and mounts the real
+  // ToolBlockController into the SAME host (claimInflightHost -> takeTree):
+  // upgrade in place, same node, no second bubble, no empty-row frame.
+  const PREVIEW_ROW = "tool-preview";
+  // Bubbled slots in arrival order: the pairing key for final frames (the
+  // delta carries no provider tool-call id -- see s2cStreamingToolCall -- so
+  // a same-name preview is claimed first, then the oldest, like name-pairing
+  // of id-less results). Stays PLAIN STATE, not registry material: the
+  // registry answers "which bubble is slot N" (a DOM lookup); this answers
+  // "arrival order against final frames" -- Maps have no order and a
+  // pairing-order entry is not a mount. `name`: pairing label, filled once
+  // from the first named frame. `shown`: sticky header label, updated only
+  // by named frames (HEAD's rule). Do not consolidate the two ledgers into
+  // the registry.
+  let inflightSlots: Array<{ index: number; name: string; shown: string }> = [];
   // Per-slot preview buffer (delta posture): `delta` frames append, `args`
   // frames replace (the legacy posture needs no buffer, but keeping one for
   // both makes the two postures coexist mid-stream -- a capability flip
@@ -599,10 +572,13 @@ export function createMessageList(
    * round-closed test could never reach 0).
    */
   function clearInflightToolCalls(): void {
-    for (const host of inflightToolHosts.values()) host.remove();
-    inflightToolHosts.clear();
-    inflightToolArgs.clear();
+    // Bubbles die as MOUNTS through the registry, never bare host.remove():
+    // a stranded Mounted keeps listeners bound and can still be rendered into.
+    for (const slot of inflightSlots) {
+      rowMounts.lookup(PREVIEW_ROW, String(slot.index))?.unmount();
+    }
     inflightSlots = [];
+    inflightToolArgs.clear();
     pendingToolResults = 0;
   }
 
@@ -618,12 +594,17 @@ export function createMessageList(
     if (at < 0) return null;
     const slot = inflightSlots[at]!;
     inflightSlots.splice(at, 1);
-    const host = inflightToolHosts.get(slot.index) ?? null;
-    inflightToolHosts.delete(slot.index);
     // The claimed slot's built-up preview dies with the bubble: the final
     // frame's args are the authority now.
     inflightToolArgs.delete(slot.index);
-    return host;
+    // Take the preview TREE down (RowHandle.takeTree -- never innerHTML on a
+    // mount-managed node) and hand the emptied HOST to the caller: the
+    // upgrade re-mounts into the same node. A bubble a cut already dropped
+    // (removeRow deregisters) misses the lookup; the frame takes a fresh host.
+    const row = rowMounts.lookup(PREVIEW_ROW, String(slot.index));
+    if (!row) return null;
+    row.takeTree();
+    return row.host as HTMLDivElement;
   }
 
   let streamingParser: StreamingMdParser | null = null;
@@ -672,13 +653,13 @@ export function createMessageList(
   // text-less responses honestly have no per-response bar to show.
   let usageAwaitingBar = false;
 
-  // The most recently rendered footer row + whether its "Worked for" turn
-  // total already rode it. A turn closing with a measured duration attaches
-  // the total to the last bar when that bar landed mid-turn (tool round,
-  // then stop). Turn start clears this so a bar from an earlier turn (or a
-  // replayed log) never claims the new turn's duration.
-  let lastBar: HTMLElement | null = null;
-  let lastBarWorked = false;
+  // The most recently rendered footer row (controller: rows/footer-row.tsx).
+  // A turn closing with a measured duration attaches its total to the last
+  // bar when that bar landed mid-turn (tool round, then stop); the claim is
+  // the bar's own state (idempotent setWorked). Turn start clears this so a
+  // bar from an earlier turn (or a replayed log) never claims the new turn's
+  // duration.
+  let lastBar: FooterBar | null = null;
 
   /**
    * Turn boundary from the session's "working" state. False finalizes the
@@ -695,7 +676,6 @@ export function createMessageList(
       lastTurnCallMs = undefined;
       usageAwaitingBar = false;
       lastBar = null;
-      lastBarWorked = false;
       // Per-model-call tell. Only a transition THIS view watched (it saw the
       // turn idle, now it runs) opens a call with nothing streamed: a fresh
       // view attaching mid-turn re-derives the tell from what IT holds
@@ -729,11 +709,10 @@ export function createMessageList(
     // The turn closed on a tool/reasoning round: the final response's bar
     // landed at the tool boundary with no duration (the turn was still
     // open). The wall-clock total is known now -- attach it there, so the
-    // stopped row carries "Worked for X" like any completed final row.
-    if (durationMs !== undefined && lastBar && !lastBarWorked) {
-      appendWorkedSegment(lastBar, durationMs);
-      lastBarWorked = true;
-    }
+    // stopped row carries "Worked for X" like any completed final row. The
+    // attach is the bar's own (idempotent) re-render: a bar that already
+    // carries a total -- or died with the transcript -- claims nothing.
+    if (durationMs !== undefined) lastBar?.setWorked(durationMs);
     lastTurnCtx = undefined;
     lastTurnCallMs = undefined;
     // Turn over: the tell retires and any call still previewing is a dead
@@ -790,62 +769,47 @@ export function createMessageList(
     } else {
       previewText = inflightToolArgs.get(index) ?? "";
     }
-    let host = inflightToolHosts.get(index);
-    if (!host) {
-      host = document.createElement("div");
-      host.className = "tool-call-block tool-call-streaming status-pending";
-      const header = document.createElement("div");
-      header.className = "tool-call-header";
-      const nameEl = document.createElement("span");
-      nameEl.className = "tool-call-name";
-      // Pre-naming placeholder: the toolName delta can trail the first arg
-      // deltas by a beat (and on a mid-call attach the bubble opens without
-      // one); without this the header would be a spinner on empty air.
-      nameEl.textContent = "🛠 working…";
-      const statusEl = document.createElement("span");
-      statusEl.className = "tool-call-status status-pending";
-      // The house busy affordance (composer/sidebar .spinner): a
-      // currentColor ring, so the pending header tints it without a new hue.
-      const spinner = document.createElement("span");
-      spinner.className = "spinner";
-      statusEl.appendChild(spinner);
-      header.appendChild(nameEl);
-      header.appendChild(statusEl);
-      const preview = document.createElement("pre");
-      preview.className = "tool-call-stream-preview";
-      host.appendChild(header);
-      host.appendChild(preview);
-      appendRow(host);
-      inflightToolHosts.set(index, host);
-      inflightSlots.push({ index, name });
+    // The bubble is the registry row for this slot (kind PREVIEW_ROW, key
+    // the wire index). Per-frame updates re-render the mount: the diff
+    // patches the header-name and preview TEXT nodes in place (DomText.data),
+    // not the textContent setter's detach-and-reappend.
+    const key = String(index);
+    const row = rowMounts.lookup(PREVIEW_ROW, key);
+    if (!row) {
+      rowMounts.mountRow({
+        className: "tool-call-block tool-call-streaming status-pending",
+        node: ToolPreview({ name, preview: previewText }),
+        kind: PREVIEW_ROW,
+        key,
+      });
+      inflightSlots.push({ index, name, shown: name });
     } else {
       // The name lands in its own delta (some backends resend it): fill the
       // slot's record once, so the final-frame pairing can use it.
       const slot = inflightSlots.find((s) => s.index === index);
-      if (slot && slot.name === "" && name !== "") slot.name = name;
+      if (slot) {
+        if (slot.name === "" && name !== "") slot.name = name;
+        // Header label is sticky: HEAD wrote `🛠 {name}` only on non-empty
+        // frames, so a nameless follow-up must not blank it.
+        if (name !== "") slot.shown = name;
+      }
+      row.render(ToolPreview({ name: slot ? slot.shown : name, preview: previewText }));
     }
-    // textContent all the way down: wire bytes never reach innerHTML.
-    const nameEl = host.querySelector(".tool-call-name");
-    if (nameEl && name !== "") nameEl.textContent = `🛠 ${name}`;
-    const preview = host.querySelector(".tool-call-stream-preview");
-    if (preview) preview.textContent = previewText;
+    // Text children all the way down: wire bytes never reach innerHTML.
     scrollBottom();
   }
 
-  function ensureAssistantEl(): HTMLDivElement {
-    if (!currentAssistantEl) {
-      currentAssistantEl = document.createElement("div");
-      currentAssistantEl.className = "message assistant streaming";
-
-      const bubble = document.createElement("div");
-      const contentEl = document.createElement("div");
-      contentEl.className = "content md-content";
-      bubble.appendChild(contentEl);
-      currentAssistantEl.appendChild(bubble);
-
-      appendRow(currentAssistantEl);
+  /**
+   * The live streaming row, mounted on first use (rows/assistant-row.tsx).
+   * The append rides mountRow -> appendRow (the ONE tail-append); the md
+   * engine writes into `row.mdHost` -- a childless host the row diff has no
+   * slots in -- so streaming frames never disturb anything else in the tree.
+   */
+  function ensureAssistantRow(): AssistantRow {
+    if (!currentAssistantRow) {
+      currentAssistantRow = mountAssistantRow(rowMounts, true);
     }
-    return currentAssistantEl;
+    return currentAssistantRow;
   }
 
   function ensureThinkingEl(): HTMLDivElement {
@@ -961,158 +925,21 @@ export function createMessageList(
   }
 
   // ── Images ────────────────────────────────────────────────────────────────
-  /** Human size for a stub box (display copy only; the wire attests the
-   *  base64 payload length). KB below a MB, MB above, one decimal. */
-  function formatImageBytes(bytes: number): string {
-    if (!Number.isFinite(bytes) || bytes < 0) return "unknown size";
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1).replace(/\.0$/, "")} KB`;
-    return `${(bytes / 1024 / 1024).toFixed(1).replace(/\.0$/, "")} MB`;
-  }
-
-  /** The inline-posture <img> (click toggles full size). Built with
-   * createElement + setAttribute -- no markup ever comes from the wire. */
-  function makeImageEl(mimeType: string, data: string): HTMLImageElement {
-    const el = document.createElement("img");
-    el.className = "message-image";
-    el.setAttribute("src", `data:${mimeType};base64,${data}`);
-    el.setAttribute("loading", "lazy");
-    el.addEventListener("click", () => el.classList.toggle("fullsize"));
-    return el;
-  }
-
-  /**
-   * Placeholder box for an OMITTED history image: shows the media type +
-   * human size and trades the coordinate for pixels through the host
-   * callback. The fetch fires when the box scrolls into the viewport
-   * (IntersectionObserver; a page of heavy images stays free until the user
-   * looks), or at render where no observer exists (headless DOM). One fetch
-   * per box; success swaps the pixels IN (a skipped+note answer renders the
-   * note), failure paints the error into the box. A stub without
-   * coordinates or without a host callback is a static honest box.
-   */
-  function makeImageStubBox(img: UiImage): HTMLElement {
-    const box = document.createElement("div");
-    box.className = "image-stub";
-    box.textContent = `${img.mimeType} image, not loaded (${formatImageBytes(img.bytes ?? NaN)})`;
-    const fetchable =
-      onFetchImage !== undefined
-      && Number.isInteger(img.entryIndex) && (img.entryIndex as number) >= 0
-      && Number.isInteger(img.imageIndex) && (img.imageIndex as number) >= 0;
-    if (!fetchable) return box;
-    let requested = false;
-    const load = (): void => {
-      if (requested) return;
-      requested = true;
-      onFetchImage!(img.entryIndex as number, img.imageIndex as number).then(
-        (got) => {
-          if (got && got.data && got.mimeType.startsWith("image/")) {
-            const el = makeImageEl(got.mimeType, got.data);
-            // Swap WITHOUT replaceChild/replaceWith (the minimal host DOMs
-            // do not all carry them): insert beside, then drop the box. A
-            // box the view already dropped (clear / pane switch) is simply
-            // gone -- nothing to paint into.
-            const parent = box.parentNode;
-            if (parent) {
-              parent.insertBefore(el, box);
-              box.remove();
-            }
-          } else {
-            box.textContent = got?.note || "image not displayed";
-          }
-        },
-        (err: unknown) => {
-          box.classList.add("image-stub-failed");
-          box.textContent = err instanceof Error ? err.message : String(err);
-        },
-      );
-    };
-    if (typeof IntersectionObserver !== "undefined") {
-      const io = new IntersectionObserver((records) => {
-        for (const rec of records) {
-          if (rec.isIntersecting) {
-            io.disconnect();
-            load();
-            break;
-          }
-        }
-      });
-      io.observe(box);
-    } else {
-      load();
-    }
-    return box;
-  }
-
   /**
    * Append image payloads to a message block as data-URL thumbnails (click
-   * toggles full size). Built with createElement + setAttribute, never
-   * innerHTML, so no markup ever comes from the wire; mimeTypes that are not
-   * images are rejected outright (a data: URL is still a URL). OMITTED
-   * history stubs render the fetch-on-view placeholder instead.
+   * toggles full size). The strip is a mount (rows/images.tsx); the
+   * `.message-images` wrapper stays a plain div this imperative caller
+   * appends -- the user bubble and the tool-result host are still imperative
+   * DOM and a mount may not reach through them. Postures, security doctrine
+   * and the stub's settle live in rows/images.tsx; teardown rides the row
+   * registry (clear()/destroy() make a pending fetch inert).
    */
   function appendImages(parent: HTMLElement, images?: UiImage[]): void {
     if (!images || images.length === 0) return;
-    const wrap = document.createElement("div");
-    wrap.className = "message-images";
-    for (const img of images) {
-      if (img.omitted) {
-        wrap.appendChild(makeImageStubBox(img));
-        continue;
-      }
-      if (img.skipped || !img.data) {
-        const note = document.createElement("div");
-        note.className = "image-skipped";
-        note.textContent = img.note || "image not displayed";
-        wrap.appendChild(note);
-        continue;
-      }
-      if (!img.mimeType.startsWith("image/")) {
-        const note = document.createElement("div");
-        note.className = "image-skipped";
-        note.textContent = `unsupported image type: ${img.mimeType}`;
-        wrap.appendChild(note);
-        continue;
-      }
-      wrap.appendChild(makeImageEl(img.mimeType, img.data));
-    }
-    parent.appendChild(wrap);
+    mountImageStrip(rowMounts, parent, images, onFetchImage);
   }
 
   // ── Assistant message footer ─────────────────────────────────────────────
-  // Static icon markup (never carries wire data; innerHTML on a constant).
-  const ICON_COPY =
-    '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" tabindex="-1">' +
-    '<rect x="9" y="9" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="2"/>' +
-    '<path d="M5 15V6a2 2 0 0 1 2-2h9" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
-  const ICON_CHECK =
-    '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" tabindex="-1">' +
-    '<path d="M4 12l5 5L20 6" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-
-  function makeCopyButton(rawMarkdown: string): HTMLButtonElement {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "footer-copy";
-    btn.setAttribute("title", "Copy message");
-    btn.setAttribute("aria-label", "Copy message");
-    btn.innerHTML = ICON_COPY;
-    let flashTimer: ReturnType<typeof setTimeout> | null = null;
-    btn.addEventListener("click", () => {
-      void copyText(rawMarkdown).then((ok) => {
-        if (!ok) return; // no fake confirmation: the check rides a real copy
-        if (flashTimer) clearTimeout(flashTimer);
-        btn.classList.add("copied");
-        btn.innerHTML = ICON_CHECK;
-        flashTimer = setTimeout(() => {
-          btn.classList.remove("copied");
-          btn.innerHTML = ICON_COPY;
-          flashTimer = null;
-        }, 1200);
-      });
-    });
-    return btn;
-  }
-
   /**
    * Muted meta row under a completed assistant message: finish time, then
    * the `used/total` ctx segment when THIS render path attests the usage at
@@ -1122,138 +949,60 @@ export function createMessageList(
    * recorded on the usage record first, else a strict-adjacency log-gap
    * derivation -- callDerived says which, and the tooltip discloses it),
    * then "Worked for X" when the turn total is reliably known (cold replay:
-   * the log's turn markers; live: the observed working-edge span), then the
-   * copy button -- which only rides when there IS text to copy: a text-less
-   * response's bar (tool calls and/or reasoning only) has no raw markdown,
-   * so no button. Segments render independently -- ts-only, ts+gauge,
-   * call-only, ctx+call, turn-total+call are all valid rows. No trustworthy
-   * timestamp means no footer at all (pinned degradation for legacy logs):
-   * the row speaks times, so it never renders without one.
+   * the log's turn markers; live: the observed working-edge span -- a turn
+   * that closes after this bar landed attaches late through the bar's
+   * FooterBar controller), then the copy button -- which only rides when
+   * there IS text to copy: a text-less response's bar (tool calls and/or
+   * reasoning only) has no raw markdown, so no button. Segments render
+   * independently -- ts-only, ts+gauge, call-only, ctx+call,
+   * turn-total+call are all valid rows. No trustworthy timestamp means no
+   * footer at all (pinned degradation for legacy logs): the row speaks
+   * times, so it never renders without one. The row body is a mounted JSX
+   * tree (rows/footer-row.tsx): the late worked-attach patches that tree
+   * in place, keeping the copy button's node and listener.
    */
   function appendFooterRow(
     rawMarkdown: string,
     meta: { ts?: number; durationMs?: number; ctx?: CtxUsage; callMs?: number; callDerived?: boolean },
   ): void {
     if (meta.ts === undefined || !Number.isFinite(meta.ts)) return;
-    const row = document.createElement("div");
-    row.className = "message-assistant-footer";
-    const time = document.createElement("span");
-    time.className = "footer-time";
-    time.textContent = formatClock(meta.ts);
-    row.appendChild(time);
-    // Per-call wall time, gated like the turn total: an unattested number
-    // is omitted, never guessed. The tooltip phrasing (and, with no gauge
-    // to carry it, the segment's own title) keeps a derived value honestly
-    // marked as a log-gap derivation.
-    const callMs =
-      meta.callMs !== undefined && Number.isFinite(meta.callMs) && meta.callMs >= 0
-        ? meta.callMs
-        : undefined;
-    const callTip = callMs === undefined
-      ? undefined
-      : meta.callDerived === true
-        ? `call ~${formatCallDuration(callMs)} (derived from log gap)`
-        : `call ${formatCallDuration(callMs)}`;
-    const ctx = meta.ctx;
-    if (ctx && Number.isFinite(ctx.used) && ctx.used > 0) {
-      const gauge = document.createElement("span");
-      gauge.className = "footer-ctx";
-      gauge.textContent =
-        formatTokenCount(ctx.used)
-        + (ctx.total !== undefined && Number.isFinite(ctx.total) ? "/" + formatTokenCount(ctx.total) : "");
-      // Hover breakdown, same compact house format. The webui tooltip idiom
-      // is the native title attribute (copy button, sidebar rows, tool
-      // headers), which carries multi-line content fine -- no custom tooltip
-      // layer gets invented here. Lines follow the retired token-usage
-      // bubble (cached / prompt / completion / total, prompt net of cache);
-      // an unattested number omits its line rather than printing 0. The
-      // total line echoes the segment's used value: they are one number.
-      // The call line rides last: it names the producing call, not the
-      // usage numbers. tabIndex lets keyboard focus surface the title like
-      // it does on the focusable copy button; nothing beyond that.
-      const tip: string[] = [];
-      if (ctx.cached !== undefined) tip.push(`cached ${formatTokenCount(ctx.cached)}`);
-      if (ctx.prompt !== undefined) tip.push(`prompt ${formatTokenCount(ctx.prompt)}`);
-      if (ctx.completion !== undefined) tip.push(`completion ${formatTokenCount(ctx.completion)}`);
-      tip.push(`total ${formatTokenCount(ctx.used)}`);
-      if (callTip !== undefined) tip.push(callTip);
-      gauge.setAttribute("title", tip.join("\n"));
-      gauge.setAttribute("tabindex", "0");
-      row.appendChild(gauge);
-    }
-    if (callMs !== undefined) {
-      const call = document.createElement("span");
-      call.className = "footer-call";
-      call.textContent = formatCallDuration(callMs);
-      // With no gauge there is no tooltip to carry the derivation note;
-      // the segment states it itself so a derived number never reads as
-      // recorded even when the gauge is absent.
-      if (meta.callDerived === true && !(ctx && Number.isFinite(ctx.used) && ctx.used > 0)) {
-        call.setAttribute("title", "~ derived from log gap");
-        call.setAttribute("tabindex", "0");
-      }
-      row.appendChild(call);
-    }
-    if (meta.durationMs !== undefined && Number.isFinite(meta.durationMs) && meta.durationMs >= 0) {
-      appendWorkedSegment(row, meta.durationMs);
-    }
-    // The copy button is the row's action for text: a text-less response's
-    // bar (no raw markdown) gets no button -- nothing to copy.
-    if (rawMarkdown.trim() !== "") {
-      row.appendChild(makeCopyButton(rawMarkdown));
-    }
-    appendRow(row);
-    lastBar = row;
-    lastBarWorked = meta.durationMs !== undefined && Number.isFinite(meta.durationMs) && meta.durationMs >= 0;
+    // The bar's state (meta, worked claim, flash timer) lives with the row;
+    // this side only tracks which bar a closing turn may credit.
+    // Untrustworthy ts renders no row and changes nothing here -- the
+    // pending pointer keeps its previous bar.
+    lastBar = mountFooterBar(rowMounts, rawMarkdown, { ...meta, ts: meta.ts });
     scrollBottom();
   }
 
-  /** The "Worked for X" segment, before the copy button when one is there.
-   *  Also used to attach a closing turn's total to the last bar that landed
-   *  mid-turn (a tool-only final response committed without a duration). */
-  function appendWorkedSegment(row: HTMLElement, durationMs: number): void {
-    const worked = document.createElement("span");
-    worked.className = "footer-worked";
-    worked.textContent = `Worked for ${formatDuration(durationMs)}`;
-    const copy = row.querySelector(".footer-copy");
-    if (copy) row.insertBefore(worked, copy);
-    else row.appendChild(worked);
-  }
-
   // ── Message Handlers ──────────────────────────────────────────────────────
-  /** Open/close a folded user prompt: the one owner of the clamp class and
-   *  the toggle's aria pair (click handler and revealMatch both ride it). */
-  function setPromptFolded(row: HTMLElement, folded: boolean): void {
-    const content = row.querySelector(".content");
-    if (!content) return;
-    content.classList.toggle("prompt-folded", folded);
-    const toggle = row.querySelector(".user-fold-toggle");
-    if (toggle) {
-      toggle.setAttribute("aria-expanded", folded ? "false" : "true");
-      toggle.setAttribute("aria-label", folded ? "Expand full prompt" : "Collapse full prompt");
-    }
-  }
-
-  /** clientMessageId -> row rendered as queued; the echo upgrades it in
-   *  place instead of appending a second row. */
-  const queuedRows = new Map<string, HTMLElement>();
+  /** clientMessageId -> the row rendered as queued; the echo settles it IN
+   *  PLACE through the controller (same row, same position -- a re-mount
+   *  would leave the queued tree next to the echoed one; "last wins" is
+   *  index hygiene, not screen reconciliation). */
+  const queuedRows = new Map<string, UserPromptRow>();
   /** Ids already painted: a settling duplicate echo (the admission ack after
-   *  a racing reconnect) must not render the row twice. */
+   *  a racing reconnect) must not render the row twice. Never pruned on cut
+   *  paths -- a cut row's id stays spent (the HEAD semantics the outbox
+   *  pins rely on). */
   const echoedIds = new Set<string>();
 
   // ── Edit / resend affordances ────────────────────────────────────────────
   // An affordance exists exactly on a row carrying its own clientMessageId
-  // (a CLI turn or a pre-feature log never gets one). The click reads the id
-  // off the row's dataset at click time, so a settled edit's re-stamp keeps
-  // the pencil aimed at the live message without rebuilding the row.
+  // (a CLI turn or a pre-feature log never gets one). The id is re-read off
+  // the row's dataset at SUBMIT time (rows/user-prompt.tsx), so a settled
+  // edit's re-stamp keeps a live editor aimed at the fresh message without
+  // rebuilding the row.
   let editAffordances = false;
 
-  const ICON_PENCIL =
-    '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" tabindex="-1">' +
-    '<path d="M4 20h4L20 8l-4-4L4 16v4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
+  // Host -> controller routing for mounted user rows lives in a MODULE
+  // table in rows/user-prompt.tsx (userPromptRowFor), not in a map on this
+  // instance: the lazy-history mirror mounts rows through its own
+  // short-lived manager and splices their hosts into THIS container, and
+  // revealMatch/settleEdit/sweeps must speak to them too.
 
-  /** The prompt text of a user row (the editor prefills from it, the retry
-   *  resends it unchanged); "" when the row carries none. */
+  /** The prompt text of a user row (the retry resends it unchanged); ""
+   *  when the row carries none. A READER only: the fold/editor/pencil
+   *  writes live in the row controller (rows/user-prompt.tsx). */
   function rowPromptText(row: HTMLElement): string {
     return row.querySelector(".content")?.textContent ?? "";
   }
@@ -1274,6 +1023,18 @@ export function createMessageList(
     refreshRetryAffordance();
   }
 
+  /** Per-row mount registry (row-mount.ts): converted rows carry a host
+    *  div plus a JSX tree mounted into it. The append is injected, not
+    *  owned there, so every row rides appendRow (the retry-chip tail rule);
+    *  clear()/destroy() tear trees down through unmountAllRows and external
+    *  cuts (settleEdit) go through removeRow. */
+  const rowMounts = createRowMounts(appendRow);
+  // Register the container -> registry pairing so a lazy-history page
+   // rendered by a MIRROR manager (same factory, own registry, own scratch
+   // container) can hand its registrations to this one at splice time
+   // (renderOlderEntries; the registryByContainer WeakMap).
+  registryByContainer.set(container, rowMounts);
+
   /** The nearest prompt row ABOVE `from` that carries an id (the text a failed
    *  turn actually ran); null when nothing addressable is above it. */
   function nearestPromptRow(all: HTMLElement[], from: HTMLElement): HTMLElement | null {
@@ -1284,123 +1045,59 @@ export function createMessageList(
     return null;
   }
 
-  /** The retry chip currently painted (one at a time, so retiring it is O(1)). */
-  let retryButton: HTMLButtonElement | null = null;
+  /** The row currently offering the chip -- a controller, not an element:
+   *  the chip node lives INSIDE the offering row's mount tree
+   *  (rows/command-result-row.tsx), so the sweep never appends a foreign
+   *  node into whatever row is the tail. One row at a time: retiring is
+   *  O(1). */
+  let retryOfferedRow: CommandResultRow | null = null;
+  /** Host -> controller for mounted command-result rows: the sweep reads
+   *  host classes off rows() and needs the handle that speaks for the tail
+   *  host. A WeakMap -- entries die with the host (cut, clear), so no cut
+   *  site has to remember to prune it. */
+  const commandRows = new WeakMap<HTMLElement, CommandResultRow>();
 
   /** Re-derive the retry affordance from the tail: a failed-turn row offers
-   *  it only while it is the LAST row, the view is interactive, and the
-   *  session is idle (a retry is a new prompt and never queues). The tail
-   *  moves only through appendRow, noteWorking and the posture sweeps -- all
-   *  of which re-derive here. */
+   *  it only while it is the LAST row, the view is interactive, the session
+   *  is idle, and an addressable prompt sits above it (a retry is a new
+   *  prompt and never queues). The tail moves only through appendRow,
+   *  noteWorking and the posture sweeps -- all of which re-derive here.
+   *  This is a recompute over row handles, not a DOM sweep: the answer is
+   *  one eligibility check, the same-tail short circuit keeps an unchanged
+   *  answer from re-rendering ANY row (the property that stops a streaming
+   *  transcript from repainting committed rows), and the chip itself is
+   *  the offering row's own tree to patch. */
   function refreshRetryAffordance(): void {
     const all = rows();
     const last = all[all.length - 1];
-    if (!last || !last.classList.contains("run-error") || !editAffordances || workingValue) {
-      retryButton?.remove();
-      retryButton = null;
-      return;
-    }
-    if (retryButton && last.contains(retryButton)) return;
-    retryButton?.remove();
-    retryButton = null;
-    const target = nearestPromptRow(all, last);
-    if (!target) return;
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "retry-resend";
-    btn.setAttribute("title", "Resend the prompt this turn failed on");
-    btn.setAttribute("aria-label", "Resend this prompt");
-    btn.textContent = "Retry";
-    btn.addEventListener("click", () => {
-      const source = nearestPromptRow(rows(), last);
-      if (!source) return;
-      onEditResend?.(source.dataset.clientMessageId as string, rowPromptText(source));
-    });
-    last.appendChild(btn);
-    retryButton = btn;
+    const eligible =
+      last !== undefined &&
+      last.classList.contains("run-error") &&
+      editAffordances &&
+      !workingValue &&
+      nearestPromptRow(all, last) !== null;
+    const target = eligible ? commandRows.get(last) ?? null : null;
+    if (target === retryOfferedRow) return;
+    // Retire the old holder; a controller whose row a cut already took
+    // down silently ignores the word (its teardown marked it dead).
+    retryOfferedRow?.setRetryOffered(false);
+    retryOfferedRow = target;
+    target?.setRetryOffered(true);
   }
 
-  /** Close any open inline editor without sending (Esc, a posture flip, a
-   *  settle, a clear): the row shows its text again, nothing was sent. */
-  function closeEditor(row: HTMLElement): void {
-    row.classList.remove("editing");
-    row.querySelector(".edit-form")?.remove();
-    row.querySelector(".content")?.removeAttribute("hidden");
-  }
-
-  /** Replace the row's text with the inline editor: textarea plus save and
-   *  cancel; Enter submits, Esc cancels. */
-  function openEditor(row: HTMLElement): void {
-    if (row.classList.contains("editing")) return;
-    const contentEl = row.querySelector(".content");
-    if (!contentEl) return;
-    const original = rowPromptText(row);
-    row.classList.add("editing");
-    contentEl.setAttribute("hidden", "");
-
-    const form = document.createElement("div");
-    form.className = "edit-form";
-    const area = document.createElement("textarea");
-    area.className = "edit-input";
-    area.value = original;
-    area.rows = Math.min(12, Math.max(2, original.split("\n").length + 1));
-    area.setAttribute("aria-label", "Edit and resend this prompt");
-    const save = document.createElement("button");
-    save.type = "button";
-    save.className = "edit-save";
-    save.textContent = "Resend";
-    const cancel = document.createElement("button");
-    cancel.type = "button";
-    cancel.className = "edit-cancel";
-    cancel.textContent = "Cancel";
-    form.appendChild(area);
-    form.appendChild(save);
-    form.appendChild(cancel);
-    row.appendChild(form);
-
-    const submit = (): void => {
-      const text = area.value;
-      closeEditor(row);
-      if (text.trim() === "") return;
-      onEditResend?.(row.dataset.clientMessageId as string, text);
-    };
-    save.addEventListener("click", submit);
-    cancel.addEventListener("click", () => closeEditor(row));
-    area.addEventListener("keydown", (e: KeyboardEvent) => {
-      if (e.key === "Enter" && !e.shiftKey) {
-        e.preventDefault();
-        submit();
-      } else if (e.key === "Escape") {
-        e.preventDefault();
-        closeEditor(row);
-      }
-    });
-    area.focus();
-  }
-
-  /** Add or drop the pencil on one user row (id present, posture on). */
-  function syncPencil(row: HTMLElement): void {
-    const existing = row.querySelector(".edit-resend");
-    if (!editAffordances || !row.dataset.clientMessageId) {
-      existing?.remove();
-      return;
-    }
-    if (existing) return;
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "edit-resend";
-    btn.setAttribute("title", "Edit and resend this prompt");
-    btn.setAttribute("aria-label", "Edit and resend this prompt");
-    btn.innerHTML = ICON_PENCIL;
-    btn.addEventListener("click", () => openEditor(row));
-    row.appendChild(btn);
-  }
-
+  /** Posture flip for every user row on screen: the pencil slot patches
+   *  through each row's controller (no element appends into a mounted
+   *  row); OFF also closes any open editor. Log replay never stamps a
+   *  clientMessageId and no pencil renders without one, so spliced mirror
+   *  rows change nothing on this sweep (HEAD had no pencil to add either). */
   function setEditAffordances(on: boolean): void {
     editAffordances = on;
-    for (const row of rows()) if (row.classList.contains("user")) syncPencil(row);
-    if (!on) {
-      for (const row of rows()) if (row.classList.contains("editing")) closeEditor(row);
+    for (const row of rows()) {
+      if (!row.classList.contains("user")) continue;
+      const ctl = userPromptRowFor(row);
+      if (!ctl) continue;
+      ctl.setAffordances(on);
+      if (!on) ctl.closeEditor();
     }
     refreshRetryAffordance();
   }
@@ -1433,27 +1130,26 @@ export function createMessageList(
     // otherwise resume into removed nodes.
     const dropped = all.slice(all.indexOf(row) + 1);
     pruneToolBlocks(dropped);
-    for (const el of dropped) el.remove();
+    // removeRow (row-mount.ts): teardown as a mount, keyed-index prune, and
+    // nested mounts inside the subtree (an image strip mid-fetch dies with
+    // the row it lived in). A later progress frame for a cut id therefore
+    // re-creates the row (the old selector's behavior) instead of rendering
+    // into a removed host; rows spliced in from a lazy-history page are
+    // THIS registry's rows and tear down the same way (reachable once
+    // replay stamps clientMessageId; pinned at the registry level). Queued
+    // bookkeeping rides the same sweep: a cut row's settle slot is spent
+    // with it (an echo drops on echoedIds anyway -- hygiene, not behavior).
+    for (const el of dropped) {
+      const cutId = el.dataset.clientMessageId;
+      if (cutId !== undefined) queuedRows.delete(cutId);
+      rowMounts.removeRow(el);
+    }
     handleStreamReset();
-    // The row now IS the resent prompt: the text it runs, the id its echo
-    // carries (claimed so the echo settles here, not as a second row).
-    const contentEl = row.querySelector(".content");
-    if (contentEl) {
-      contentEl.textContent = content;
-      contentEl.classList.toggle(
-        "prompt-folded",
-        content.split("\n").length > USER_PROMPT_FOLD_LINES,
-      );
-      contentEl.removeAttribute("hidden");
-    }
-    row.classList.remove("editing");
-    row.querySelector(".edit-form")?.remove();
-    if (!row.querySelector(".edited-marker")) {
-      const marker = document.createElement("span");
-      marker.className = "edited-marker";
-      marker.textContent = "(edited)";
-      row.querySelector(".bubble")?.appendChild(marker);
-    }
+    // The row now IS the resent prompt (text, fold re-derivation, (edited)
+    // marker, closed form) -- all through its controller; the diff owns
+    // those nodes. Then claim the id its echo carries, so the echo settles
+    // here rather than as a second row.
+    userPromptRowFor(row)?.applyEdit(content);
     row.dataset.clientMessageId = freshClientMessageId;
     echoedIds.add(freshClientMessageId);
     refreshRetryAffordance();
@@ -1463,12 +1159,16 @@ export function createMessageList(
 
   function handleUserMessage({ content, images, files, clientMessageId, queued, droppedAttachments }: UserMessage): void {
     // Ack for a queued row: settle it in place -- same bytes, no duplicate.
+    // The controller re-renders its own tree (note slot -> placeholder
+    // inside the row host) and drops the host's `queued` class; position and
+    // identity survive. A dead controller (a cut row whose settle slot was
+    // somehow still held) stays silent, like HEAD's classList write into a
+    // detached node.
     if (clientMessageId && !queued) {
       const pending = queuedRows.get(clientMessageId);
       if (pending) {
-        pending.classList.remove("queued");
-        pending.querySelector(".queued-note")?.remove();
         queuedRows.delete(clientMessageId);
+        pending.settleQueued();
         return;
       }
       if (echoedIds.has(clientMessageId)) return;
@@ -1477,84 +1177,26 @@ export function createMessageList(
     // without this the next turn's streaming chunks resume the stale element above this message.
     finalizeAssistant();
 
-    const el = document.createElement("div");
-    el.className = "message user";
-
-    const bubble = document.createElement("div");
-    bubble.className = "bubble";
-    const contentEl = document.createElement("div");
-    contentEl.className = "content";
-    contentEl.textContent = content;
-    // Fold at the source-line count (see USER_PROMPT_FOLD_LINES): cheap,
-    // layout-free, and identical live and in a replayed log view.
-    const folded = content.split("\n").length > USER_PROMPT_FOLD_LINES;
-    if (folded) contentEl.classList.add("prompt-folded");
-    bubble.appendChild(contentEl);
-    // The toggle rides directly under the clamped text, above the images
-    // and attachment boxes: it owns the prompt, not the boxes below it.
-    if (folded) {
-      const toggle = document.createElement("button");
-      toggle.type = "button";
-      toggle.className = "user-fold-toggle";
-      toggle.setAttribute("aria-expanded", "false");
-      toggle.setAttribute("aria-label", "Expand full prompt");
-      toggle.innerHTML = ICON_CHEVRON_FOLD;
-      toggle.addEventListener("click", () =>
-        setPromptFolded(el, !contentEl.classList.contains("prompt-folded")),
-      );
-      bubble.appendChild(toggle);
-    }
-    appendImages(bubble, images);
-    appendAttachments(bubble, files);
-    if (queued) {
-      // Persisted, not yet acknowledged.
-      el.classList.add("queued");
-      const note = document.createElement("div");
-      note.className = "queued-note";
-      note.textContent = droppedAttachments
-        ? "Queued for reconnect -- attachments were not kept; re-attach after reconnect."
-        : "Queued for reconnect.";
-      bubble.appendChild(note);
-      if (clientMessageId) queuedRows.set(clientMessageId, el);
-    }
-    el.appendChild(bubble);
-
-    // The row's identity: the ONLY thing an edit/resend addresses. Its
-    // absence (a CLI turn, a pre-feature log) is the honest "no affordance".
-    if (clientMessageId) el.dataset.clientMessageId = clientMessageId;
-
-    appendRow(el);
-    syncPencil(el);
+    // The whole row is one mount (rows/user-prompt.tsx): host classes
+    // (`message user` + `queued`) and the data-client-message-id stamp ride
+    // the append; the tree owns everything inside. A settle echo NEVER
+    // mounts here for a live id: queued ids settle above, echoed ids drop
+    // on echoedIds -- the keyed-collision backstop in row-mount.ts has
+    // nothing to reconcile through this path (settle-in-place is the
+    // design; "last wins" is the index hygiene behind it).
+    const row = mountUserPromptRow(
+      rowMounts,
+      { content, images, files, clientMessageId, queued, droppedAttachments },
+      { onFetchImage, onEditResend, editAffordances },
+    );
+    // Host -> controller routing registers itself inside mountUserPromptRow
+    // (rows/user-prompt.tsx module table): nothing manager-side to forget.
+    if (clientMessageId && queued) queuedRows.set(clientMessageId, row);
     if (clientMessageId) {
       echoedIds.add(clientMessageId);
       if (echoedIds.size > 500) echoedIds.delete(echoedIds.values().next().value as string);
     }
     scrollBottom();
-  }
-
-  /** One collapsible box per attached file: path as summary, highlighted
-   *  content inside (see highlightedContentHtml). Lazy registry: bytes the
-   *  registry cannot color YET render plain and kick their chunk; when it
-   *  lands the box's <pre> repaints once (textContent unchanged). */
-  function appendAttachments(bubble: HTMLElement, files?: Array<{ path: string; content: string }>): void {
-    if (!files || files.length === 0) return;
-    for (const f of files) {
-      const box = document.createElement("details");
-      box.className = "attachment-box";
-      const preHtml = highlightedContentHtml(f.content, f.path);
-      box.innerHTML =
-        `<summary>${sanitize(f.path)}</summary>` +
-        `<pre class="attachment-content">${preHtml}</pre>`;
-      const pre = box.querySelector(".attachment-content") as HTMLPreElement | null;
-      // kickLangs no-ops when the lang is already loaded (the common eager
-      // and re-open case): this costs a Map read, never a refetch.
-      if (pre !== null) {
-        kickLangs(attachmentLangs(f.content, f.path), () => {
-          pre.innerHTML = highlightedContentHtml(f.content, f.path);
-        });
-      }
-      bubble.appendChild(box);
-    }
   }
 
   function handleAssistantMessage({ content, ts, durationMs, ctx, callMs, callDerived }: AssistantMessage): void {
@@ -1570,19 +1212,17 @@ export function createMessageList(
       appendFooterRow("", { ts, durationMs, ctx, callMs, callDerived });
       return;
     }
-    const el = document.createElement("div");
-    el.className = "message assistant";
-
-    const bubble = document.createElement("div");
-    const contentEl = document.createElement("div");
-    contentEl.className = "content md-content";
+    // Same shell as the streaming row, born committed (no `streaming`). The
+    // body paints into the row's childless md host through the engine's own
+    // route (renderFileLinkedMd + kickFences, untouched). Order note: HEAD
+    // built the body detached and appended last; here the host appends
+    // first and the paint lands after -- the append-time retry sweep reads
+    // host classes only and the parse's ops attribute to this row either
+    // way, so nothing observes the difference.
+    const row = mountAssistantRow(rowMounts, false);
     const tree = parseMarkdown(content);
-    contentEl.innerHTML = renderFileLinkedMd(tree);
-    kickFences(tree, contentEl);
-    bubble.appendChild(contentEl);
-    el.appendChild(bubble);
-
-    appendRow(el);
+    row.mdHost.innerHTML = renderFileLinkedMd(tree);
+    kickFences(tree, row.mdHost);
     // Replay frames carry the log's ts/duration/ctx and the per-call ms
     // (recorded first, else marked derived); frames without a trustworthy
     // ts (fork replay, legacy) get no footer.
@@ -1608,8 +1248,11 @@ export function createMessageList(
       finalizeAssistant({ ts: Date.now(), ctx: lastTurnCtx, callMs: lastTurnCallMs });
       hasToolCallsSinceLastAssistant = false;
     }
-    const el = ensureAssistantEl();
-    const contentDiv = el.querySelector(".content") as HTMLDivElement;
+    const row = ensureAssistantRow();
+    // The engine's exclusive target: the childless md host captured by the
+    // row's once-per-row ref (HEAD read it per frame through
+    // `el.querySelector(".content")` -- same node, one lookup saved).
+    const contentDiv = row.mdHost;
 
     if (!streamingParser) {
       streamingParser = createStreamingParser();
@@ -1656,13 +1299,16 @@ export function createMessageList(
    */
   function handleStreamReset(): void {
     dbg("handleStreamReset", {
-      hadAssistant: !!currentAssistantEl,
+      hadAssistant: !!currentAssistantRow,
       hadThinking: !!currentThinkingEl,
       streamingBlockCount,
       thinkingBlockCount,
     });
-    if (currentAssistantEl) currentAssistantEl.remove();
-    currentAssistantEl = null;
+    // The dead attempt's row dies as a MOUNT: deregistered, tree down, host
+    // out -- no live mount behind a removed host. Idempotent: a settleEdit
+    // cut that already dropped it shrugs off this reset.
+    currentAssistantRow?.unmount();
+    currentAssistantRow = null;
     if (currentThinkingEl) currentThinkingEl.remove();
     currentThinkingEl = null;
     hasToolCallsSinceLastAssistant = false;
@@ -1712,12 +1358,12 @@ export function createMessageList(
     const upgraded = claimInflightHost(name);
     const host = upgraded ?? document.createElement("div");
     if (upgraded) {
-      // Reset the host to what a preview-less call would hand the controller:
-      // no children (mount refuses a non-empty container) and no preview
-      // classes (the in-progress posture and its accent rail must not survive
-      // onto a committed block).
+      // takeTree already emptied the host: mount refuses a non-empty
+      // container, and wiping children off a mount-managed node by hand
+      // would leave its entry table lying. Reset to what a preview-less
+      // call hands the controller: no preview classes (the in-progress
+      // posture and accent rail must not survive onto a committed block).
       host.className = "";
-      host.innerHTML = "";
     }
     appendRow(host);
     const block = new ToolBlockController(host as unknown as DomNode, { name, args, argsSummary, display });
@@ -1786,29 +1432,30 @@ export function createMessageList(
   }
 
   function handleCompacting({ message }: CompactingMessage): void {
-    const el = document.createElement("div");
-    el.className = "message compacting";
-    const bubble = document.createElement("div");
-    bubble.className = "bubble";
-    bubble.textContent = `⚡ ${message}`;
-    el.appendChild(bubble);
-    appendRow(el);
+    rowMounts.mountRow({
+      className: "message compacting",
+      node: BubbleNotice({ text: `⚡ ${message}` }),
+    });
     scrollBottom();
   }
 
   function handleCommandResult({ content, isRunError }: CommandResultMessage): void {
-    const el = document.createElement("div");
-    el.className = "message command-result";
-    const bubble = document.createElement("div");
-    bubble.className = "bubble";
-    const contentEl = document.createElement("div");
-    contentEl.className = "content";
-    contentEl.textContent = content;
-    bubble.appendChild(contentEl);
-    el.appendChild(bubble);
     // Marked structurally from the wire so the retry chip has exactly one host.
-    if (isRunError === true) el.classList.add("run-error");
-    appendRow(el);
+    const runError = isRunError === true;
+    let row: CommandResultRow;
+    row = mountCommandResultRow(rowMounts, content, runError, () => {
+      // RE-DERIVE the source at click time, never capture it at paint time:
+      // the retry resends whatever prompt sits nearest above this row NOW
+      // (a settled edit re-stamps ids; the chip must follow live geometry).
+      const source = nearestPromptRow(rows(), row.host);
+      if (!source) return;
+      onEditResend?.(source.dataset.clientMessageId as string, rowPromptText(source));
+    });
+    commandRows.set(row.host, row);
+    // The appendRow sweep inside mountRow ran before a controller existed
+    // to answer for this chip; re-derive now. Idempotent: the short circuit
+    // absorbs sweeps whose answer did not change.
+    refreshRetryAffordance();
     scrollBottom();
   }
 
@@ -1817,14 +1464,6 @@ export function createMessageList(
     // tool call); footer with ts and the held ctx usage, no duration (turn
     // still open). Same ordered-sink attestation as the tool-call boundary.
     finalizeAssistant({ ts: Date.now(), ctx: lastTurnCtx, callMs: lastTurnCallMs });
-    const el = document.createElement("div");
-    el.className = "message question";
-
-    const bubble = document.createElement("div");
-    bubble.className = "bubble";
-    const contentEl = document.createElement("div");
-    contentEl.className = "content";
-
     const normalized = questions.map((q, i) => ({
       key: q.key || `question_${i}`,
       prompt: q.message || q.prompt || "",
@@ -1833,199 +1472,58 @@ export function createMessageList(
       required: q.required,
       allowOther: q.allowOther,
     }));
-
-    // Read-only renders (no answer callback -- e.g. cold log replay -- or a
-    // worker view, where the delegating manager owns the answer): the card
-    // says WHAT it is instead of pretending a submit path exists.
-    if (!onQuestionAnswer || questionReadOnly) {
-      contentEl.innerHTML = questionReadOnly
-        ? `<strong>Question -- asked the delegating manager, awaiting answer:</strong><br>`
-        : `<strong>Question:</strong><br>`;
-      for (const q of normalized) {
-        contentEl.innerHTML += `${sanitize(q.prompt)}<br>`;
-        for (const opt of q.options) {
-          contentEl.innerHTML += `  • ${sanitize(opt)}<br>`;
-        }
-      }
-      bubble.appendChild(contentEl);
-      el.appendChild(bubble);
-      appendRow(el);
-      scrollBottom();
-      return;
-    }
-
-    buildQuestionCard(contentEl, normalized);
-    bubble.appendChild(contentEl);
-    el.appendChild(bubble);
-    appendRow(el);
+    // One mount per card (rows/question-form.tsx); the host carries
+    // `message question`, stamped before the append (row-mount.ts).
+    // Read-only renders (no answer callback -- cold log replay -- or a
+    // worker view) live in the row file. Posture is fixed AT CREATION; a
+    // later flip changes the next card only (HEAD never re-rendered a
+    // standing card on setQuestionReadOnly).
+    mountQuestionRow(rowMounts, {
+      questions: normalized,
+      readOnly: questionReadOnly,
+      ...(onQuestionAnswer ? { onAnswer: onQuestionAnswer } : {}),
+    });
     scrollBottom();
   }
 
-  /**
-   * Build an interactive question form into contentEl; on submit calls
-   * onQuestionAnswer(answers) and marks the card answered.
-   */
-  function buildQuestionCard(
-    contentEl: HTMLElement,
-    normalized: NormalizedQuestion[],
-  ): void {
-    const card = document.createElement("div");
-    card.className = "question-card";
-
-    const selections = new Map<
-      string,
-      { text: string; selectedOption: string | null }
-    >();
-    const items: Array<{
-      q: NormalizedQuestion;
-      textEl: HTMLInputElement | null;
-      optEls: HTMLButtonElement[];
-      errEl: HTMLDivElement;
-    }> = [];
-
-    for (const q of normalized) {
-      const item = document.createElement("div");
-      item.className = "q-item";
-
-      const promptEl = document.createElement("div");
-      promptEl.className = "q-prompt";
-      promptEl.textContent = q.prompt + (q.required !== false ? " *" : " (optional)");
-      item.appendChild(promptEl);
-
-      const sel = {
-        text: "",
-        selectedOption:
-          q.default && q.options.includes(q.default) ? q.default : null,
-      };
-      selections.set(q.key, sel);
-
-      const optWrap = document.createElement("div");
-      optWrap.className = "q-options";
-
-      const optEls: HTMLButtonElement[] = [];
-      for (const opt of q.options) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "q-option";
-        if (sel.selectedOption === opt) btn.classList.add("selected");
-        btn.textContent = opt;
-        btn.addEventListener("click", () => {
-          sel.selectedOption = opt;
-          sel.text = "";
-          if (textEl) textEl.value = "";
-          for (const b of optEls) b.classList.toggle("selected", b === btn);
-        });
-        optWrap.appendChild(btn);
-        optEls.push(btn);
-      }
-
-      let textEl: HTMLInputElement | null = null;
-      if (q.allowOther !== false) {
-        textEl = document.createElement("input");
-        textEl.type = "text";
-        textEl.className = "q-text";
-        textEl.placeholder = q.default ? `default: ${q.default}` : "Your answer…";
-        textEl.addEventListener("input", () => {
-          sel.text = textEl!.value;
-          if (sel.text.trim()) {
-            sel.selectedOption = null;
-            for (const b of optEls) b.classList.remove("selected");
-          }
-        });
-        optWrap.appendChild(textEl);
-      }
-
-      item.appendChild(optWrap);
-
-      const errEl = document.createElement("div");
-      errEl.className = "q-error";
-      item.appendChild(errEl);
-
-      card.appendChild(item);
-      items.push({ q, textEl, optEls, errEl });
-    }
-
-    const submitBtn = document.createElement("button");
-    submitBtn.type = "button";
-    submitBtn.className = "q-submit";
-    submitBtn.textContent = "Submit answers";
-    submitBtn.addEventListener("click", () => {
-      const answers: Record<string, string> = {};
-      let ok = true;
-      for (const ref of items) {
-        const { value, error } = resolveQuestionAnswer(ref.q, {
-          text: ref.textEl?.value ?? "",
-          selectedOption: selections.get(ref.q.key)?.selectedOption ?? null,
-        });
-        ref.errEl.textContent = error || "";
-        if (error) {
-          ok = false;
-        } else {
-          answers[ref.q.key] = value;
-        }
-      }
-      if (!ok) return;
-      onQuestionAnswer!(answers);
-      markQuestionAnswered(card, answers);
-    });
-    card.appendChild(submitBtn);
-    contentEl.appendChild(card);
-  }
-
-  /** Disable all controls on a card and show the submitted answers. */
-  function markQuestionAnswered(
-    card: HTMLElement,
-    answers: Record<string, string>,
-  ): void {
-    if (card.classList.contains("answered")) return;
-    card.classList.add("answered");
-    Array.from(
-      card.querySelectorAll<HTMLButtonElement>("button"),
-    ).forEach((btn) => {
-      btn.disabled = true;
-    });
-    Array.from(card.querySelectorAll<HTMLInputElement>("input")).forEach(
-      (input) => {
-        input.disabled = true;
-      },
-    );
-    const summary = document.createElement("div");
-    summary.className = "q-answers";
-    // textContent is injection-safe; no HTML escaping needed (or wanted).
-    const parts = Object.entries(answers).map(
-      ([k, v]) => `${k}: ${v || "(empty)"}`,
-    );
-    summary.textContent = `Answered — ${parts.join("; ")}`;
-    card.appendChild(summary);
-  }
-
   function handleQuestionAnswered({ answers }: QuestionAnsweredMessage): void {
-    // Resolve pending forms in this session's list (multi-tab case).
-    container
-      .querySelectorAll<HTMLElement>(".question-card:not(.answered)")
-      .forEach((card) => {
-        markQuestionAnswered(card, answers);
-      });
+    // Resolve pending forms in this session's list (multi-tab case). HEAD
+    // swept `querySelectorAll(".question-card:not(.answered)")`; the card
+    // lives in a mount tree now, so the sweep is a ROUTE: scan row hosts,
+    // ask each controller through the module table (rows/question-form.tsx
+    // -- what keeps lazily-spliced mirror cards reachable across
+    // managers), and let the row patch its own answered state (class,
+    // disabled props, summary slot). Read-only hosts answer undefined:
+    // HEAD's selector never matched them and they have no submit posture
+    // to lock.
+    for (const el of rows()) {
+      if (!el.classList.contains("question")) continue;
+      questionRowFor(el)?.markAnswered(answers);
+    }
   }
+
+  // Task rows upsert through the mount registry (row-mount.ts) under this
+  // kind + the raw task id; the why of an in-registry index lives there.
+  // Keying on the RAW id matters: HEAD interpolated sanitize(taskId) into
+  // `[data-task-id="..."]`, so an id containing a quote never matched and
+  // grew duplicate rows (the host still carries dataset.taskId for
+  // readers).
+  const TASK_ROW = "task-progress";
 
   function handleTaskProgress({ taskId, status, message }: TaskProgressMessage): void {
-    let el = container.querySelector<HTMLDivElement>(
-      `.task-progress[data-task-id="${sanitize(taskId)}"]`,
-    );
-    if (!el) {
-      el = document.createElement("div");
-      el.className = "message task-progress";
-      el.dataset.taskId = taskId;
-      const bubble = document.createElement("div");
-      bubble.className = "bubble";
-      bubble.textContent = `⚡ ${status}${message ? ": " + message : ""}`;
-      el.appendChild(bubble);
-      appendRow(el);
+    const text = `⚡ ${status}${message ? ": " + message : ""}`;
+    const row = rowMounts.lookup(TASK_ROW, taskId);
+    if (row) {
+      // Same row re-rendered: the diff patches the bubble's text node.
+      row.render(BubbleNotice({ text }));
     } else {
-      const bubble = el.querySelector<HTMLDivElement>(".bubble");
-      if (bubble) {
-        bubble.textContent = `⚡ ${status}${message ? ": " + message : ""}`;
-      }
+      const fresh = rowMounts.mountRow({
+        className: "message task-progress",
+        node: BubbleNotice({ text }),
+        kind: TASK_ROW,
+        key: taskId,
+      });
+      fresh.host.dataset.taskId = taskId;
     }
     scrollBottom();
   }
@@ -2073,17 +1571,16 @@ export function createMessageList(
   }
 
   function handleCompactionResult({ summary, messagesCompacted }: CompactionResultMessage): void {
-    const el = document.createElement("div");
-    el.className = "message compaction-result";
-    const bubble = document.createElement("div");
-    bubble.className = "bubble";
     // Strategies without a summary (pass-the-baton, drop, trim) omit the
     // field; never render "Summary: null".
-    bubble.textContent = summary
-      ? `Compacted ${messagesCompacted} messages. Summary: ${summary}`
-      : `Compacted ${messagesCompacted} messages.`;
-    el.appendChild(bubble);
-    appendRow(el);
+    rowMounts.mountRow({
+      className: "message compaction-result",
+      node: BubbleNotice({
+        text: summary
+          ? `Compacted ${messagesCompacted} messages. Summary: ${summary}`
+          : `Compacted ${messagesCompacted} messages.`,
+      }),
+    });
     scrollBottom();
   }
 
@@ -2101,78 +1598,63 @@ export function createMessageList(
     // An errored turn is neither completed nor stopped: no "Worked for"
     // claim on the last bar.
     lastBar = null;
-    lastBarWorked = false;
-    const el = document.createElement("div");
-    el.className = "message error";
-
-    const bubble = document.createElement("div");
-    bubble.className = "bubble";
-    const contentEl = document.createElement("div");
-    contentEl.className = "content";
-    contentEl.textContent = `Error: ${sanitize(message)}`;
-    bubble.appendChild(contentEl);
-    el.appendChild(bubble);
-
-    appendRow(el);
+    // The retry chip does NOT live on this row: its only host is the
+    // command-result row carrying `run-error` (refreshRetryAffordance).
+    rowMounts.mountRow({
+      className: "message error",
+      node: ErrorRow({ text: `Error: ${sanitize(message)}` }),
+    });
     scrollBottom();
   }
 
-  // The failed-attach card: the one shown at a time; Close detaches it,
-  // and any pane replacement (clear) forgets the handle with the DOM.
-  let attachFallbackEl: HTMLElement | null = null;
+  // The failed-attach card: the one shown at a time; Close tears the mount
+  // down, and any pane replacement (clear) forgets the handle with the DOM.
+  let attachFallback: RowHandle | null = null;
 
   function showAttachUnavailable({ onViewLog }: { onViewLog: () => void }): void {
-    attachFallbackEl?.remove();
-    const el = document.createElement("div");
-    el.className = "message attach-fallback";
-    el.setAttribute("role", "alert");
-    const bubble = document.createElement("div");
-    bubble.className = "bubble";
-    const contentEl = document.createElement("div");
-    contentEl.className = "content";
-    contentEl.textContent = "Live tail unavailable for this subagent.";
-    bubble.appendChild(contentEl);
-    const actions = document.createElement("div");
-    actions.className = "attach-fallback-actions";
-    const viewBtn = document.createElement("button");
-    viewBtn.setAttribute("type", "button");
-    viewBtn.className = "attach-fallback-btn";
-    viewBtn.textContent = "View log";
-    viewBtn.addEventListener("click", () => onViewLog());
-    const closeBtn = document.createElement("button");
-    closeBtn.setAttribute("type", "button");
-    closeBtn.className = "attach-fallback-btn";
-    closeBtn.textContent = "Close";
-    closeBtn.addEventListener("click", () => {
-      el.remove();
-      if (attachFallbackEl === el) attachFallbackEl = null;
+    attachFallback?.unmount();
+    attachFallback = null;
+    // onClose captures the binding, not just the card: the identity check
+    // keeps a click on a since-replaced card from forgetting the newer one
+    // (belt-and-braces -- unmount() already dropped the old card's
+    // listeners).
+    let row: RowHandle;
+    row = rowMounts.mountRow({
+      className: "message attach-fallback",
+      node: AttachFallbackRow({
+        onViewLog,
+        onClose: () => {
+          row.unmount();
+          if (attachFallback === row) attachFallback = null;
+        },
+      }),
     });
-    actions.appendChild(viewBtn);
-    actions.appendChild(closeBtn);
-    bubble.appendChild(actions);
-    el.appendChild(bubble);
-    attachFallbackEl = el;
-    appendRow(el);
+    row.host.setAttribute("role", "alert");
+    attachFallback = row;
     scrollBottom();
   }
 
   function finalizeAssistant(end?: { ts: number; durationMs?: number; ctx?: CtxUsage; callMs?: number }): void {
-    dbg("finalizeAssistant", { hadAssistant: !!currentAssistantEl, streamingBlockCount, thinkingBlockCount });
+    dbg("finalizeAssistant", { hadAssistant: !!currentAssistantRow, streamingBlockCount, thinkingBlockCount });
     let rowCommitted = false;
-    if (currentAssistantEl) {
-      // Drop empty assistant elements (e.g. tool-only turns).
-      const contentDiv = currentAssistantEl.querySelector(".content") as HTMLDivElement;
-      const hasContent = contentDiv && contentDiv.textContent?.trim().length > 0;
+    if (currentAssistantRow) {
+      // Drop empty assistant rows (e.g. tool-only turns) -- as a mount, so
+      // nothing stays registered behind a removed host. The emptiness test
+      // reads the engine's host directly (HEAD: querySelector(".content")).
+      const hasContent = (currentAssistantRow.mdHost.textContent ?? "").trim().length > 0;
       if (!hasContent) {
-        currentAssistantEl.remove();
+        currentAssistantRow.unmount();
       } else {
-        currentAssistantEl.classList.remove("streaming");
+        // streaming off is ROW STATE (rows/assistant-row.tsx): the toggle
+        // writes the host class and nothing else -- the streamed block
+        // nodes stay the same nodes, indices and all (the finalize pin).
+        currentAssistantRow.setStreaming(false);
         // A completed commit (turn end / tool boundary): footer row with the
         // client-clock finish time; the duration segment only when known.
         appendFooterRow(currentAssistantRaw, end ?? {});
         rowCommitted = true;
       }
-      currentAssistantEl = null;
+      currentAssistantRow = null;
     }
     if (!rowCommitted && end && usageAwaitingBar) {
       // Text-less completed response (tool calls and/or reasoning, no text
@@ -2293,13 +1775,29 @@ export function createMessageList(
   }
 
   function clear(): void {
+    // Mounted rows die as mounts BEFORE the wipe: detaching a host raw
+    // strands its Mounted (stale tree, live listeners). unmountAllRows
+    // removes the hosts too, prunes the keyed index, and runs each row's
+    // teardown (the footer's flash timer); the wipe clears the rows still
+    // imperative. Rows spliced in from a lazy-history page ride THIS
+    // registry (the splice-time handoff, renderOlderEntries), so a mirrored
+    // page's rows, strips and footer timers die here too -- HEAD's
+    // raw-wipe-only shape left mirror-owned handles live: listeners bound,
+    // pending strip fetches painting into detached DOM, flash timers firing
+    // into orphans.
+    rowMounts.unmountAllRows();
     container.innerHTML = "";
     queuedRows.clear();
     echoedIds.clear();
-    retryButton = null;
-    // The card's DOM is gone with the pane; drop the handle so a stale
-    // reference never blocks a later replacement.
-    attachFallbackEl = null;
+    // The offering row died with the rest (unmountAllRows ran first):
+    // forget the controller; with an empty container every recompute answers
+    // "no offer" -- a late frame has nothing to resurrect. (commandRows is a
+    // WeakMap; wiped hosts drop out on their own.)
+    retryOfferedRow = null;
+    // The card's DOM is gone with the pane; drop the handle so a stale ref
+    // never blocks a replacement. (unmountAllRows above took its mount down
+    // -- the wipe alone never did.)
+    attachFallback = null;
     followBottom = true;
     syncJumpButton();
     // The lazy-history trigger is per-view: the chat layer re-attests
@@ -2307,7 +1805,9 @@ export function createMessageList(
     hasOlderValue = false;
     nearTopInside = true;
     restoreTarget = null;
-    currentAssistantEl = null;
+    // The live assistant row died as a mount with the rest (unmountAllRows);
+    // forget the handle -- the next chunk builds a fresh row.
+    currentAssistantRow = null;
     currentThinkingEl = null;
     destroyToolBlocks();
     hasToolCallsSinceLastAssistant = false;
@@ -2322,7 +1822,6 @@ export function createMessageList(
     lastTurnCallMs = undefined;
     usageAwaitingBar = false;
     lastBar = null;
-    lastBarWorked = false;
     // Live-activity state is per-view: a session switch / cold log / subagent
     // transcript never carries the previous view's row or previews (the
     // container is emptied above, so only the bookkeeping needs it).
@@ -2336,7 +1835,10 @@ export function createMessageList(
     workingSeen = false;
     workingValue = false;
     thinkingRow = null;
-    inflightToolHosts.clear();
+    // Preview bubbles need no host bookkeeping here: unmountAllRows took
+    // every bubble mount (host, tree, keyed index together). The reset set
+    // stays HEAD's -- pairing order + count (args buffers were never
+    // cleared on this path; clearInflightToolCalls drops them per turn).
     inflightSlots = [];
     pendingToolResults = 0;
   }
@@ -2500,10 +2002,14 @@ export function createMessageList(
    * countable message, so a result's calling llm entry is on the page with
    * it and tool-call/result pairing resolves inside the mirror; a page that
    * ends right after an llm entry leaves its blocks in the ordinary pending
-   * posture (the interrupted-call idiom, never a crash) -- the mirror never
-   * touches the live manager's state and is simply discarded with its
-   * (never-destroyed) handles: the moved tool blocks are live transcript
-   * now, and its scroll listener dies with the detached node.
+   * posture (the interrupted-call idiom, never a crash). The mirror manager
+   * is never destroyed, and it is no longer simply discarded with its
+   * handles: its ROW REGISTRATION transfers to this manager's registry at
+   * the splice (transferAllTo below), so clear()/destroy()/settleEdit here
+   * tear spliced rows down AS MOUNTS. Moved tool blocks live on by their
+   * controllers as HEAD had them (controllers are not registry state;
+   * their destroy set is the mirror's). The mirror's scroll listener dies
+   * with its detached scratch node.
    */
   function renderOlderEntries(entries: LogEntry[]): void {
     const prevScrollTop = container.scrollTop;
@@ -2526,6 +2032,20 @@ export function createMessageList(
       if (first) container.insertBefore(node, first);
       else appendRow(node as HTMLElement);
     }
+    // Registry handoff: the mirror's mounts were made inside `scratch`
+    // (row hosts at top level, strip mounts inside them) and the splice
+    // just moved all of them into THIS container, so every registration the
+    // mirror holds belongs here. transferAllTo REFILES each one -- live map
+    // plus keyed index; handles close over their home and the home moves
+    // with the host (copying handle OBJECTS would deregister from the dead
+    // registry and leave a stale forever-answering entry here). After this
+    // line the mirror's registry is EMPTY and can never tear a transferred
+    // tree down; nothing speaks to the mirror either (function-local, only
+    // ever the synchronous renderLogEntries above). Its async survivors
+    // (pending strip settles) address RowHandle closures that now answer to
+    // THIS registry: clear() drops them and a late settle paints nothing
+    // (row-mount's drop indicator).
+    registryByContainer.get(scratch)?.transferAllTo(rowMounts);
     const delta = container.scrollHeight - prevScrollHeight;
     if (delta > 0) {
       container.scrollTop = prevScrollTop + delta;
@@ -2552,8 +2072,12 @@ export function createMessageList(
       if (!(row.textContent ?? "").toLowerCase().includes(lower)) continue;
       // A hit inside a folded user prompt hides behind the clamp (the text
       // is in the DOM, which is why the scan found it): open the fold first
-      // so the flash lands on readable text (expand-on-hit).
-      if (row.querySelector(".content.prompt-folded")) setPromptFolded(row, false);
+      // so the flash lands on readable text (expand-on-hit). The clamp is
+      // row state -- the controller patches it. The module table answers for
+      // spliced mirror rows too: expand-on-hit survives the mirror move (a
+      // manager-scoped map silently left spliced rows clamped).
+      const ctl = userPromptRowFor(row);
+      if (ctl?.isFolded()) ctl.setFolded(false);
       row.scrollIntoView({ block: "center" });
       row.classList.add("search-flash");
       // Transient: the flash marks WHERE the hit landed, then lets the row
@@ -2576,16 +2100,30 @@ export function createMessageList(
     handleSystemMessage({ content: `Switched to profile: ${text}` });
   }
 
-  /** Append a system notice bubble from a server system message. */
+  /** Append a system notice bubble from a server system message. The old
+   *  innerHTML template (sanitize'd content) is gone: mount renders the
+   *  text node directly, so there is no raw-HTML input left on this path. */
   function handleSystemMessage(data: { content?: string }): void {
-    const el = document.createElement("div");
-    el.className = "message system-message";
-    el.innerHTML = `<span class="message-role system-label">System</span><div class="message-content"><p>${sanitize(data.content ?? "")}</p></div>`;
-    appendRow(el);
+    rowMounts.mountRow({
+      className: "message system-message",
+      node: SystemRow({ content: data.content }),
+    });
     scrollBottom();
   }
 
-  /** Detach the container's scroll listener; the container itself is left untouched. */
+  /** Detach the container's scroll listener and drop every row tree this
+   *  manager owns (their listeners must not outlive the manager). Rows
+   *  that are still imperative stay where they are; the container itself is
+   *  not otherwise touched.
+   *
+   *  PINNED DECISION: rows spliced in from a lazy-history page are torn
+   *  down here too. HEAD left them standing (`post-destroy kids=3` on both
+   *  trees) only because its registry could not see them -- their mounts
+   *  lived on the discarded mirror. After the splice-time handoff they are
+   *  THIS registry's rows, and a dropped manager takes its rows with it:
+   *  the div outlives the chat (app.tsx) and row listeners, timers and
+   *  retained controllers must not outlive the manager that bound them. A
+   *  deliberate posture change from HEAD, not a side effect. */
   function destroy(): void {
     container.removeEventListener("scroll", onScroll);
     if (jumpButton) {
@@ -2594,7 +2132,10 @@ export function createMessageList(
       jumpButton = null;
     }
     // The manager is dropped after this: no tool block may outlive it with
-    // a live mount still waiting for a result.
+    // a live mount still waiting for a result, and no row tree may keep its
+    // listeners bound through the detached host (unmountAllRows also prunes
+    // the keyed index and runs the rows' teardowns).
+    rowMounts.unmountAllRows();
     destroyToolBlocks();
   }
 

@@ -622,8 +622,8 @@ function startChat(): void {
  * about what confines the tools, the shield carries no checkmark.
  */
 // Header fingerprint badge: copy the FULL session id (the message-footer
-// .footer-copy idiom, message-list.ts makeCopyButton -- copyText's seam and
-// a transient confirmed flash on the same 1.2s budget; the check rides a
+// .footer-copy idiom, rows/footer-row.tsx mountFooterBar -- copyText's seam
+// and a transient confirmed flash on the same 1.2s budget; the check rides a
 // real copy, failures stay silent).
 const copyFlashAtom = reactiveState<boolean>(false);
 let copyFlashTimer: ReturnType<typeof setTimeout> | null = null;

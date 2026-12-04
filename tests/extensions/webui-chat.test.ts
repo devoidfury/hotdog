@@ -457,7 +457,6 @@ describe("createChat.requestCompletions", () => {
 
 describe("createChat systemMessage", () => {
   const RealWebSocket = globalThis.WebSocket;
-  const realDocument = (globalThis as Record<string, unknown>).document;
   let chat: ChatController | null = null;
 
   afterEach(() => {
@@ -465,27 +464,29 @@ describe("createChat systemMessage", () => {
     chat = null;
     FakeWebSocket.instances = [];
     globalThis.WebSocket = RealWebSocket;
-    (globalThis as Record<string, unknown>).document = realDocument;
   });
 
   it("routes a server systemMessage into the message list", () => {
-    // handleSystemMessage builds its bubble via document.createElement; a
-    // minimal shim plus the fake container's appendChild observes it.
-    (globalThis as Record<string, unknown>).document = {
-      createElement: () => ({ className: "", innerHTML: "" }),
-    };
+    // The system row is a mount tree: the old document shim (createElement
+    // -> bare {className, innerHTML} object) plus the fake container's
+    // innerHTML string sink observed a build path that no longer exists.
+    // Same routing driven on the preloaded fake DOM (the
+    // webui-subagent-honesty.test.ts idiom): the frame must reach the
+    // message list as a system row.
     globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
-    const container = makeContainer();
+    const container = document.createElement("div");
     chat = createChat({
       token: null,
       host: "localhost",
-      getMessageListContainer: () => container as unknown as HTMLElement,
+      getMessageListContainer: () => container,
     });
     const ws = FakeWebSocket.instances[FakeWebSocket.instances.length - 1]!;
     chat.setSession("s1");
     ws.emit({ type: "systemMessage", content: "all systems go" });
-    expect(container.innerHTML).toContain("all systems go");
-    expect(container.innerHTML).toContain("System");
+    const notice = container.querySelector(".message.system-message");
+    expect(notice, "system row rendered").not.toBeNull();
+    expect(notice!.textContent).toContain("all systems go");
+    expect(notice!.textContent).toContain("System");
   });
 });
 

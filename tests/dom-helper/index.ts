@@ -121,8 +121,10 @@ class DNode {
   }
 
   set textContent(value: string) {
-    for (const c of this.childNodes) c.parentNode = null;
-    this.childNodes = [];
+    // Detach via removeChild(): tree result identical to the old direct
+    // pointer splice, but removals take the public path a browser takes --
+    // what the bench counter hooks (bench-instrument.ts).
+    while (this.childNodes.length > 0) this.removeChild(this.childNodes[0]!);
     if (value !== "") this.appendChild(new DText(value, this.ownerDocument));
   }
 
@@ -131,20 +133,44 @@ class DNode {
 }
 
 class DText extends DNode {
-  data: string;
   nodeType = 3;
+
+  // `data` is an ACCESSOR (used to be a plain field) so text patches are
+  // observable: the mount writes `(e.dom as DomText).data = value` and the
+  // bench counts those writes as `dataWrite` (bench-instrument.ts). Same
+  // get/set semantics as before.
+  //
+  // The constructor assigns the BACKING field: a birth is not a patch.
+  // `document.createTextNode` is the public birth (counted once by the
+  // instrument's wrapper); the internal `new DText` sites (the textContent
+  // setter, the innerHTML parser) already tally via the appendChild they
+  // perform -- charging the initializer too would double-count both.
+  // dom.test.ts pins all of this.
+  _data: string;
 
   constructor(data: string, doc: DDocument) {
     super(doc);
-    this.data = data;
+    this._data = data;
+  }
+
+  get data(): string {
+    return this._data;
+  }
+
+  set data(value: string) {
+    this._data = value;
   }
 
   override get textContent(): string {
-    return this.data;
+    return this._data;
   }
 
+  // Writes the backing field, NOT `this.data`: on a text node `textContent`
+  // and `data` are the SAME slot (a browser reports one characterData
+  // mutation either way), so routing through the accessor would charge the
+  // single write twice -- once as textContent, once as dataWrite.
   override set textContent(value: string) {
-    this.data = value;
+    this._data = value;
   }
 }
 
@@ -387,6 +413,43 @@ class DElement extends DNode {
     this.setAttribute("id", value);
   }
 
+  // Boolean IDL attributes reflect to their content attributes (real-DOM
+  // parity, presence-based): the attribute IS the state -- present with ANY
+  // value (even "false") reads true, absent reads false, setting true
+  // writes the empty-string attribute, so both write paths serialize
+  // identically. WHY: the JSX runtime only touches ATTRIBUTES (client.ts
+  // has no reflection path; `hidden={x}` lands as setAttribute(name, ""))
+  // while imperative webui code reads/writes PROPERTIES (jumpButton.hidden,
+  // btn.disabled on submitted question cards). Without reflection each half
+  // is invisible to the other: `el.hidden` reads undefined after a JSX
+  // write, and `.hidden = true` stays invisible to attribute readers
+  // (selectors, innerHTML). Like `id` above, these reflect on every
+  // element; the FORM_CONTROL_TAGS gate in click() keeps the disabled-click
+  // no-op scoped to real controls.
+  get hidden(): boolean {
+    return this.attributes.has("hidden");
+  }
+  set hidden(value: unknown) {
+    if (value) this.setAttribute("hidden", "");
+    else this.removeAttribute("hidden");
+  }
+
+  get disabled(): boolean {
+    return this.attributes.has("disabled");
+  }
+  set disabled(value: unknown) {
+    if (value) this.setAttribute("disabled", "");
+    else this.removeAttribute("disabled");
+  }
+
+  get checked(): boolean {
+    return this.attributes.has("checked");
+  }
+  set checked(value: unknown) {
+    if (value) this.setAttribute("checked", "");
+    else this.removeAttribute("checked");
+  }
+
   setAttribute(name: string, value: string): void {
     const lower = name.toLowerCase();
     this.attributes.set(lower, String(value));
@@ -440,8 +503,10 @@ class DElement extends DNode {
   }
 
   set innerHTML(html: string) {
-    for (const c of this.childNodes) c.parentNode = null;
-    this.childNodes = [];
+    // Same detach-via-removeChild rule as DNode.textContent (see there):
+    // identical tree result, public-method removal path for the bench
+    // instrumentation.
+    while (this.childNodes.length > 0) this.removeChild(this.childNodes[0]!);
     for (const node of parseHtmlFragment(html, this.ownerDocument)) this.appendChild(node);
   }
 
@@ -471,17 +536,11 @@ class DElement extends DNode {
   // Real-browser parity: click() on a disabled form control is a no-op (the
   // click never queues to the element). Without this the harness dispatched
   // clicks onto disabled buttons, which is how an inverted disabled prop
-  // stayed green while the live chip was dead. Both checks because there is
-  // no property/attribute reflection here: jsx sets the attribute, imperative
-  // code (message-list) sets the property.
+  // stayed green while the live chip was dead. The attribute presence IS the
+  // state (the `disabled` accessor above reflects it), so jsx attribute
+  // writes and imperative property writes now take the same no-op path.
   click(): void {
-    if (
-      FORM_CONTROL_TAGS.has(this.tagName) &&
-      (this.attributes.has("disabled") ||
-        (this as unknown as { disabled?: boolean }).disabled === true)
-    ) {
-      return;
-    }
+    if (FORM_CONTROL_TAGS.has(this.tagName) && this.attributes.has("disabled")) return;
     this.dispatchEvent(new DEvent("click", this));
   }
 

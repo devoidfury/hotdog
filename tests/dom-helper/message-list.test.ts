@@ -4,7 +4,11 @@
 // Spreading querySelectorAll()/children results needs dom.iterable.
 
 import { describe, it, expect, beforeEach, spyOn } from "bun:test";
-import { createMessageList, type MessageListManager } from "@extensions/webui/ui/chat/message-list.ts";
+import { createMessageList, type MessageListManager, type UiImage } from "@extensions/webui/ui/chat/message-list.ts";
+import { createRowMounts } from "@extensions/webui/ui/chat/row-mount.ts";
+import { mountQuestionRow, questionRowFor } from "@extensions/webui/ui/chat/rows/question-form.tsx";
+import { mountAssistantRow } from "@extensions/webui/ui/chat/rows/assistant-row.tsx";
+import { createNode, type DomNode } from "@utils/jsx";
 
 let container: HTMLElement;
 let ml: MessageListManager;
@@ -58,6 +62,36 @@ describe("user / assistant messages", () => {
     // Escaped, never injected, and never shown as a JSON object in chat.
     expect(container.innerHTML).not.toContain("<script>alert");
     expect(container.innerHTML).not.toContain('{"path"');
+  });
+
+  it("attachment summaries neutralize bidi/zero-width spoofing (HEAD showed [U+XXXX] tokens; a raw text child must not regress that)", () => {
+    ml.handleUserMessage({
+      content: "files",
+      files: [
+        // RTL override: the box reads "reportjpg.exe" at a glance.
+        { path: "report\u202Egpj.exe", content: "x" },
+        // Bidi isolates (the trojan-source class) and a zero-width.
+        { path: "clean\u2066iso\u2069.txt", content: "y" },
+        { path: "zw\u200Bspace.md", content: "z" },
+        // A benign path renders byte-identical (spoofSafe is a no-op there).
+        { path: "plain.md", content: "w" },
+      ],
+    });
+    const summaries = [...container.querySelectorAll(".attachment-box summary")].map(
+      (s) => s.textContent,
+    );
+    expect(summaries).toEqual([
+      "report[U+202E]gpj.exe",
+      "clean[U+2066]iso[U+2069].txt",
+      "zw[U+200B]space.md",
+      "plain.md",
+    ]);
+    // Live code points are GONE from the rendered text: no visible
+    // reordering survives the summary. A raw {a.path} child re-exposes it.
+    const first = container.querySelector(".attachment-box summary")!;
+    expect(first.textContent).not.toContain("\u202E");
+    expect(first.textContent).not.toContain("\u2066");
+    expect(first.textContent).not.toContain("\u200B");
   });
 
   it("highlights markdown attachments (the scannerless registry lang)", () => {
@@ -464,6 +498,137 @@ describe("misc message kinds", () => {
     expect(t1).toHaveLength(1);
     expect(t1[0]!.textContent).toContain("done: all good");
   });
+
+  // The mount-era contract for these rows (row-mount.ts registry): the
+  // repeat frame patches the live row (never a replacement, never a twin),
+  // and clear()/destroy() take the mounts down with the rows -- a stale
+  // Mounted rendering into a removed host would strand the update invisible.
+
+  it("a repeat task frame re-renders the SAME row; siblings stay untouched", () => {
+    ml.handleTaskProgress({ taskId: "t1", status: "running", message: "a" });
+    ml.handleTaskProgress({ taskId: "t2", status: "running", message: "x" });
+    const host = container.querySelector('[data-task-id="t1"]')!;
+    const bubble = host.querySelector(".bubble")!;
+    const t2Host = container.querySelector('[data-task-id="t2"]')!;
+    ml.handleTaskProgress({ taskId: "t1", status: "done", message: "b" });
+    expect(container.querySelectorAll('[data-task-id="t1"]')).toHaveLength(1);
+    // Same host, same bubble: an update that replaced the DOM (or rendered
+    // into a detached copy) fails here; the sibling keeps its node + text.
+    expect(container.querySelector('[data-task-id="t1"]')).toBe(host);
+    expect(host.querySelector(".bubble")).toBe(bubble);
+    expect(bubble.textContent).toBe("⚡ done: b");
+    expect(container.querySelector('[data-task-id="t2"]')).toBe(t2Host);
+    expect(t2Host.textContent).toContain("running: x");
+  });
+
+  it("clear() unmounts converted rows: fresh frames land as fresh rows", () => {
+    ml.showAttachUnavailable({ onViewLog: () => {} });
+    ml.handleTaskProgress({ taskId: "t1", status: "running" });
+    const taskHost = container.querySelector('[data-task-id="t1"]')!;
+    ml.clear();
+    expect(container.innerHTML).toBe("");
+    // The task registry was cleared with the mounts: a frame for the cut
+    // id lands as a NEW visible row. A stale handle would re-render the
+    // detached host invisibly and no row would appear.
+    ml.handleTaskProgress({ taskId: "t1", status: "done" });
+    const rows = container.querySelectorAll('[data-task-id="t1"]');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).not.toBe(taskHost);
+    expect(rows[0]!.textContent).toContain("done");
+    // And the attach card's handle: clear() forgot it, so a re-show is a
+    // clean single card (it would otherwise unmount a dead handle first).
+    ml.showAttachUnavailable({ onViewLog: () => {} });
+    expect(container.querySelectorAll(".message.attach-fallback")).toHaveLength(1);
+  });
+
+  it("showAttachUnavailable replaces the previous card (one at a time)", () => {
+    ml.showAttachUnavailable({ onViewLog: () => {} });
+    const first = container.querySelector(".message.attach-fallback")!;
+    ml.showAttachUnavailable({ onViewLog: () => {} });
+    const cards = container.querySelectorAll(".message.attach-fallback");
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).not.toBe(first);
+    expect(first.parentNode).toBeNull();
+  });
+
+  // The card's two real actions and its alert role. View log must speak
+  // through the host callback without touching the card; Close must take
+  // the single instance down and forget it, so a later show lands a fresh
+  // card instead of tripping over a stale handle.
+  it("the card is a role=alert; View log invokes onViewLog; Close removes the single instance", () => {
+    let views = 0;
+    ml.showAttachUnavailable({ onViewLog: () => views++ });
+    const card = container.querySelector(".message.attach-fallback")!;
+    expect(card.getAttribute("role")).toBe("alert");
+    const buttons = [...card.querySelectorAll("button")];
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0]!.textContent).toContain("View log");
+    buttons[0]!.click();
+    expect(views).toBe(1);
+    // View log opens (the pane's business); the card stays up.
+    expect(container.querySelectorAll(".message.attach-fallback")).toHaveLength(1);
+    expect(buttons[1]!.textContent).toContain("Close");
+    buttons[1]!.click();
+    expect(container.querySelectorAll(".message.attach-fallback")).toHaveLength(0);
+    // The handle died with the card: a re-show is a clean single card.
+    ml.showAttachUnavailable({ onViewLog: () => {} });
+    expect(container.querySelectorAll(".message.attach-fallback")).toHaveLength(1);
+  });
+
+  it("destroy() unmounts every registered mount, detaches the scroll listener, and leaves foreign chrome standing", async () => {
+    // Asserted directly, not through an imperative exemplar row: that
+    // witness had to be re-pointed at every conversion step and will not
+    // exist once the last row converts.
+    //   1) every mount this manager registered is torn down: its host is
+    //      out of the transcript, and a pending NESTED strip settle is
+    //      inert (a live handle would patch an <img> into the detached
+    //      orphan);
+    //   2) the container's scroll listener is detached: follow state is
+    //      frozen, scrollTop stays where the test put it;
+    //   3) chrome the manager does NOT own survives -- destroy() never
+    //      wipes the container. (The jump button it DOES own is pinned
+    //      in the jump-chrome describe; this div is the embedder's.)
+    const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+    let resolveFetch!: (img: UiImage) => void;
+    setup({ onFetchImage: () => new Promise<UiImage>((res) => { resolveFetch = res; }) });
+    ml.handleUserMessage({
+      content: "strip row",
+      images: [{ mimeType: "image/png", omitted: true, bytes: 2048, entryIndex: 1, imageIndex: 0 }],
+    });
+    // Both registered mounts that must die: a question card (read-only
+    // without a callback -- read-only rows are still mounts) and a
+    // keyed task-progress row.
+    ml.handleQuestion({ questions: [{ prompt: "down too" }] });
+    ml.handleTaskProgress({ taskId: "t1", status: "running" });
+    const taskHost = container.querySelector('[data-task-id="t1"]') as HTMLElement;
+    const questionHost = container.querySelector(".message.question") as HTMLElement;
+    const stripHost = container.querySelector(".message.user .message-images") as HTMLElement;
+    expect(stripHost.querySelector(".image-stub")).not.toBeNull();
+    // Non-transcript chrome the manager never created nor registered.
+    const foreign = document.createElement("div");
+    foreign.className = "app-owned-chrome";
+    container.appendChild(foreign);
+
+    ml.destroy();
+
+    expect(taskHost.parentNode).toBeNull();
+    expect(questionHost.parentNode).toBeNull();
+    expect(stripHost.parentNode).toBeNull(); // went down inside its row host
+    expect(container.querySelector(".app-owned-chrome")).toBe(foreign);
+    // Scroll listener detached: the follow logic no longer re-pins.
+    const c = container as unknown as { scrollTop: number; scrollHeight: number };
+    c.scrollHeight = 5000;
+    c.scrollTop = 100;
+    container.dispatchEvent(new Event("scroll"));
+    expect(c.scrollTop).toBe(100);
+    // The nested strip mount died with the row: the late settle paints
+    // NOTHING (the drop indicator).
+    resolveFetch({ mimeType: "image/png", data: "QUJD" });
+    await flush();
+    await flush();
+    expect(stripHost.querySelector("img")).toBeNull();
+    expect(stripHost.querySelectorAll(".image-stub")).toHaveLength(0);
+  });
 });
 
 describe("questions", () => {
@@ -525,6 +690,171 @@ describe("questions", () => {
     ml.handleQuestionAnswered({ answers: { k: "remote" } });
     expect(card.classList.contains("answered")).toBe(true);
     expect(card.querySelector(".q-answers")!.textContent).toContain("k: remote");
+  });
+
+  it("the form is UNCONTROLLED: a card re-render keeps typed text, selection, caret, focus and node identity", () => {
+    setup({ onQuestionAnswer: () => {} });
+    ml.handleQuestion({
+      questions: [
+        { key: "pick", prompt: "Pick?", options: ["x", "y"], default: "y" },
+        { key: "free", prompt: "Free?", options: [] },
+        { key: "must", prompt: "Must?", required: true, options: [] },
+      ],
+    });
+    const card = container.querySelector(".question-card")!;
+    const inputs0 = [...card.querySelectorAll("input")] as HTMLElement[];
+    const buttons0 = [...card.querySelectorAll("button")] as HTMLElement[];
+    const opts = [...card.querySelectorAll(".q-option")] as HTMLElement[];
+    const free = card.querySelectorAll("input.q-text")[1] as HTMLInputElement;
+    // The human is mid-answer on the second question's free-text box.
+    free.focus();
+    free.value = "typed answer";
+    free.setSelectionRange(2, 2);
+    free.dispatchEvent(new Event("input"));
+    // A failing validation re-renders the whole card (q3 is required and
+    // empty). THIS is the unrelated re-render: nothing may touch the
+    // human's box (HEAD set no value prop; a driven `value` would wipe it).
+    (card.querySelector(".q-submit") as HTMLElement).click();
+    const errors = [...card.querySelectorAll(".q-error")].map((e) => e.textContent ?? "");
+    expect(errors[2]).toContain("required");
+    expect((card.querySelectorAll("input.q-text")[1] as HTMLInputElement).value).toBe("typed answer");
+    // ELEMENT IDENTITY: the same DOM nodes survive (re-created controls
+    // lose focus, caret and scroll even when the final markup is
+    // identical).
+    expect([...card.querySelectorAll("input")].every((n, i) => n === inputs0[i])).toBe(true);
+    expect([...card.querySelectorAll("button")].every((n, i) => n === buttons0[i])).toBe(true);
+    // Focus and caret are where the human left them; q1's default
+    // selection survived the validation render.
+    expect(document.activeElement).toBe(card.querySelectorAll("input.q-text")[1] ?? null);
+    expect((card.querySelectorAll("input.q-text")[1] as HTMLInputElement).selectionStart).toBe(2);
+    expect(opts[1]!.classList.contains("selected")).toBe(true);
+  });
+
+  it("a remote answer settles every card without wiping typed text or the selection", () => {
+    setup({ onQuestionAnswer: () => {} });
+    ml.handleQuestion({ questions: [{ key: "k1", prompt: "p1", options: ["a", "b"] }] });
+    ml.handleQuestion({ questions: [{ key: "k2", prompt: "p2", options: [] }] });
+    const cards = [...container.querySelectorAll(".question-card")] as HTMLElement[];
+    (cards[0]!.querySelectorAll(".q-option")[1] as HTMLElement).click(); // select "b"
+    const free = cards[1]!.querySelector("input.q-text") as HTMLInputElement;
+    free.value = "half-typed";
+    free.setSelectionRange(4, 4);
+    free.dispatchEvent(new Event("input"));
+    // Multi-tab settle: every UNANSWERED card locks (both re-render).
+    ml.handleQuestionAnswered({ answers: { k1: "a" } });
+    expect(cards.every((c) => c.classList.contains("answered"))).toBe(true);
+    // The re-renders must not touch what the human owns: card 1 keeps its
+    // selection, card 2 keeps its text and caret, and the nodes persist.
+    expect(cards[0]!.querySelectorAll(".q-option")[1]!.classList.contains("selected")).toBe(true);
+    const free2 = cards[1]!.querySelector("input.q-text") as HTMLInputElement;
+    expect(free2).toBe(free);
+    expect(free2.value).toBe("half-typed");
+    expect(free2.selectionStart).toBe(4);
+    // Controls lock through the attribute surface; the fake-DOM boolean
+    // reflection (dom.test.ts) keeps property reads agreeing like a browser.
+    expect(free2.disabled).toBe(true);
+    expect((cards[0]!.querySelector(".q-submit") as HTMLButtonElement).disabled).toBe(true);
+    expect(cards[0]!.querySelector(".q-answers")!.textContent).toBe("Answered \u2014 k1: a");
+  });
+
+  it("revealMatch flashes a question row without touching the form", () => {
+    setup({ onQuestionAnswer: () => {} });
+    ml.handleQuestion({ questions: [{ key: "k", prompt: "Which PORT?", options: ["3000"] }] });
+    const item = container.querySelector(".q-item")!;
+    const input = container.querySelector("input.q-text") as HTMLInputElement;
+    input.focus();
+    input.value = "typing";
+    input.dispatchEvent(new Event("input"));
+    expect(ml.revealMatch("port")).toBe(true);
+    expect(container.querySelector(".message.question")!.classList.contains("search-flash")).toBe(true);
+    // The flash is a host-root class; the mounted form was never re-
+    // rendered and the human's box is untouched.
+    expect(container.querySelector(".q-item")).toBe(item);
+    expect((container.querySelector("input.q-text") as HTMLInputElement).value).toBe("typing");
+    expect(document.activeElement).toBe(container.querySelector("input.q-text"));
+  });
+
+  it("a worker-posture flip leaves a standing interactive card alone; the NEXT card renders read-only", () => {
+    setup({ onQuestionAnswer: () => {} });
+    ml.handleQuestion({ questions: [{ key: "k", prompt: "live?", options: ["a"] }] });
+    const card = container.querySelector(".question-card")!;
+    const input = container.querySelector("input.q-text") as HTMLInputElement;
+    input.value = "mid-edit";
+    input.dispatchEvent(new Event("input"));
+    ml.setQuestionReadOnly(true);
+    // HEAD never re-rendered a standing card on the flip (the posture is
+    // read at creation only): the live form stays exactly as left. A
+    // "consistency sweep" here would be a behavior change hiding in a
+    // conversion.
+    expect(container.querySelector(".question-card")).toBe(card);
+    expect((container.querySelector("input.q-text") as HTMLInputElement).value).toBe("mid-edit");
+    expect(card.classList.contains("answered")).toBe(false);
+    // The flip decides the NEXT card only.
+    ml.handleQuestion({ questions: [{ key: "k2", prompt: "next?", options: [] }] });
+    const ro = [...container.querySelectorAll(".message.question")][1]!;
+    expect(ro.textContent).toContain("asked the delegating manager");
+    expect(ro.querySelector("button")).toBeNull();
+    expect(container.querySelectorAll(".question-card")).toHaveLength(1); // still only the live one
+  });
+
+  it("clicking an option clears the free-text box (the one human-gesture-triggered .value write)", () => {
+    setup({ onQuestionAnswer: () => {} });
+    ml.handleQuestion({ questions: [{ key: "k", prompt: "p", options: ["x", "y"] }] });
+    const input = container.querySelector("input.q-text") as HTMLInputElement;
+    input.value = "custom";
+    input.dispatchEvent(new Event("input"));
+    (container.querySelectorAll(".q-option")[0] as HTMLElement).click();
+    expect(input.value).toBe("");
+    expect(container.querySelectorAll(".q-option")[0]!.classList.contains("selected")).toBe(true);
+    // And the input event no longer carries a stale selection to clear:
+    // the submit below resolves the selection, not the emptied text.
+  });
+
+  it("the answered sweep routes by HOST, not by manager: a card mounted elsewhere in this container locks", () => {
+    // Cross-manager routing, pinned at the seam: log sources never carry
+    // a question, so the lazy-history mirror has no public path to a
+    // question card. Mount one through a SECOND row-mounts registry,
+    // spliced into this container the way renderOlderEntries splices,
+    // then speak from the MAIN manager. An instance-scoped controller
+    // table (the defect this guards) turns this red.
+    setup({ onQuestionAnswer: () => {} });
+    const foreignMounts = createRowMounts((el) => container.appendChild(el));
+    mountQuestionRow(foreignMounts, {
+      questions: [{ key: "mq", prompt: "mirrored?", options: ["a", "b"] }],
+      readOnly: false,
+      onAnswer: () => {},
+    });
+    const card = container.querySelector(".question-card")!;
+    expect(card).not.toBeNull();
+    ml.handleQuestionAnswered({ answers: { mq: "a" } });
+    expect(card.classList.contains("answered")).toBe(true);
+    expect(card.querySelector(".q-answers")!.textContent).toContain("mq: a");
+    // Read-only hosts never registered (HEAD's `.question-card` selector
+    // never matched them either): a stray sweep word is silent, not an
+    // error.
+    expect(() => {
+      for (const el of [...container.children]) questionRowFor(el as HTMLElement)?.markAnswered({ x: "y" });
+    }).not.toThrow();
+  });
+
+  it("read-only cards neutralize spoof characters the way HEAD's sanitize+innerHTML did", () => {
+    // HEAD built the read-only lines as `sanitize(prompt)` inside
+    // innerHTML; sanitize = escapeHtml(spoofSafe(x)) and the parser
+    // decoded the entities back, so the DOM TEXT was spoofSafe(prompt):
+    // bidi/zero-width code points showed as inert [U+XXXX] tokens. The
+    // JSX child skips the parser, so it must call spoofSafe itself --
+    // same doctrine as the attachment summary and the system row.
+    ml.handleQuestion({
+      questions: [
+        { key: "a", prompt: "run report\u202Egpj.exe?", options: ["ok\u2066x\u2069"] },
+        { key: "b", prompt: "benign path?", options: [] },
+      ],
+    });
+    const text = container.querySelector(".message.question .content")!.textContent ?? "";
+    expect(text).toContain("report[U+202E]gpj.exe?"); // the repro shape
+    expect(text).toContain("ok[U+2066]x[U+2069]");
+    expect(text).not.toContain("\u202E"); // no LIVE override reaches the DOM
+    expect(text).toContain("benign path?"); // benign prompts are a byte-for-byte no-op
   });
 });
 
@@ -1517,6 +1847,41 @@ describe("assistant bar per response (text-less responses)", () => {
   });
 });
 
+// ── Pre-attach replay burst vs the first working report ─────────────────────
+// A view attaches WITHOUT a working baseline: the replayed frames describe
+// turns this view never watched and the first working report only lays the
+// baseline down. A TOKEN_USAGE frame left behind by the burst is a
+// per-response marker whose boundary the view never saw, so it must never
+// close anything -- one bar per response rides only a turn end this view
+// itself observed (the wasFirstReport swallow in noteWorking).
+
+describe("pre-attach burst vs the first working report", () => {
+  const frame = () => ({
+    promptTokens: 26112,
+    cachedTokens: 98304,
+    completionTokens: 1408,
+    totalTokens: 125824,
+    contextWindow: 262144,
+    ctxUsed: 125824,
+    ctxTotal: 262144,
+  });
+
+  it("a usage frame replayed before the first working report paints no bar; the first watched turn end does", () => {
+    ml.handleTokenUsage(frame() as never); // pre-attach leftover: nothing watched yet
+    ml.noteWorking(false); // first report: idle attach -> baseline only, swallows the flag
+    expect(container.children).toHaveLength(0); // the burst stays entirely unpainted
+    expect(container.querySelectorAll(".message-assistant-footer")).toHaveLength(0);
+    // The first honestly-watched response: the same frame shape, now with an
+    // honest boundary to close it.
+    ml.noteWorking(true);
+    ml.handleTokenUsage(frame() as never);
+    ml.noteWorking(false);
+    const footers = container.querySelectorAll(".message-assistant-footer");
+    expect(footers).toHaveLength(1);
+    expect(footers[0]!.querySelector(".footer-ctx")!.textContent).toBe("126k/262k");
+  });
+});
+
 
 // ── Footer per-call duration segment (callMs) ───────────────────────────────
 // The producing LLM call's own wall time renders as its own compact segment
@@ -1697,6 +2062,136 @@ describe("assistant footer per-call duration segment", () => {
     expect(footer.querySelector(".footer-call")!.textContent).toBe("2.6s");
     // Turn is still open mid-turn: no worked segment, but the call is attested.
     expect(footer.querySelector(".footer-worked")).toBeNull();
+  });
+});
+
+
+// ── Footer row mount: identity across the late attach ────────────
+// The footer row is a mounted JSX tree (rows/footer-row.tsx) driven by a
+// FooterBar controller (the old lastBar/lastBarWorked pair). The late
+// "Worked for" attach PATCHES that row's tree -- same time/gauge/copy
+// nodes, the copy listener survives -- and the flash timer belongs to the
+// row, so unmount cancels it.
+
+describe("footer row mount: attach identity + timer teardown (slice 2)", () => {
+  /** Clipboard stub shaped like the flash test's; returns it to undo. */
+  function stubClipboard(copied: string[]): () => void {
+    const prev = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", {
+      value: {
+        clipboard: {
+          writeText: async (t: string) => {
+            copied.push(t);
+          },
+        },
+      },
+      configurable: true,
+    });
+    return () => {
+      if (prev) Object.defineProperty(globalThis, "navigator", prev);
+      else delete (globalThis as Record<string, unknown>).navigator;
+    };
+  }
+
+  it("the late worked-attach keeps the copy button node and it still copies", async () => {
+    const copied: string[] = [];
+    const restoreNav = stubClipboard(copied);
+    let fakeNow = localTs(2026, 5, 4, 9, 0);
+    const nowSpy = spyOn(Date, "now").mockImplementation(() => fakeNow);
+    try {
+      ml.noteWorking(false); // baseline
+      ml.noteWorking(true); // observed edge clocks the turn
+      ml.handleStreamingChunk({ content: "check this out" });
+      ml.handleToolCall({ name: "bash", args: "{}", toolCallId: "c1" });
+      const footer = container.querySelector(".message-assistant-footer")!;
+      const btn = footer.querySelector(".footer-copy") as HTMLElement;
+      expect(footer.querySelector(".footer-worked")).toBeNull(); // open turn
+      ml.handleToolResult({ name: "bash", output: "ok", toolCallId: "c1" });
+      fakeNow += 30_000;
+      ml.noteWorking(false); // stop: the total attaches to the round's bar
+      // Still the ONE bar, the worked slot filled BEFORE the copy button,
+      // and the button is the very same node (not a rebuild).
+      expect(container.querySelectorAll(".message-assistant-footer")).toHaveLength(1);
+      expect([...footer.children].map((c) => c.className)).toEqual([
+        "footer-time",
+        "footer-worked",
+        "footer-copy",
+      ]);
+      expect(footer.querySelector(".footer-worked")!.textContent).toBe("Worked for 30s");
+      expect(footer.querySelector(".footer-copy")).toBe(btn);
+      // ... and still functional: the mount's click listener survived the
+      // patch and hands out this row's raw markdown.
+      btn.click();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(copied).toEqual(["check this out"]);
+      expect(btn.classList.contains("copied")).toBe(true);
+      // The flash rides a row timer; drop it (unmount) before leaving.
+      ml.clear();
+    } finally {
+      nowSpy.mockRestore();
+      restoreNav();
+    }
+  });
+
+  it("the late worked-attach does not re-create the time or gauge nodes", () => {
+    let fakeNow = localTs(2026, 5, 4, 9, 0);
+    const nowSpy = spyOn(Date, "now").mockImplementation(() => fakeNow);
+    try {
+      ml.noteWorking(false);
+      ml.noteWorking(true);
+      ml.handleStreamingChunk({ content: "answer" });
+      ml.handleTokenUsage({ totalTokens: 120, ctxUsed: 120, ctxTotal: 1000 } as never);
+      ml.handleToolCall({ name: "bash", args: "{}", toolCallId: "c1" });
+      const footer = container.querySelector(".message-assistant-footer")!;
+      const time = footer.querySelector(".footer-time");
+      const gauge = footer.querySelector(".footer-ctx");
+      const gaugeTitle = gauge!.getAttribute("title");
+      expect(footer.querySelector(".footer-worked")).toBeNull();
+      fakeNow += 15_000;
+      ml.noteWorking(false); // the attach
+      expect(footer.querySelector(".footer-worked")).not.toBeNull();
+      // Node identity: the diff patched the worked placeholder and left
+      // every other segment's DOM alone -- same nodes, same title string,
+      // nothing re-serialized.
+      expect(footer.querySelector(".footer-time")).toBe(time);
+      expect(footer.querySelector(".footer-ctx")).toBe(gauge);
+      expect(gauge!.getAttribute("title")).toBe(gaugeTitle);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("clear() cancels the flash timer: no stale fire against an unmounted footer", async () => {
+    const copied: string[] = [];
+    const restoreNav = stubClipboard(copied);
+    // Pass-through spies: the real timers still arm, but the callback and
+    // the cancel become observable (no 1200ms real-time wait in the suite).
+    const stSpy = spyOn(globalThis, "setTimeout");
+    const ctSpy = spyOn(globalThis, "clearTimeout");
+    try {
+      ml.handleAssistantMessage({ content: "copy me", ts: localTs(2026, 5, 4, 9, 0) });
+      const footer = container.querySelector(".message-assistant-footer")!;
+      const btn = footer.querySelector(".footer-copy") as HTMLElement;
+      btn.click();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(btn.classList.contains("copied")).toBe(true);
+      const flashIdx = stSpy.mock.calls.findIndex((call) => call[1] === 1200);
+      expect(flashIdx).toBeGreaterThanOrEqual(0);
+      const flashId = (stSpy.mock.results[flashIdx] as { value: unknown }).value;
+      const cb = stSpy.mock.calls[flashIdx]![0] as () => void;
+      ctSpy.mockClear();
+      ml.clear();
+      // The unmount (teardown hook) must have cancelled THIS pending flash.
+      expect(ctSpy.mock.calls.some((call) => call[0] === flashId)).toBe(true);
+      // And even if a stale fire DID land, the dead bar stays inert: no
+      // re-render resurrecting a tree inside the removed host.
+      cb();
+      expect(footer.childNodes).toHaveLength(0);
+    } finally {
+      stSpy.mockRestore();
+      ctSpy.mockRestore();
+      restoreNav();
+    }
   });
 });
 
@@ -2224,6 +2719,102 @@ describe("live activity: the in-flight tool bubble (delta posture)", () => {
   });
 });
 
+// ── The preview bubble as a mount (slice 4) ─────────────────────────────────
+// The bubble chrome (header + pre.tool-call-stream-preview) is one JSX tree
+// (rows/tool-preview.tsx) mounted per slot; the final toolCall frame takes
+// the TREE down (RowHandle.takeTree) and hands the SAME host to the
+// committed ToolBlockController. Pins: (a) the upgrade leaves no preview
+// node behind and no host swap, (b) per-frame updates patch TEXT (node
+// identity across frames -- the measured win: no counted mutation), and
+// (c) a clear goes through the mount's unmount, so nothing can resurrect.
+
+describe("live activity: the in-flight tool bubble as a mount", () => {
+  const bubbles = () => container.querySelectorAll(".tool-call-streaming");
+  const startTurn = () => {
+    ml.noteWorking(false);
+    ml.noteWorking(true);
+  };
+
+  it("the upgrade leaves no preview tree behind in the host, on the same node", () => {
+    startTurn();
+    ml.handleStreamingToolCall({ index: 0, name: "bash", args: '{"command":"ls"}' });
+    const host = bubbles()[0]!;
+    const header = host.querySelector(".tool-call-header")!;
+    const pre = host.querySelector("pre.tool-call-stream-preview")!;
+    const spinner = host.querySelector(".spinner")!;
+
+    ml.handleToolCall({ name: "bash", args: '{"command":"ls"}', toolCallId: "t1" });
+
+    // Same host node carries the committed block (node identity survives)...
+    expect([...container.children]).toContain(host);
+    expect(host.querySelector(".tool-call-block")).not.toBeNull();
+    expect(host.querySelector(".tool-call-block .tool-call-name")!.textContent).toBe("🛠 bash");
+    // ...and NONE of the preview tree survives it: the takeTree drop removed
+    // the mount's own nodes (a hand-clear of innerHTML could have left the
+    // mount's tables claiming nodes; nothing here was repurposed).
+    expect(host.contains(header)).toBe(false);
+    expect(host.contains(pre)).toBe(false);
+    expect(host.contains(spinner)).toBe(false);
+    expect(header.parentNode).toBeNull();
+    expect(pre.parentNode).toBeNull();
+  });
+
+  it("per-frame updates patch text: pre, header and name nodes survive 3 frames", () => {
+    startTurn();
+    ml.handleStreamingToolCall({ index: 0, name: "write", delta: "one" });
+    const host = bubbles()[0]!;
+    const header = host.querySelector(".tool-call-header")!;
+    const nameEl = host.querySelector(".tool-call-name")!;
+    const statusEl = host.querySelector(".tool-call-status")!;
+    const pre = host.querySelector("pre.tool-call-stream-preview")!;
+
+    ml.handleStreamingToolCall({ index: 0, name: "", delta: " two" });
+    ml.handleStreamingToolCall({ index: 0, name: "", args: '{"path":"a.ts"}' });
+    ml.handleStreamingToolCall({ index: 0, name: "", delta: "x" });
+
+    // Node identity across three frames: the steady-state frame patches the
+    // text nodes, it never rebuilds the chrome the old path re-appended.
+    expect(host.querySelector(".tool-call-header")).toBe(header);
+    expect(host.querySelector(".tool-call-name")).toBe(nameEl);
+    expect(host.querySelector(".tool-call-status")).toBe(statusEl);
+    expect(host.querySelector("pre.tool-call-stream-preview")).toBe(pre);
+    // Posture semantics ride the same render: the args frame REPLACES, the
+    // next delta APPENDS to the replaced base.
+    expect(pre.textContent).toBe('{"path":"a.ts"}x');
+    // Name stickiness: frames without a toolName never blank the header.
+    expect(nameEl.textContent).toBe("🛠 write");
+  });
+
+  it("stop clears every bubble through its mount: no live mount can resurrect", () => {
+    startTurn();
+    ml.handleStreamingToolCall({ index: 0, name: "bash", delta: "ls" });
+    ml.handleStreamingToolCall({ index: 1, name: "read", delta: "a.ts" });
+    const hosts = [...bubbles()];
+    const pre = hosts[0]!.querySelector("pre.tool-call-stream-preview")!;
+
+    ml.setRequestPending(false); // Stop -> clearInflightToolCalls
+
+    expect(bubbles()).toHaveLength(0);
+    // The trees went down WITH the hosts (mount unmount empties the host
+    // before it is removed -- a bare host.remove() would have left a live
+    // tree that a stale handle could still paint).
+    for (const h of hosts) {
+      expect(h.parentNode).toBeNull();
+      expect(h.childNodes.length).toBe(0);
+    }
+    // A late frame for slot 0 opens a FRESH bubble: not the dead host, not
+    // the dead <pre>, and not the dropped buffer either.
+    ml.setRequestPending(true);
+    ml.handleStreamingToolCall({ index: 0, name: "bash", delta: "pwd" });
+    const fresh = bubbles();
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0]).not.toBe(hosts[0]);
+    expect(fresh[0]!.querySelector("pre.tool-call-stream-preview")!.textContent).toBe("pwd");
+    expect(hosts[0]!.parentNode).toBeNull();
+    expect(pre.parentNode).toBeNull();
+  });
+});
+
 describe("lazy history: scroll-up trigger + prepend anchoring", () => {
   type Geo = { scrollTop: number; scrollHeight: number; clientHeight: number };
 
@@ -2367,6 +2958,352 @@ describe("lazy history: scroll-up trigger + prepend anchoring", () => {
     const newerIdx = kids.findIndex((k) => k.textContent?.includes("Q now"));
     expect(olderIdx).toBeGreaterThanOrEqual(0);
     expect(olderIdx).toBeLessThan(newerIdx);
+  });
+
+  it("revealMatch EXPANDS a folded user prompt on a lazily-loaded (mirrored) page", () => {
+    setup();
+    withLaidOutHeight(container);
+    ml.handleUserMessage({ content: "current window row" });
+    // A long folded prompt through renderOlderEntries: mounted by the
+    // mirror's own (discarded) manager, host spliced into THIS live
+    // container. Defect shape: host->controller routing held on the
+    // manager instance -- the main manager cannot reach the spliced
+    // row's controller; the scan finds the text, the flash lands, and
+    // the clamp stays SHUT (HEAD's querySelector path opened it).
+    const foldedPage = [
+      { source: "input", content: "TASK header\nb\nc\nd\ne\nthe buried needle tail" },
+      { source: "llm", content: "old answer" },
+    ];
+    ml.renderOlderEntries(foldedPage as never);
+    const row = container.querySelector(".message.user") as HTMLElement;
+    expect(row.textContent).toContain("buried needle");
+    // Posture before the seek: clamped, toggle collapsed.
+    expect(row.querySelector(".content")!.classList.contains("prompt-folded")).toBe(true);
+    expect(ml.revealMatch("buried needle")).toBe(true);
+    // THE assertion: the clamp is GONE (not merely "returned true").
+    expect(row.querySelector(".content")!.classList.contains("prompt-folded")).toBe(false);
+    const toggle = row.querySelector(".user-fold-toggle")!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(row.classList.contains("search-flash")).toBe(true);
+  });
+
+  it("a mirrored folded row's toggle click expands it in the live container", () => {
+    setup();
+    withLaidOutHeight(container);
+    ml.renderOlderEntries([
+      { source: "input", content: "TASK header\nb\nc\nd\ne\nmirror tail" },
+    ] as never);
+    const row = container.querySelector(".message.user") as HTMLElement;
+    expect(row.querySelector(".content")!.classList.contains("prompt-folded")).toBe(true);
+    // Same click path as a live row (the fold routes through the module
+    // host->controller table): the spliced row answers its own toggle.
+    (row.querySelector(".user-fold-toggle") as HTMLElement).click();
+    expect(row.querySelector(".content")!.classList.contains("prompt-folded")).toBe(false);
+    (row.querySelector(".user-fold-toggle") as HTMLElement).click();
+    expect(row.querySelector(".content")!.classList.contains("prompt-folded")).toBe(true);
+  });
+});
+
+// ── The mirror registry handoff (lazy-history teardown ownership) ──
+// A lazy page renders through a throwaway mirror manager (renderOlderEntries)
+// and its hosts splice into the live container. The mirror's row registry
+// TRANSFERS its registrations at splice time (row-mount.ts transferAllTo:
+// live map AND keyed index, refiled not copied), so the MAIN manager's
+// clear()/destroy()/cut paths tear spliced rows down AS mounts: one
+// registry per tree, one handle per host, the mirror unable to tear
+// anything down afterwards. Pins (a)-(g): pixels land on spliced rows;
+// clear(), a cut and destroy() drop mirrored rows and their nested strips
+// (destroy's is a pinned deviation from HEAD's "leaves mirrored rows
+// standing" posture); a spliced footer's flash timer dies with clear();
+// the transfer is a REFILE, which the naive "copy the handle object"
+// cannot fake; the emptied mirror answers for nothing.
+
+describe("slice 9: mirror registry handoff (lazy-history teardown ownership)", () => {
+  const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+
+  /** A lazily-loaded user page carrying ONE fetchable omitted stub; the
+   *  fetch arms at render (headless, no IntersectionObserver) and stays
+   *  pending until the caller resolves the captured resolver. */
+  function stubPageWithFetch(): { page: unknown[]; resolve: (img: UiImage) => void } {
+    let resolveFetch!: (img: UiImage) => void;
+    setup({ onFetchImage: () => new Promise<UiImage>((res) => { resolveFetch = res; }) });
+    return {
+      page: [
+        {
+          source: "input",
+          content: "old pic",
+          images: [{ mimeType: "image/png", omitted: true, bytes: 5, entryIndex: 2, imageIndex: 1 }],
+        },
+      ],
+      resolve: (img: UiImage) => resolveFetch(img),
+    };
+  }
+
+  /** Clipboard stub (same shape as the footer suite's); returns undo. */
+  function stubClipboard(copied: string[]): () => void {
+    const prev = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", {
+      value: { clipboard: { writeText: async (t: string) => { copied.push(t); } } },
+      configurable: true,
+    });
+    return () => {
+      if (prev) Object.defineProperty(globalThis, "navigator", prev);
+      else delete (globalThis as Record<string, unknown>).navigator;
+    };
+  }
+
+  it("(a) a late stub fetch on a SPLICED mirror row paints real pixels in the live list", async () => {
+    // Preservation pin (works today, NOTHING pinned it): the fetch answers
+    // AFTER the splice + handoff (renderOlderEntries is synchronous) and
+    // the pixels must land in the live tree of the spliced row -- the
+    // mount owns the moved host's children by design.
+    const { page, resolve } = stubPageWithFetch();
+    ml.handleUserMessage({ content: "live tail" });
+    ml.renderOlderEntries(page as never);
+    const spliced = container.children[0] as HTMLElement; // the page lands on top
+    expect(spliced.classList.contains("user")).toBe(true);
+    expect(spliced.querySelector(".image-stub")).not.toBeNull();
+    expect(container.querySelector("img")).toBeNull(); // pending: the honest box stands
+    resolve({ mimeType: "image/png", data: "QUJD" });
+    await flush();
+    const img = spliced.querySelector("img");
+    expect(img).not.toBeNull();
+    expect(img!.getAttribute("src")).toBe("data:image/png;base64,QUJD");
+    expect(container.contains(spliced)).toBe(true); // real pixels, in the LIVE list
+    expect(spliced.querySelector(".image-stub")).toBeNull(); // the swap replaced the box
+  });
+
+  it("(b) clear() after a splice drops mirrored rows AND their nested strip mounts as mounts", async () => {
+    const { page, resolve } = stubPageWithFetch();
+    ml.handleUserMessage({ content: "live tail" });
+    ml.renderOlderEntries(page as never);
+    const stripHost = (container.children[0] as HTMLElement).querySelector(".message-images") as HTMLElement;
+    expect(stripHost.querySelector(".image-stub")).not.toBeNull();
+    ml.clear();
+    expect(container.innerHTML).toBe("");
+    resolve({ mimeType: "image/png", data: "QUJD" });
+    await flush();
+    await flush();
+    // The nested strip's mount died WITH the clear: the late settle is
+    // DROPPED, the orphan paints nothing. Without the handoff (or with the
+    // nested transfer skipped) the strip's handle still belongs to the
+    // discarded mirror registry -- clear() never saw it -- stays alive,
+    // and THIS is where it patches an <img> into the detached orphan:
+    // invisible output, retained tree, the leak the handoff closes. The
+    // strip's alive-gate makes "paints nothing" the indicator here, not a
+    // warn; the warn-once shape is pinned at the registry level in (b2).
+    expect(stripHost.querySelector("img")).toBeNull();
+    expect(stripHost.querySelectorAll(".image-stub")).toHaveLength(0);
+  });
+
+  it("(b2) transferred handles die as MOUNTS: the receiver's unmountAllRows drops row + nested strip with the drop indicator (registry level)", () => {
+    const scratch = document.createElement("div");
+    const rmMirror = createRowMounts((el) => scratch.appendChild(el));
+    const rmMain = createRowMounts((el) => container.appendChild(el));
+    // The production shape (rows/user-prompt.tsx): the strip host is RENDERED
+    // BY the row's own tree; the strip mounts INTO it through a ref.
+    let stripEl: HTMLElement | null = null;
+    const row = rmMirror.mountRow({
+      className: "message user",
+      node: createNode("div", {
+        className: "message-images",
+        ref: (el: DomNode | null) => {
+          if (el !== null) stripEl = el as unknown as HTMLElement;
+        },
+      }),
+    });
+    const strip = rmMirror.mountInto(stripEl!, "pending stub");
+    container.appendChild(row.host); // the splice
+    rmMirror.transferAllTo(rmMain); // the handoff
+    rmMain.unmountAllRows(); // the MAIN manager's clear() shape
+    expect(row.host.parentNode).toBeNull();
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    let lines: string[] = [];
+    try {
+      row.render("resurrect?");
+      strip.render("resurrect?");
+      // Snapshot INSIDE the try: bun's mockRestore() clears the call log.
+      lines = warn.mock.calls.map((call) => String(call[0]));
+    } finally {
+      warn.mockRestore();
+    }
+    expect(lines).toHaveLength(2); // one per handle: both died as mounts
+    expect(lines[0]).toContain("[row-mount]");
+    expect(stripEl!.childNodes).toHaveLength(0); // nothing painted into the orphan strip host
+  });
+
+  it("(c) a cut range containing a transferred host tears it down through removeRow, nested mounts included (registry level)", () => {
+    // PINNED AT THE REGISTRY LEVEL, deliberately: settleEdit addresses rows
+    // by data-client-message-id, log replay NEVER stamps one (mirrored
+    // rows carry no id), and spliced content sits ABOVE the addressable
+    // tail -- the public surface cannot put a mirrored host into a cut
+    // range today. The moment replay carries ids this is the path, so the
+    // SHAPE (transferred host + the receiver's removeRow) is pinned
+    // straight on createRowMounts.
+    const scratch = document.createElement("div");
+    const rmMirror = createRowMounts((el) => scratch.appendChild(el));
+    const rmMain = createRowMounts((el) => container.appendChild(el));
+    let stripEl: HTMLElement | null = null;
+    const row = rmMirror.mountRow({
+      className: "message user",
+      node: createNode("div", {
+        className: "message-images",
+        ref: (el: DomNode | null) => {
+          if (el !== null) stripEl = el as unknown as HTMLElement;
+        },
+      }),
+    });
+    const strip = rmMirror.mountInto(stripEl!, "strip body");
+    let rowTore = 0;
+    let stripTore = 0;
+    row.setTeardown(() => { rowTore++; });
+    strip.setTeardown(() => { stripTore++; });
+    container.appendChild(row.host); // the splice
+    rmMirror.transferAllTo(rmMain); // the handoff
+    rmMain.removeRow(row.host); // the settleEdit cut, per-row
+    expect(rowTore).toBe(1); // a mount's death, not a raw detach
+    expect(stripTore).toBe(1); // the nested sweep sees the transferred strip
+    expect(row.host.parentNode).toBeNull();
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    let lines: string[] = [];
+    try {
+      row.render("resurrect?");
+      strip.render("resurrect?");
+      lines = warn.mock.calls.map((call) => String(call[0]));
+    } finally {
+      warn.mockRestore();
+    }
+    expect(lines).toHaveLength(2); // both dead; a late render is warn-once-paints-nothing
+    expect(stripEl!.childNodes).toHaveLength(0);
+  });
+
+  it("(d) destroy() after a splice takes the mirrored rows down (PINNED DEVIATION from HEAD)", async () => {
+    // HEAD left spliced rows STANDING after destroy -- it had no choice,
+    // the mirror's registry was invisible to the main manager. With the
+    // splice-time transfer they are THIS registry's rows, and destroy()'s
+    // contract is that no row tree outlives the manager that mounted it
+    // (the div outlives the chat across logins, app.tsx; listeners, timers
+    // and retained controllers must not follow it). Taking them down is
+    // the DECIDED posture, not a side effect of the handoff.
+    const { page, resolve } = stubPageWithFetch();
+    ml.renderOlderEntries(page as never);
+    const spliced = container.children[0] as HTMLElement;
+    const stripHost = spliced.querySelector(".message-images") as HTMLElement;
+    expect(spliced.classList.contains("user")).toBe(true);
+    expect(stripHost.querySelector(".image-stub")).not.toBeNull();
+    ml.destroy();
+    // The transferred row dies as a mount: host out of the transcript.
+    expect(spliced.parentNode).toBeNull();
+    expect(stripHost.parentNode).toBeNull(); // went down inside its row host
+    // Scroll listener detached (same observable as the lifecycle pin).
+    const c = container as unknown as { scrollTop: number; scrollHeight: number };
+    c.scrollHeight = 5000;
+    c.scrollTop = 100;
+    container.dispatchEvent(new Event("scroll"));
+    expect(c.scrollTop).toBe(100);
+    // And the pending strip fetch resolves into NOTHING (alive=false),
+    // where HEAD settled it into detached DOM.
+    resolve({ mimeType: "image/png", data: "QUJD" });
+    await flush();
+    await flush();
+    expect(stripHost.querySelector("img")).toBeNull();
+  });
+
+  it("(e) a copied footer on a SPLICED page: clear() cancels its 1200ms flash; a stale fire paints nothing", async () => {
+    // The REAL timer callback is captured and fired and clearTimeout must
+    // have cancelled THIS id -- the footer case itself, not a
+    // drop-indicator proxy.
+    const copied: string[] = [];
+    const restoreNav = stubClipboard(copied);
+    const stSpy = spyOn(globalThis, "setTimeout");
+    const ctSpy = spyOn(globalThis, "clearTimeout");
+    try {
+      ml.renderOlderEntries([
+        { source: "llm", content: "spliced answer words", ts: new Date(Date.UTC(2026, 10, 20, 9, 15)).toISOString() },
+      ] as never);
+      const footer = container.querySelector(".message-assistant-footer") as HTMLElement;
+      expect(footer).not.toBeNull();
+      const btn = footer.querySelector(".footer-copy") as HTMLElement;
+      btn.click();
+      await new Promise((r) => setTimeout(r, 0)); // the clipboard promise settles
+      expect(copied).toEqual(["spliced answer words"]);
+      expect(btn.classList.contains("copied")).toBe(true);
+      const flashIdx = stSpy.mock.calls.findIndex((call) => call[1] === 1200);
+      expect(flashIdx).toBeGreaterThanOrEqual(0);
+      const flashId = (stSpy.mock.results[flashIdx] as { value: unknown }).value;
+      const cb = stSpy.mock.calls[flashIdx]![0] as () => void;
+      ctSpy.mockClear();
+      ml.clear();
+      // The footer's handle rides the MAIN registry now, so unmountAllRows
+      // ran its teardown, which cancelled THIS pending flash. HEAD (or a
+      // footer-skipping transfer) leaves the timer live on the dead mirror:
+      // no cancel, and the stale fire below re-renders the detached orphan.
+      expect(ctSpy.mock.calls.some((call) => call[0] === flashId)).toBe(true);
+      cb(); // even if a stale fire lands anyway: the dead bar stays inert
+      expect(footer.childNodes).toHaveLength(0);
+      expect(container.querySelector(".copied")).toBeNull();
+    } finally {
+      stSpy.mockRestore();
+      ctSpy.mockRestore();
+      restoreNav();
+    }
+  });
+
+  it("(f) the transferred registration SHRINKS the receiving registry: a transferred handle unfiles itself on unmount", () => {
+    const scratch = document.createElement("div");
+    const rmMirror = createRowMounts((el) => scratch.appendChild(el));
+    const rmMain = createRowMounts((el) => container.appendChild(el));
+    // Keyed is the observable shape: the live map is private and the keyed
+    // index is the one handle-addressable query a registry answers (the
+    // task-progress kind; replay cannot dispatch it, hence registry level).
+    const h = rmMirror.mountRow({
+      className: "message task-progress",
+      node: "running",
+      kind: "task-progress",
+      key: "t9",
+    });
+    container.appendChild(h.host); // the splice
+    rmMirror.transferAllTo(rmMain); // the handoff
+    expect(rmMain.lookup("task-progress", "t9")).toBe(h); // the index moved
+    expect(rmMirror.lookup("task-progress", "t9")).toBeUndefined(); // the source is emptied
+    h.unmount();
+    // THE pin (f): the receiving registry no longer holds the unmounted row.
+    // The naive implementation that COPIES the handle object into the main
+    // maps WITHOUT reassigning the handle's home passes every other pin in
+    // this file (tree teardown, timers, cuts all work off the closure) and
+    // fails HERE: unmount() deregisters from the DEAD mirror's maps and
+    // leaves a stale forever-answering entry in the main one -- a live
+    // upsert would then re-render the removed host invisibly instead of
+    // rebuilding the row (the "clear() then a fresh frame lands as a NEW
+    // visible row" contract, broken by a lazy page).
+    expect(rmMain.lookup("task-progress", "t9")).toBeUndefined();
+    expect(container.children).toHaveLength(0); // host removed exactly once, as a mount
+    rmMain.unmountAllRows(); // the drained sweep shrugs
+    expect(container.children).toHaveLength(0);
+  });
+
+  it("(g) the emptied mirror registry answers for NOTHING: a mirror-side teardown cannot reach transferred rows", () => {
+    const scratch = document.createElement("div");
+    const rmMirror = createRowMounts((el) => scratch.appendChild(el));
+    const rmMain = createRowMounts((el) => container.appendChild(el));
+    const h = rmMirror.mountRow({ className: "message assistant", node: "moved" });
+    let tore = 0;
+    h.setTeardown(() => { tore++; });
+    container.appendChild(h.host); // the splice
+    rmMirror.transferAllTo(rmMain); // the handoff
+    // If anything ever speaks teardown to the mirror side, the transferred
+    // row must be UNTOUCHED: exactly ONE registry owns each tree's teardown.
+    rmMirror.unmountAllRows();
+    expect(tore).toBe(0);
+    expect(h.host.parentNode).toBe(container);
+    // The handle is alive for its OWNER-side words: the live row still
+    // renders, into the live tree it moved with.
+    h.render("still mine");
+    expect(h.host.textContent).toBe("still mine");
+    // And the receiving side tears it down exactly once.
+    rmMain.unmountAllRows();
+    expect(tore).toBe(1);
+    expect(container.children).toHaveLength(0);
   });
 });
 
@@ -2577,6 +3514,38 @@ describe("long user prompt fold (owner ruling 2026-11-18)", () => {
     ml.handleAssistantMessage({ content: `${longPrompt}\nmore\nlines` });
     expect(container.querySelector(".prompt-folded")).toBeNull();
     expect(container.querySelector(".user-fold-toggle")).toBeNull();
+  });
+});
+
+// ── settleEdit addressing (accepted-edit resend) ───────────────────────────
+// settleEdit's boolean is the only signal that an accepted-edit frame
+// addressed a row this view still holds, and chat.ts ignores it today --
+// so the false path is pinned here: a miss returns false and stays as
+// cheap as invisible (no new row, no text change, no removed row). The id
+// a settle claims (`freshClientMessageId`) spends the row's address: the
+// ORIGINAL id is a miss from then on.
+
+describe("settleEdit false path (unknown / already-settled id)", () => {
+  it("an unknown clientMessageId returns false and changes nothing in the DOM", () => {
+    ml.handleUserMessage({ content: "keep me", clientMessageId: "c1" });
+    ml.handleAssistantMessage({ content: "answer" });
+    const kids = [...container.children];
+    const before = container.innerHTML;
+    expect(ml.settleEdit("ghost-id", "edited text", "fresh-id")).toBe(false);
+    expect(container.innerHTML).toBe(before); // no text change, nothing added, nothing cut
+    expect([...container.children]).toEqual(kids); // same rows, same order, same node identities
+  });
+
+  it("the id a settle claimed is spent: re-addressing the original id is false and inert", () => {
+    ml.handleUserMessage({ content: "original", clientMessageId: "c1" });
+    ml.handleUserMessage({ content: "next row", clientMessageId: "c2" }); // the row the cut drops
+    expect(ml.settleEdit("c1", "edited prompt", "c1-fresh")).toBe(true);
+    expect(container.querySelector(".message.user .content")!.textContent).toBe("edited prompt");
+    const kids = [...container.children];
+    const settled = container.innerHTML;
+    expect(ml.settleEdit("c1", "edited prompt", "c1-fresh-2")).toBe(false);
+    expect(container.innerHTML).toBe(settled); // no second "(edited)", no text change
+    expect([...container.children]).toEqual(kids); // no row churn, nothing re-dropped
   });
 });
 
@@ -2800,6 +3769,64 @@ describe("history image stubs (ruling C)", () => {
     expect(container.querySelector(".image-stub")!.textContent).toContain("600 KB");
     expect(container.querySelector("img")).toBeNull();
   });
+
+  // The settle is slot state: teardown must make a late answer inert, and
+  // one slot's settle must leave its siblings' nodes alone (the diff, not
+  // the developer, owns the swap).
+  it("a fetch resolving AFTER clear() is inert: no stub, no pixels, no error, no throw", async () => {
+    const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+    let resolveFetch!: (img: UiImage) => void;
+    setup({ onFetchImage: () => new Promise<UiImage>((res) => { resolveFetch = res; }) });
+    ml.handleUserMessage({ content: "x", images: [stub] });
+    expect(container.querySelector(".image-stub")).not.toBeNull(); // armed, pending
+    ml.clear(); // the strip's mount dies with the view; teardown flips its alive flag
+    resolveFetch({ mimeType: "image/png", data: "QUJD" });
+    await flush();
+    // The resolution is dropped: nothing renders into the dead tree, and
+    // an unguarded mounted.render() would have RECREATED DOM here.
+    expect(container.querySelector(".image-stub")).toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+  });
+
+  it("two stubs settle independently: the settled slot takes pixels, the pending sibling keeps its stub", async () => {
+    const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+    const stubA = { mimeType: "image/png", omitted: true, bytes: 614_400, entryIndex: 1, imageIndex: 0 };
+    const stubB = { mimeType: "image/png", omitted: true, bytes: 204_800, entryIndex: 2, imageIndex: 0 };
+    setup({
+      onFetchImage: (ei: number) =>
+        ei === 1 ? Promise.resolve({ mimeType: "image/png", data: "QUJD" }) : new Promise<UiImage>(() => {}),
+    });
+    ml.handleUserMessage({ content: "x", images: [stubA, stubB] });
+    await flush();
+    const strip = container.querySelector(".message-images")!;
+    const kids = [...strip.children];
+    expect(kids).toHaveLength(2);
+    expect(kids[0]!.tagName.toLowerCase()).toBe("img");
+    expect(kids[0]!.getAttribute("src")).toBe("data:image/png;base64,QUJD");
+    expect(kids[1]!.classList.contains("image-stub")).toBe(true);
+    // The pending slot's text is byte-stable: the sibling's settle did not
+    // touch it (keyed slots, stable per-slot props, zero re-render churn).
+    expect(kids[1]!.textContent).toBe("image/png image, not loaded (200 KB)");
+  });
+
+  it("a non-image mime and a skipped payload in one strip render both notes, in order, with no <img>", () => {
+    ml.handleUserMessage({
+      content: "x",
+      images: [
+        { mimeType: "text/html", data: "PHNjcmlwdD4=" },
+        { mimeType: "image/png", skipped: true, note: "too big for the wire" },
+      ],
+    });
+    const strip = container.querySelector(".message-images")!;
+    const kids = [...strip.children];
+    expect(kids).toHaveLength(2);
+    expect(kids[0]!.classList.contains("image-skipped")).toBe(true);
+    expect(kids[0]!.textContent).toBe("unsupported image type: text/html");
+    expect(kids[1]!.classList.contains("image-skipped")).toBe(true);
+    expect(kids[1]!.textContent).toBe("too big for the wire");
+    expect(strip.querySelector("img")).toBeNull();
+    expect(container.innerHTML).not.toContain("<script");
+  });
 });
 
 describe("stream-batch tolerance (the server-side coalescer's merged frames)", () => {
@@ -2933,5 +3960,749 @@ describe("windowed-page entry mapping", () => {
     const block = container.querySelector(".tool-call-block")!;
     openResult(block);
     expect(block.querySelector(".tool-result-pre")!.textContent).toContain("grep hit");
+  });
+});
+
+// ── RowHandle after a drop: enforcement, not convention ──────
+// Resurrection (a dropped handle painting children back into its host) is
+// NOT reproducible through message-list's public surface: lookup() has
+// already forgotten the row, so an upsert takes a fresh host. These pins
+// drive createRowMounts directly.
+
+describe("row-mount handle after a drop (enforcement, not docs)", () => {
+  const mounts = () => createRowMounts((el) => container.appendChild(el));
+
+  it("render() after unmount() produces no DOM anywhere and warns exactly once", () => {
+    const handle = mounts().mountRow({ className: "row-root old-row", node: "live" });
+    const host = handle.host;
+    expect(host.childNodes).toHaveLength(1);
+    handle.unmount();
+    const containerCount = container.children.length; // host rode out with the row: 0
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    let lines: string[] = [];
+    try {
+      expect(() => handle.render("resurrect?")).not.toThrow();
+      handle.render("resurrect?"); // still nothing, and still no second warn
+      // Snapshot INSIDE the try: bun's mockRestore() clears the call log.
+      lines = warn.mock.calls.map((call) => String(call[0]));
+    } finally {
+      warn.mockRestore();
+    }
+    expect(host.parentNode).toBeNull();
+    expect(host.childNodes).toHaveLength(0);
+    expect(container.children).toHaveLength(containerCount);
+    // An unkeyed row is named by the host's className.
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("old-row");
+    expect(lines[0]).toContain("torn down");
+  });
+
+  it("render() after takeTree() produces no DOM anywhere and warns exactly once", () => {
+    const handle = mounts().mountRow({ className: "row-root", node: "preview", kind: "preview", key: "3" });
+    const host = handle.host;
+    handle.takeTree();
+    const containerCount = container.children.length; // host stays attached, emptied
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    let lines: string[] = [];
+    try {
+      handle.render("resurrect?");
+      handle.render("resurrect?");
+      lines = warn.mock.calls.map((call) => String(call[0]));
+    } finally {
+      warn.mockRestore();
+    }
+    expect([...container.children]).toContain(host);
+    expect(container.children).toHaveLength(containerCount);
+    expect(host.childNodes).toHaveLength(0);
+    expect(host.textContent).toBe("");
+    expect(lines).toHaveLength(1);
+    // A registered row is named by kind/key, not by its classes.
+    expect(lines[0]).toContain("preview/3");
+  });
+
+  it("double unmount() and unmount() after takeTree() re-run no teardown hook", () => {
+    const rm = mounts();
+    let tearsA = 0;
+    const a = rm.mountRow({ className: "row-a", node: "a" });
+    a.setTeardown(() => { tearsA++; });
+    expect(() => {
+      a.unmount();
+      a.unmount();
+    }).not.toThrow();
+    expect(tearsA).toBe(1);
+
+    let tearsB = 0;
+    const b = rm.mountRow({ className: "row-b", node: "b" });
+    b.setTeardown(() => { tearsB++; });
+    expect(() => {
+      b.takeTree();
+      b.unmount();
+    }).not.toThrow();
+    expect(tearsB).toBe(1);
+    // Both hosts left exactly once: no double-remove, no phantom row.
+    expect(container.children).toHaveLength(0);
+  });
+
+  it("setTeardown() after teardown is ignored with a warning", () => {
+    const strip = document.createElement("div");
+    strip.className = "message-images";
+    const handle = mounts().mountInto(strip, "strip");
+    handle.unmount(); // the mountInto host survives; only the tree died
+    let late = 0;
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    let lines: string[] = [];
+    try {
+      expect(() => handle.setTeardown(() => { late++; })).not.toThrow();
+      handle.setTeardown(() => { late++; }); // one warn per site, same as render
+      handle.unmount(); // a further drop must not resurrect the ignored hook
+      lines = warn.mock.calls.map((call) => String(call[0]));
+    } finally {
+      warn.mockRestore();
+    }
+    expect(late).toBe(0);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("message-images");
+  });
+
+  it("two handles claiming the same kind+key: last wins, the loser's teardown does not unindex the winner", () => {
+    const rm = mounts();
+    let loserTears = 0;
+    const loser = rm.mountRow({ className: "row-claim", node: "first", kind: "claim", key: "k" });
+    loser.setTeardown(() => { loserTears++; });
+    const winner = rm.mountRow({ className: "row-claim", node: "second", kind: "claim", key: "k" });
+    // Registration overwrites: the index answers with the LAST claimant.
+    expect(rm.lookup("claim", "k")).toBe(winner);
+    loser.unmount();
+    // The loser's drop still runs its own teardown and takes its own host
+    // down...
+    expect(loserTears).toBe(1);
+    expect(loser.host.parentNode).toBeNull();
+    // ...but it must NOT unindex the winner (dropTree's identity guard:
+    // delete only while the entry points at THIS handle). Unreachable
+    // through today's public surface -- every keyed caller lookup()s
+    // before mounting -- which is why this pin sits at the registry
+    // level: keyed queued/echoed rows are the collision it must survive.
+    expect(rm.lookup("claim", "k")).toBe(winner);
+    expect(rm.lookup("claim", "k")!.host.textContent).toBe("second");
+    // The winner keeps owning its own life: its drop clears the index.
+    winner.unmount();
+    expect(rm.lookup("claim", "k")).toBeUndefined();
+    expect(container.children).toHaveLength(0);
+  });
+});
+
+// ── The command-result row as a mount + the retry chip ────────────
+// The chip lives INSIDE the errored command-result row's mount tree
+// (rows/command-result-row.tsx): the imperative path appended it into
+// whatever row happened to be the tail, and a foreign node inside a
+// JSX-managed subtree is how positional diffs misplace siblings. The tail
+// rule as a contract: one offer, only on the last row, only interactive +
+// idle + addressable prompt above; a changed answer patches the slot
+// without re-creating or moving the row; the click re-resolves its source
+// at click time, never from a paint-time capture.
+
+describe("command-result row: the retry-chip tail rule (slice 6a)", () => {
+  function promptWithRetry(): Array<[string, string]> {
+    const resends: Array<[string, string]> = [];
+    setup({ onEditResend: (id, text) => resends.push([id, text]) });
+    ml.setEditAffordances(true);
+    return resends;
+  }
+  const chip = () => container.querySelector(".retry-resend") as HTMLElement | null;
+  const errored = () => [...container.querySelectorAll(".message.command-result.run-error")];
+
+  it("offers on the last errored row while idle: chrome, slot, and an unchanged resend", () => {
+    const resends = promptWithRetry();
+    ml.handleUserMessage({ content: "prompt c1", clientMessageId: "c1" });
+    ml.handleCommandResult({ content: "provider exploded", isRunError: true });
+    const row = errored()[0]!;
+    const btn = chip();
+    expect(btn).not.toBeNull();
+    // Inside the ROW, trailing the bubble -- the old appendChild slot.
+    expect([...row.children].map((c) => c.className)).toEqual(["bubble", "retry-resend"]);
+    expect(btn!.className).toBe("retry-resend");
+    expect(btn!.textContent).toBe("Retry");
+    expect(btn!.getAttribute("type")).toBe("button");
+    expect(btn!.getAttribute("title")).toBe("Resend the prompt this turn failed on");
+    expect(btn!.getAttribute("aria-label")).toBe("Resend this prompt");
+    // The echo renders as text, unsanitized by design (text node safety).
+    expect(row.querySelector(".content")!.textContent).toBe("provider exploded");
+    btn!.click();
+    expect(resends).toEqual([["c1", "prompt c1"]]);
+  });
+
+  it("retires when any row lands below the errored row, and the new tail never wears a chip", () => {
+    promptWithRetry();
+    ml.handleUserMessage({ content: "p", clientMessageId: "c1" });
+    ml.handleCommandResult({ content: "boom", isRunError: true });
+    expect(chip()).not.toBeNull();
+    const row = errored()[0]!;
+    ml.handleCompacting({ message: "later" }); // the ONE tail append moves
+    expect(chip()).toBeNull();
+    const tail = container.children[container.children.length - 1]!;
+    expect(tail.className).toBe("message compacting");
+    expect(tail.querySelector(".retry-resend")).toBeNull();
+    // The retired row keeps its structure: class + echo intact.
+    expect(row.className).toBe("message command-result run-error");
+    expect(row.querySelector(".content")!.textContent).toBe("boom");
+  });
+
+  it("with two errored rows only the last offers; a non-last errored row never wears one", () => {
+    const resends = promptWithRetry();
+    ml.handleUserMessage({ content: "prompt c1", clientMessageId: "c1" });
+    ml.handleCommandResult({ content: "first boom", isRunError: true });
+    const first = errored()[0]!;
+    expect(chip()).not.toBeNull();
+    ml.handleCommandResult({ content: "second boom", isRunError: true });
+    expect(errored()).toHaveLength(2);
+    expect(container.querySelectorAll(".retry-resend")).toHaveLength(1);
+    expect(first.querySelector(".retry-resend")).toBeNull(); // never was, again is not
+    expect(errored()[1]!.contains(chip())).toBe(true);
+    chip()!.click();
+    expect(resends).toEqual([["c1", "prompt c1"]]); // the prompt above BOTH
+  });
+
+  it("never with setEditAffordances(false); a re-attested posture paints it again", () => {
+    promptWithRetry();
+    ml.handleUserMessage({ content: "p", clientMessageId: "c1" });
+    ml.handleCommandResult({ content: "boom", isRunError: true });
+    expect(chip()).not.toBeNull();
+    ml.setEditAffordances(false);
+    expect(chip()).toBeNull();
+    ml.setEditAffordances(true);
+    expect(chip()).not.toBeNull();
+  });
+
+  it("never while working, and it arrives on the idle edge (the wire's real order)", () => {
+    promptWithRetry();
+    ml.handleUserMessage({ content: "p", clientMessageId: "c1" });
+    ml.noteWorking(true);
+    ml.handleCommandResult({ content: "boom", isRunError: true });
+    // Mid-run: the row is marked structurally, the offer waits.
+    expect(errored()).toHaveLength(1);
+    expect(chip()).toBeNull();
+    ml.noteWorking(false);
+    expect(chip()).not.toBeNull();
+  });
+
+  it("a false->true->false offer cycle patches the slot: the row is never re-created or moved", () => {
+    promptWithRetry();
+    ml.handleUserMessage({ content: "p", clientMessageId: "c1" });
+    ml.handleCommandResult({ content: "boom", isRunError: true });
+    const row = errored()[0]!;
+    const bubble = row.querySelector(".bubble")!;
+    const content = row.querySelector(".content")!;
+    const childrenBefore = [...container.children];
+    const chip1 = chip();
+    expect(chip1).not.toBeNull();
+    ml.noteWorking(true); // offer off (and a live row lands below it)
+    expect(chip()).toBeNull();
+    ml.noteWorking(false); // offer back on the errored tail
+    const chip2 = chip();
+    expect(chip2).not.toBeNull();
+    expect(chip2).not.toBe(chip1); // the slot patched (placeholder <-> button)
+    // The row itself never moved and was never rebuilt: same host at the
+    // same position in the container, same bubble, same text node owner.
+    expect([...container.children]).toEqual(childrenBefore);
+    expect(row.parentNode).toBe(container);
+    expect(row.querySelector(".bubble")).toBe(bubble);
+    expect(row.querySelector(".content")).toBe(content);
+    expect(content.textContent).toBe("boom");
+    expect(row.className).toBe("message command-result run-error");
+    // Falsy-child placeholders ride INSIDE row trees, never the
+    // container -- rows() and the tail rule must keep reading clean kids.
+    expect(container.childNodes.length).toBe(container.children.length);
+  });
+
+  it("a retry click resolves the nearest prompt ABOVE the errored row at click time", () => {
+    const resends = promptWithRetry();
+    ml.handleUserMessage({ content: "first", clientMessageId: "c1" });
+    ml.handleCommandResult({ content: "boom", isRunError: true }); // chip painted over c1
+    expect(chip()).not.toBeNull();
+    // Geometry moves BELOW the chip: the offer retires with the tail...
+    ml.handleUserMessage({ content: "second", clientMessageId: "c2", queued: true });
+    expect(chip()).toBeNull();
+    // ...and the next errored tail resolves against the NEW geometry --
+    // c2 ("second"), not the c1 an earlier paint cycle saw.
+    ml.handleCommandResult({ content: "boom 2", isRunError: true });
+    chip()!.click();
+    expect(resends).toEqual([["c2", "second"]]);
+  });
+
+  it("the click re-reads the source row's id and text at click time, not at paint time", () => {
+    const resends = promptWithRetry();
+    ml.handleUserMessage({ content: "original", clientMessageId: "c1" });
+    ml.handleCommandResult({ content: "boom", isRunError: true });
+    const btn = chip()!;
+    const promptRow = container.querySelector(".message.user")!;
+    // The restamp half of settleEdit, reached directly because settleEdit
+    // itself cuts everything after the prompt row -- and the errored row
+    // is the chip's host, so the public cut would take the chip down too.
+    promptRow.setAttribute("data-client-message-id", "c9");
+    promptRow.querySelector(".content")!.textContent = "rewritten";
+    btn.click(); // the handler re-derives source, id AND text, right now
+    expect(resends).toEqual([["c9", "rewritten"]]);
+  });
+
+  it("clear() leaves no offer: late sweeps stay silent and a fresh errored row offers normally", () => {
+    const resends = promptWithRetry();
+    ml.handleUserMessage({ content: "p", clientMessageId: "c1" });
+    ml.handleCommandResult({ content: "boom", isRunError: true });
+    expect(chip()).not.toBeNull();
+    ml.clear();
+    expect(container.querySelectorAll(".retry-resend")).toHaveLength(0);
+    // Every sweep trigger with an empty container: nothing to offer, and
+    // no dead controller to speak to (no warning, no resurrected row).
+    ml.setEditAffordances(false);
+    ml.setEditAffordances(true);
+    ml.noteWorking(true);
+    ml.noteWorking(false);
+    expect(container.children).toHaveLength(0);
+    expect(container.querySelectorAll(".retry-resend")).toHaveLength(0);
+    // A fresh view after the clear offers as if it had never offered.
+    ml.handleUserMessage({ content: "prompt c2", clientMessageId: "c2" });
+    ml.handleCommandResult({ content: "again", isRunError: true });
+    expect(chip()).not.toBeNull();
+    chip()!.click();
+    expect(resends).toEqual([["c2", "prompt c2"]]);
+  });
+
+  it("a settleEdit cut that drops the offering row leaves the sweep silent and chip-free", () => {
+    promptWithRetry();
+    ml.handleUserMessage({ content: "p", clientMessageId: "c1" });
+    ml.handleCommandResult({ content: "boom", isRunError: true });
+    expect(chip()).not.toBeNull();
+    // The sweep's "retire the old holder" lands on a controller whose row
+    // the cut already took down: dead rows ignore the word -- silently,
+    // because cut paths do this routinely (no post-drop warning may fire).
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    let lines: string[] = [];
+    try {
+      expect(ml.settleEdit("c1", "edited", "c1b")).toBe(true);
+      lines = warn.mock.calls.map((call) => String(call[0]));
+    } finally {
+      warn.mockRestore();
+    }
+    expect(lines).toHaveLength(0);
+    expect(container.querySelectorAll(".retry-resend")).toHaveLength(0);
+    // The tail is now the rewritten prompt row: no error, no offer.
+    expect(errored()).toHaveLength(0);
+  });
+});
+
+// ── The user prompt row as a mount ────────────────────────────────
+// The prompt row lives in ONE mount tree (rows/user-prompt.tsx): the fold,
+// the queued settle, the pencil, the inline editor and the (edited)
+// marker are controller STATE, rendered by the diff -- message-list writes
+// nothing into a mounted row's internals. Four shapes hold:
+//   1. the echo settles the queued row IN PLACE -- registry "last wins"
+//      is index hygiene, not screen reconciliation,
+//   2. the editor is an UNCONTROLLED textarea: a row re-render never
+//      overwrites what the human typed,
+//   3. removeRow reaches NESTED mounts: a cut user row tears down the
+//      image-strip mount inside it, and a late fetch lands nowhere,
+//   4. placeholders ride inside row hosts, never the container.
+
+describe("user prompt row as a mount (slice 6b)", () => {
+  const longPrompt = "TASK header\nb\nc\nd\ne\nthe tail needle";
+
+  it("the echo settles the queued row IN PLACE: one row for the id, original position, settled content", () => {
+    setup();
+    ml.handleUserMessage({ content: "queued prompt", clientMessageId: "q1", queued: true });
+    ml.handleUserMessage({ content: "later row", clientMessageId: "c2" });
+    const queuedRow = container.children[0] as HTMLElement;
+    expect(queuedRow.className).toBe("message user queued");
+    expect(queuedRow.querySelector(".queued-note")?.textContent).toBe("Queued for reconnect.");
+
+    // The echo: settle, never a re-mount. A naive re-mount would leave the
+    // queued tree attached next to the echoed one -- the screen showing two
+    // rows while the registry answers one.
+    ml.handleUserMessage({ content: "queued prompt", clientMessageId: "q1" });
+    const matches = [...container.querySelectorAll('[data-client-message-id="q1"]')];
+    expect(matches).toHaveLength(1);
+    expect(matches[0]).toBe(queuedRow); // same node, original position
+    expect(container.children[0]).toBe(queuedRow); // not bumped to the tail
+    expect(queuedRow.classList.contains("queued")).toBe(false);
+    expect(queuedRow.querySelector(".queued-note")).toBeNull();
+    expect(queuedRow.querySelector(".content")!.textContent).toBe("queued prompt");
+    expect(container.children).toHaveLength(2);
+    // The note slot's placeholder comment lives INSIDE the row host.
+    expect(container.childNodes.length).toBe(container.children.length);
+    // A repeat echo still drops on echoedIds (no churn, no second row).
+    ml.handleUserMessage({ content: "queued prompt", clientMessageId: "q1" });
+    expect(container.children).toHaveLength(2);
+  });
+
+  it("the editor chrome matches the imperative row: .editing host class, hidden content, bubble/pencil/form order", () => {
+    setup({ onEditResend: () => {} });
+    ml.setEditAffordances(true);
+    ml.handleUserMessage({ content: "p", clientMessageId: "c1" });
+    const row = container.querySelector(".message.user") as HTMLElement;
+    expect([...row.children].map((c) => c.className)).toEqual(["bubble", "edit-resend"]);
+    (row.querySelector(".edit-resend") as HTMLElement).click();
+    expect(row.classList.contains("editing")).toBe(true);
+    expect(row.querySelector(".content")!.getAttribute("hidden")).toBe("");
+    // Same child order the imperative builder produced (pencil at creation,
+    // form appended after it).
+    expect([...row.children].map((c) => c.className)).toEqual(["bubble", "edit-resend", "edit-form"]);
+    const area = row.querySelector(".edit-input")!;
+    expect(area.tagName.toLowerCase()).toBe("textarea");
+    expect((row.querySelector(".edit-save") as HTMLElement).textContent).toBe("Resend");
+    expect((row.querySelector(".edit-cancel") as HTMLElement).textContent).toBe("Cancel");
+    (row.querySelector(".edit-cancel") as HTMLElement).click();
+    expect(row.classList.contains("editing")).toBe(false);
+    expect(row.querySelector(".edit-form")).toBeNull();
+    expect(row.querySelector(".content")!.hasAttribute("hidden")).toBe(false);
+    expect(row.querySelector(".content")!.textContent).toBe("p");
+    expect(container.childNodes.length).toBe(container.children.length);
+  });
+
+  it("the editor is UNCONTROLLED: an unrelated row re-render never overwrites typed text", () => {
+    setup({ onEditResend: () => {} });
+    ml.setEditAffordances(true);
+    ml.handleUserMessage({ content: longPrompt, clientMessageId: "c1" });
+    const row = container.querySelector(".message.user") as HTMLElement;
+    (row.querySelector(".edit-resend") as HTMLElement).click();
+    const area = row.querySelector(".edit-input") as unknown as { value: string };
+    expect(area.value).toBe(longPrompt); // prefilled ONCE, when the form entered
+    area.value = "typed by a human, not by state";
+
+    // The trap this pin exists for: any later re-render of this row (a fold
+    // toggle -- or an echo settle / posture flip) runs the diff over the
+    // textarea. With a `value` prop the typed text would be overwritten by
+    // the row's captured content; with no value prop the node is untouched.
+    (row.querySelector(".user-fold-toggle") as HTMLElement).click(); // opens the fold (row re-render)
+    expect(row.querySelector(".content")!.classList.contains("prompt-folded")).toBe(false);
+    expect(row.querySelector(".edit-input") as unknown as { value: string }).toBe(area); // same node, not rebuilt
+    expect(area.value).toBe("typed by a human, not by state");
+    (row.querySelector(".user-fold-toggle") as HTMLElement).click(); // closes it (another re-render)
+    expect(row.querySelector(".content")!.classList.contains("prompt-folded")).toBe(true);
+    expect(area.value).toBe("typed by a human, not by state");
+    // revealMatch also speaks to this row (expand-on-hit no-ops while it is
+    // open, then the flash): still no overwrite.
+    ml.revealMatch("tail");
+    expect(area.value).toBe("typed by a human, not by state");
+    // Submit hands over the HUMAN's text with the row's live id, then the
+    // form closes.
+    (row.querySelector(".edit-save") as HTMLElement).click();
+    expect(row.querySelector(".edit-form")).toBeNull();
+    expect(row.classList.contains("editing")).toBe(false);
+  });
+
+  it("settleEdit rewrites through the controller: text, re-derived fold, (edited) marker, and a submit that reads the re-stamped id", () => {
+    const resends: Array<[string, string]> = [];
+    setup({ onEditResend: (id, text) => resends.push([id, text]) });
+    ml.setEditAffordances(true);
+    ml.handleUserMessage({ content: "short", clientMessageId: "c1" });
+    ml.handleUserMessage({ content: "dropped row", clientMessageId: "c2" });
+    expect(ml.settleEdit("c1", `${longPrompt}\nextra long now`, "c1-fresh")).toBe(true);
+    const row = container.children[0] as HTMLElement;
+    expect(container.children).toHaveLength(1);
+    const content = row.querySelector(".content")!;
+    expect(content.textContent).toBe(`${longPrompt}\nextra long now`);
+    // The clamp re-derives; the toggle NEVER appears on a row created short
+    // (the imperative builder only ever created it at row build time).
+    expect(content.classList.contains("prompt-folded")).toBe(true);
+    expect(row.querySelector(".user-fold-toggle")).toBeNull();
+    expect(row.querySelector(".edited-marker")?.textContent).toBe("(edited)");
+    expect(row.getAttribute("data-client-message-id")).toBe("c1-fresh");
+    // The echo for the fresh id settles THIS row (claimed in echoedIds):
+    // no second row appears.
+    ml.handleUserMessage({ content: `${longPrompt}\nextra long now`, clientMessageId: "c1-fresh" });
+    expect(container.children).toHaveLength(1);
+    expect(container.querySelector('[data-client-message-id="c1-fresh"]')).toBe(row);
+    // The editor prefills the EDITED text and submits against the re-stamped
+    // dataset id (read at submit time, the click-time doctrine).
+    (row.querySelector(".edit-resend") as HTMLElement).click();
+    const area = row.querySelector(".edit-input") as unknown as { value: string };
+    expect(area.value).toBe(`${longPrompt}\nextra long now`);
+    area.value = "resend me";
+    (row.querySelector(".edit-save") as HTMLElement).click();
+    expect(resends).toEqual([["c1-fresh", "resend me"]]);
+  });
+
+  it("settleEdit spends a cut queued row's settle slot (queuedRows pruned on the cut path)", () => {
+    setup();
+    ml.handleUserMessage({ content: "anchor", clientMessageId: "c1" });
+    ml.handleUserMessage({ content: "queued below", clientMessageId: "q1", queued: true });
+    expect(ml.settleEdit("c1", "anchor edited", "c1b")).toBe(true);
+    // The queued row was cut with the tail; its echo must not resurrect a
+    // second row (echoedIds carries the spend, exactly like HEAD).
+    ml.handleUserMessage({ content: "queued below", clientMessageId: "q1" });
+    expect(container.querySelectorAll(".message.user")).toHaveLength(1);
+    expect(container.querySelector('[data-client-message-id="q1"]')).toBeNull();
+  });
+
+  it("a late image fetch after a settleEdit cut is inert: the strip mount died with the row", async () => {
+    const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+    let resolveFetch!: (img: UiImage) => void;
+    setup({
+      onFetchImage: () => new Promise<UiImage>((res) => { resolveFetch = res; }),
+      onEditResend: () => {},
+    });
+    ml.setEditAffordances(true);
+    ml.handleUserMessage({ content: "anchor", clientMessageId: "c1" });
+    ml.handleUserMessage({
+      content: "has a picture",
+      clientMessageId: "c2",
+      images: [{ mimeType: "image/png", omitted: true, bytes: 2048, entryIndex: 4, imageIndex: 0 }],
+    });
+    expect(container.querySelectorAll(".image-stub")).toHaveLength(1);
+    // Capture the strip host BEFORE the cut: the ROW TREE renders it, so
+    // the cut detaches it and it is unreachable from the live list. It is
+    // also the drop indicator -- an orphan that keeps PAINTING proves the
+    // strip's mount survived the cut (defect shape: the sweep ran AFTER
+    // the outer drop emptied the subtree and never saw this host). "Zero
+    // warnings + no visible img" cannot tell "the strip died" from "the
+    // strip silently repaints an orphan"; THIS can.
+    const cutRow = container.querySelectorAll(".message.user")[1] as HTMLElement;
+    const orphanStrip = cutRow.querySelector(".message-images") as HTMLElement;
+    expect(orphanStrip.querySelector("img")).toBeNull();
+    expect(ml.settleEdit("c1", "anchor edited", "c1b")).toBe(true);
+    // The cut host is gone AND its nested strip mount is dropped.
+    expect(container.querySelectorAll(".message.user")).toHaveLength(1);
+    expect(container.querySelector(".image-stub")).toBeNull();
+    resolveFetch({ mimeType: "image/png", data: "QUJD" });
+    await flush(); // let the settle run before judging the orphan
+    await flush(); // belt: one more turn in case the settle chains
+    // THE drop indicator: the settle landed nowhere. A live strip handle
+    // would have patched its stub slot into an <img> inside the detached
+    // `.message-images` (invisible, no warning); a dropped handle runs
+    // its teardown, and the strip's own late-settle gate drops the
+    // outcome before it renders.
+    expect(orphanStrip.querySelector("img")).toBeNull();
+    expect(orphanStrip.querySelectorAll(".image-stub")).toHaveLength(0);
+    // And NOTHING resurrects in the live list.
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.childNodes.length).toBe(container.children.length);
+  });
+
+  it("removeRow tears down nested mounts RENDERED BY the cut row's own tree (registry level)", () => {
+    const rm = createRowMounts((el) => container.appendChild(el));
+    // The production shape (rows/user-prompt.tsx): the nested host is a
+    // div the OUTER row's tree renders, so dropping the outer mount takes
+    // it down with the subtree. Appending it from OUTSIDE (the old pin's
+    // shape) leaves it in `el` after the drop where the sweep could still
+    // find it -- that shape cannot exhibit the bug. The ref must KEEP the
+    // element: teardown re-fires it with null, and the drop indicator
+    // needs the (now orphaned) host in hand.
+    let nestedEl: HTMLElement | null = null;
+    const row = rm.mountRow({
+      className: "row-outer",
+      node: createNode("div", {
+        className: "nested-host",
+        ref: (el: DomNode | null) => {
+          if (el !== null) nestedEl = el as unknown as HTMLElement;
+        },
+      }),
+    });
+    const nested = rm.mountInto(nestedEl!, "nested body");
+    let nestedTore = 0;
+    let outerTore = 0;
+    row.setTeardown(() => { outerTore++; });
+    nested.setTeardown(() => { nestedTore++; });
+    rm.removeRow(row.host);
+    expect(outerTore).toBe(1);
+    expect(nestedTore).toBe(1); // the PRE-DROP sweep reached it
+    expect(container.children).toHaveLength(0);
+    // The drop indicator, registry level: the nested handle is DEAD. A
+    // late render warns once and paints nothing -- the assertion that
+    // separates "torn down" from "silently alive".
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    let lines: string[] = [];
+    try {
+      nested.render("resurrect?");
+      lines = warn.mock.calls.map((call) => String(call[0]));
+    } finally {
+      warn.mockRestore();
+    }
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("[row-mount]");
+    expect(nestedEl!.childNodes).toHaveLength(0); // nothing painted into the orphan host
+    expect(container.children).toHaveLength(0);
+  });
+});
+
+describe("assistant row shell (slice 8: mounted shell, untouched md engine)", () => {
+  // The row is a mount (host chrome + a CLASSLESS wrapper + the engine's
+  // md host as a childless div); the markdown engine (updateMdDom /
+  // renderFileLinkedMd / data-block-index / kickFences) keeps writing into
+  // that div exactly as the imperative row had it. Pins: node identity
+  // across the finalize toggle, mount-level drops on the reset/cut paths.
+  it("the streaming shell is host > div > div.content.md-content, engine blocks under it", () => {
+    ml.handleStreamingChunk({ content: "first paragraph\n\nsecond tail" });
+    const row = container.querySelector(".message.assistant.streaming") as HTMLElement;
+    // Host carries the classes; the wrapper is classless BY DESIGN
+    // (styles.css: assistant messages render unadorned, no .bubble).
+    expect(row.children).toHaveLength(1);
+    const wrapper = row.children[0] as HTMLElement;
+    expect(wrapper.className).toBe("");
+    expect(wrapper.children).toHaveLength(1);
+    const md = wrapper.children[0] as HTMLElement;
+    expect(md.className).toBe("content md-content");
+    // CHILDLESS means NO stray JSX child -- caught HERE, not downstream
+    // through whichever exact-text pin happens to read the residue. The
+    // literal `childNodes === children` cannot apply mid-stream: the
+    // engine's blessed join whitespace ("\n" from the block-join
+    // innerHTML) sits BETWEEN painted blocks. A JSX child, if the host
+    // ever grows one, lands FIRST (the mount paints before the engine
+    // appends) -- so head and tail pin the seam:
+    expect(md.firstChild).toBe(md.children[0] ?? null);
+    // (the fake DOM has no `lastChild` getter; index childNodes directly)
+    expect(md.childNodes[md.childNodes.length - 1]).toBe(md.children[md.children.length - 1]);
+    // The engine's nodes live inside the childless host and wear their
+    // indices -- they are NOT diff entries (the diff never sees them).
+    expect([...md.children].map((el) => (el as HTMLElement).dataset.blockIndex)).toEqual(["0", "1"]);
+    // Committed rows share the exact shell, born without `streaming`.
+    ml.finalizeAssistant({ ts: Date.parse("2026-11-20T09:00:00.000Z") });
+    ml.handleAssistantMessage({ content: "committed body", ts: Date.parse("2026-11-20T09:01:00.000Z") });
+    const done = container.querySelectorAll(".message.assistant")[1] as HTMLElement;
+    expect(done.classList.contains("streaming")).toBe(false);
+    expect(done.children[0]!.className).toBe("");
+    expect(done.children[0]!.children[0]!.className).toBe("content md-content");
+    // Direct childless equality on the committed host: the engine's
+    // single-block paint leaves zero non-element children. (The stray-JSX-
+    // child catcher is the head check above -- updateMdDom only appends,
+    // so a grafted JSX child rides at index 0 of a streaming host; the
+    // committed route re-paints through innerHTML and would swallow one.)
+    const doneMd = done.children[0]!.children[0]!;
+    expect(doneMd.childNodes.length).toBe(doneMd.children.length);
+    expect(done.querySelector(".content.md-content")!.textContent).toContain("committed body");
+  });
+
+  it("finalize drops `streaming` with the streamed blocks left the SAME nodes (identity, indices intact)", () => {
+    ml.handleStreamingChunk({ content: "first paragraph\n\nsecond tail" });
+    const row = container.querySelector(".message.assistant.streaming") as HTMLElement;
+    const md = row.querySelector(".content.md-content")!;
+    const before = [...md.children] as HTMLElement[];
+    expect(before).toHaveLength(2);
+    ml.finalizeAssistant({ ts: Date.parse("2026-11-20T09:00:00.000Z") });
+    expect(row.classList.contains("streaming")).toBe(false);
+    expect(row.classList.contains("assistant")).toBe(true);
+    // NOT just equal markup: the same element objects, indices and all.
+    // A finalize that re-parsed, re-rendered or rebound the md host would
+    // hand back fresh nodes here.
+    const after = [...md.children] as HTMLElement[];
+    expect(after).toHaveLength(2);
+    expect(after[0]).toBe(before[0]);
+    expect(after[1]).toBe(before[1]);
+    expect(after.map((el) => el.dataset.blockIndex)).toEqual(["0", "1"]);
+    // The stream re-arms into a NEW row while the committed one stays put:
+    // the toggle is a class write, not a rebuild.
+    ml.handleStreamingChunk({ content: "next round" });
+    expect(container.querySelectorAll(".message.assistant.streaming")).toHaveLength(1);
+    const rows = container.querySelectorAll(".message.assistant");
+    expect(rows[rows.length - 1]).not.toBe(row);
+    expect(md.children[0]).toBe(after[0]);
+  });
+
+  it("handleStreamReset takes the row down as a mount: tree down, host emptied, orphan frozen, later chunk builds a FRESH row", () => {
+    ml.handleStreamingChunk({ content: "half a sentence, " });
+    ml.handleStreamingChunk({ content: "still streaming" });
+    const row = container.querySelector(".message.assistant") as HTMLElement;
+    const md = row.querySelector(".content.md-content")!;
+    const block0 = md.children[0];
+    expect(block0).toBeTruthy();
+    ml.handleStreamReset();
+    // The row is OUT of the transcript...
+    expect(container.querySelector(".message.assistant")).toBeNull();
+    // ...and it died AS A MOUNT: the drop takes the tree down through the
+    // host, so the detached host arrives EMPTY; a raw `host.remove()` --
+    // the shape this separates -- would leave the wrapper subtree attached
+    // inside the orphan with the mount still registered behind it.
+    expect(row.childNodes).toHaveLength(0);
+    // ...a second reset shrugs (idempotent drop, no throw, no residue)...
+    expect(() => ml.handleStreamReset()).not.toThrow();
+    expect(container.children).toHaveLength(0);
+    // A later chunk must NOT resurrect the dropped row: it streams into a
+    // fresh host, and the engine's orphan nodes stay frozen (a live mount
+    // behind the removal could still be spoken to -- the drop indicator).
+    ml.handleStreamingChunk({ content: "retry text" });
+    const fresh = container.querySelector(".message.assistant") as HTMLElement;
+    expect(fresh).not.toBe(row);
+    expect(fresh.textContent).toContain("retry text");
+    expect(md.children[0]).toBe(block0); // nothing repainted into the orphan
+    expect(row.childNodes).toHaveLength(0);
+    expect(container.querySelectorAll(".message.assistant")).toHaveLength(1);
+  });
+
+  it("finalizeAssistant drops the EMPTY row as a mount too: the orphan arrives EMPTY, a later chunk builds a FRESH row", () => {
+    // The THIRD unmount site (finalizeAssistant's !hasContent branch, the
+    // tool-only/whitespace turn), pinned like the reset above because the
+    // raw host.remove() shape -- HEAD's shape -- once left the ENTIRE
+    // suite green. The signature is observable, just never asserted HERE:
+    // the mount drop hands back an orphan with childNodes 0; the raw
+    // remove strands the whole wrapper subtree (childNodes 1) with the
+    // streamed bytes inside it and leaves the mount registered behind.
+    ml.handleStreamingChunk({ content: "   " });
+    ml.handleStreamingChunk({ content: " \n " });
+    const row = container.querySelector(".message.assistant") as HTMLElement;
+    expect(row).toBeTruthy(); // whitespace still mounts the shell; only finalize calls it empty
+    ml.finalizeAssistant({ ts: Date.parse("2026-11-20T09:00:00.000Z") });
+    // No committed row and no text-less bar (no usage frame arrived, so
+    // usageAwaitingBar is false): the container must be pristine.
+    expect(container.querySelector(".message.assistant")).toBeNull();
+    expect(container.children).toHaveLength(0);
+    // DIED AS A MOUNT: the tree came down through the host before it left
+    // the container, so the detached host arrives EMPTY and carries no
+    // streamed bytes (a raw remove leaves childNodes 1).
+    expect(row.childNodes).toHaveLength(0);
+    expect(row.textContent).toBe("");
+    // A second finalize shrugs (handle already nulled), and the lane stays
+    // clean: the next chunk streams into a FRESH row, never the orphan.
+    expect(() => ml.finalizeAssistant()).not.toThrow();
+    ml.handleStreamingChunk({ content: "words that count" });
+    const fresh = container.querySelector(".message.assistant") as HTMLElement;
+    expect(fresh).toBeTruthy();
+    expect(fresh).not.toBe(row);
+    expect(fresh.textContent).toContain("words that count");
+    expect(row.childNodes).toHaveLength(0); // nothing repainted into the orphan
+  });
+
+  it("a settleEdit cut of a streaming tail drops the row once, silently: cut unmount + reset shrug", () => {
+    ml.handleUserMessage({ content: "anchor", clientMessageId: "c1" });
+    ml.handleStreamingChunk({ content: "half an answer" });
+    const row = container.querySelector(".message.assistant") as HTMLElement;
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    let lines: string[] = [];
+    try {
+      expect(ml.settleEdit("c1", "anchor edited", "c1b")).toBe(true);
+      // Snapshot INSIDE the try (bun's mockRestore clears the call log).
+      lines = warn.mock.calls.map((call) => String(call[0]));
+    } finally {
+      warn.mockRestore();
+    }
+    // The cut unmounted the row; handleStreamReset's follow-up unmount hit
+    // the dropped-handle guard. Zero warnings proves the drop ran through
+    // the registry exactly once.
+    expect(lines).toEqual([]);
+    expect(container.querySelector(".message.assistant")).toBeNull();
+    expect(row.childNodes).toHaveLength(0); // the cut dropped it as a mount too
+    // The stream lane is clean for the retry: the next chunk builds fresh.
+    ml.handleStreamingChunk({ content: "retry" });
+    const rows = container.querySelectorAll(".message.assistant");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).not.toBe(row);
+    expect(rows[0]!.classList.contains("streaming")).toBe(true);
+    expect(rows[0]!.textContent).toContain("retry");
+  });
+
+  it("the assistant-row controller exposes NO render member: the no re-render surface claim, pinned at the API level", () => {
+    // "No code path re-renders a live assistant row" is DOM-invisible; the
+    // CONTROLLER SHAPE can attest it: add a render entry point to
+    // mountAssistantRow's return and this goes red. The tripwire matters:
+    // immunity to ref churn is structural only while no render exists to
+    // fire the patch. Asserted against the module factory with the real
+    // registry because the row object is never reachable through the
+    // manager's public surface; a type-only check would not catch a
+    // render added as an untyped extra member.
+    const rm = createRowMounts((el) => container.appendChild(el));
+    const row = mountAssistantRow(rm, true);
+    expect(row.host.classList.contains("assistant")).toBe(true);
+    expect(row.host.classList.contains("streaming")).toBe(true);
+    expect(row.mdHost.className).toBe("content md-content"); // a live controller, not an empty shell
+    expect((row as any).render).toBeUndefined();
+    row.unmount();
+    expect(container.children).toHaveLength(0); // the drop is the mount's own
   });
 });

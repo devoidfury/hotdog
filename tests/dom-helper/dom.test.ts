@@ -45,6 +45,84 @@ describe("dom-helper", () => {
     expect(el.innerHTML).toBe("plain &lt;tag&gt;");
   });
 
+  // Ops legend for the bench (bench-instrument.ts): one op per call of a
+  // public mutator -- 0 createElement, 1 appendChild, 2 insertBefore,
+  // 3 remove, 4 setAttribute, 5 textContent, 6 innerHTML, 7 dataWrite (a
+  // text node's `data` write + one per document.createTextNode; the
+  // mount's text paths, unmeasured before this op existed -- see the
+  // bench-instrument.ts header). The fake-DOM half of that contract:
+  //   - `data` must stay a PROTOTYPE ACCESSOR. A plain instance field is
+  //     invisible to the instrument's prototype hook and would read zero.
+  //   - a node's BIRTH must not double-charge. createTextNode is the
+  //     counted event; the constructor, the textContent setter's own
+  //     `new DText` and the innerHTML parser materialize text WITHOUT a
+  //     data write.
+  describe("text node data (the bench's dataWrite op)", () => {
+    it("`data` is a prototype accessor, not an own instance field", () => {
+      const t = document.createTextNode("hello");
+      const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(t), "data");
+      expect(typeof desc?.get).toBe("function");
+      expect(typeof desc?.set).toBe("function");
+      expect(Object.prototype.hasOwnProperty.call(t, "data")).toBe(false);
+      expect(t.data).toBe("hello");
+    });
+
+    it("every `data` write is observable through the accessor, exactly once", () => {
+      const proto = Object.getPrototypeOf(document.createTextNode("")) as { data: string };
+      const orig = Object.getOwnPropertyDescriptor(proto, "data")!;
+      const writes: string[] = [];
+      Object.defineProperty(proto, "data", {
+        ...orig,
+        set(this: unknown, v: string) {
+          writes.push(v);
+          orig.set!.call(this, v);
+        },
+      });
+      try {
+        const t = document.createTextNode("birth"); // birth: the constructor, NOT a write
+        expect(writes).toEqual([]);
+        t.data = "patched";
+        t.data = "patched again";
+        expect(writes).toEqual(["patched", "patched again"]);
+        expect(t.textContent).toBe("patched again");
+        const host = document.createElement("p");
+        host.appendChild(t);
+        expect(host.innerHTML).toBe("patched again"); // serialization reads the same slot
+      } finally {
+        Object.defineProperty(proto, "data", orig);
+      }
+    });
+
+    it("birth is not a write: createTextNode, the textContent setter and the parser add no data write", () => {
+      const proto = Object.getPrototypeOf(document.createTextNode("")) as { data: string };
+      const orig = Object.getOwnPropertyDescriptor(proto, "data")!;
+      let writes = 0;
+      Object.defineProperty(proto, "data", {
+        ...orig,
+        set(this: unknown, v: string) {
+          writes++;
+          orig.set!.call(this, v);
+        },
+      });
+      try {
+        document.createTextNode("x");
+        const el = document.createElement("div");
+        el.textContent = "one"; // replace children with a fresh text node
+        el.innerHTML = "<b>two</b> three"; // parse path materializes two text nodes
+        expect(writes).toBe(0);
+        expect(el.textContent).toBe("two three");
+      } finally {
+        Object.defineProperty(proto, "data", orig);
+      }
+    });
+
+    it("a text node's own textContent write hits the same single slot", () => {
+      const t = document.createTextNode("a");
+      t.textContent = "b";
+      expect(t.data).toBe("b");
+    });
+  });
+
   it("classList toggles and stays in sync with the class attribute", () => {
     const el = document.createElement("div");
     el.classList.add("x", "y");
@@ -62,6 +140,62 @@ describe("dom-helper", () => {
     expect(el.dataset.blockIndex).toBe("3");
     delete el.dataset.blockIndex;
     expect(el.hasAttribute("data-block-index")).toBe(false);
+  });
+
+  // Boolean reflection (hidden/disabled/checked): the JSX runtime writes
+  // ATTRIBUTES while imperative webui code reads/writes PROPERTIES, so the
+  // fake DOM reflects the accessors onto the attributes (index.ts). The
+  // presence semantics and both write paths are pinned here.
+  describe("boolean attribute reflection (hidden, disabled, checked)", () => {
+    it("property set writes the empty-string attribute; property get reads presence", () => {
+      const btn = document.createElement("button");
+      expect(btn.hidden).toBe(false); // absent attribute reads false, never undefined
+      btn.hidden = true;
+      expect(btn.getAttribute("hidden")).toBe(""); // presence-based: empty string
+      expect(btn.hidden).toBe(true);
+      btn.hidden = false;
+      expect(btn.hasAttribute("hidden")).toBe(false); // setting false removes it
+      expect(btn.hidden).toBe(false);
+    });
+
+    it("setAttribute / removeAttribute keep the property in sync", () => {
+      const box = document.createElement("input");
+      box.setAttribute("checked", "");
+      expect(box.checked).toBe(true);
+      box.setAttribute("disabled", "false"); // HTML truth: presence is presence, any value
+      expect(box.disabled).toBe(true);
+      box.removeAttribute("disabled");
+      expect(box.disabled).toBe(false);
+    });
+
+    it("both write paths serialize identically", () => {
+      const h1 = document.createElement("div");
+      const h2 = document.createElement("div");
+      const byProp = document.createElement("button");
+      const byAttr = document.createElement("button");
+      byProp.disabled = true;
+      byAttr.setAttribute("disabled", "");
+      h1.appendChild(byProp);
+      h2.appendChild(byAttr);
+      expect(h1.innerHTML).toBe('<button disabled=""></button>');
+      expect(h1.innerHTML).toBe(h2.innerHTML);
+    });
+
+    it("a disabled control ignores click() through either write path", () => {
+      let fires = 0;
+      const byAttr = document.createElement("button");
+      const byProp = document.createElement("button");
+      byAttr.addEventListener("click", () => fires++);
+      byProp.addEventListener("click", () => fires++);
+      byAttr.setAttribute("disabled", "");
+      byProp.disabled = true;
+      byAttr.click();
+      byProp.click();
+      expect(fires).toBe(0);
+      byProp.disabled = false; // re-enabling drops the attribute and re-arms the click
+      byProp.click();
+      expect(fires).toBe(1);
+    });
   });
 
   it("dispatches events with bubbling and removal", () => {

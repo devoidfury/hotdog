@@ -600,8 +600,14 @@ function vpRefOf(v: EditorView): (el: unknown) => void {
       if (!node) {
         // The box is gone: a drag that outlives the mount must not keep
         // document listeners alive with nothing left to paint into, and the
-        // observer must not outlive the node it watches.
+        // observer must not outlive the node it watches. Same rule for the
+        // repaint poke: repaintMountedEditors (the webfont-settle fan-out)
+        // iterates the path-keyed views, which OUTLIVE mounts by design --
+        // a stale closure would drive a closed mount's onCommit (crash under
+        // tests, resurrection writes into detached DOM in the app). The next
+        // render re-stamps it.
         endDrag(v);
+        v.repaint = null;
         if (v.wrapRO !== null) {
           v.wrapRO.disconnect();
           v.wrapRO = null;

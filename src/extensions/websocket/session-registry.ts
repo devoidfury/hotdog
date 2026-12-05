@@ -61,6 +61,9 @@ export interface SessionRegistryOptions {
   modelPricing?: () => unknown;
   /** Injectable stream-batch timer for deterministic tests. */
   streamBatchTimer?: (cb: () => void, ms: number) => () => void;
+  /** Injectable sidebar-refresh debounce timer for deterministic tests
+   *  (rides through to AgentSessions.scheduleSidebarRefresh). */
+  sidebarTimer?: (cb: () => void, ms: number) => () => void;
 }
 
 export class SessionRegistry {
@@ -79,6 +82,8 @@ export class SessionRegistry {
       closeChannels: (sessionId) => this.#hub.closeChannels(sessionId),
       broadcast: (msg) => this.#hub.broadcast(msg),
       reapPendingAuth: () => this.#hub.reapPendingAuth(),
+      hasConnections: () => this.#hub.connectionCount() > 0,
+      channelOpen: (sessionId) => this.#hub.hasChannels(sessionId),
     });
     this.#hub = new ChannelHub({
       getSession: (sessionId) => this.#sessions.get(sessionId),
@@ -140,6 +145,13 @@ export class SessionRegistry {
   /** Current subagent task snapshot for one socket (sent when it attaches). */
   async sendTaskSnapshot(ws: HotdogServerSocket<unknown>): Promise<void> {
     await this.#sessions.sendTaskSnapshot(ws);
+  }
+
+  /** Schedule the coalesced SESSIONS rebroadcast behind a sidebar-stats
+   *  change (task-status transitions; usage changes ride AgentSessions'
+   *  own subscription). One frame per debounce window, fleet-wide. */
+  scheduleSidebarRefresh(): void {
+    this.#sessions.scheduleSidebarRefresh();
   }
 
   registerConnection(ws: HotdogServerSocket<unknown>): void {

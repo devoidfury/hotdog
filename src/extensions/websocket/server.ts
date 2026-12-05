@@ -334,6 +334,11 @@ export function createWsServer(
             task: taskWire(ev.task),
           });
         }
+        // The subagent boards nested under the sidebar cards render from the
+        // SESSIONS rows' sync `subagents` stamp, and the scoped frame above
+        // never reaches a tab attached elsewhere: re-push the list through
+        // the fleet-wide debounce so backgrounded managers' boards tick.
+        registry.scheduleSidebarRefresh();
         // A terminal task has no live turn left to resolve its pending
         // question; drop the stale entry so it cannot replay on reconnect or
         // swallow a later answer. Keyed on the WORKER's session: the pending

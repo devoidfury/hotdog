@@ -194,7 +194,22 @@ export interface AgentSessionsOptions {
   closeChannels: (sessionId: string) => void;
   broadcast: (msg: Record<string, unknown>) => void;
   reapPendingAuth: () => void;
+  /** Whether any auth-gated connection exists: the sidebar stats push pays
+   *  zero serialization when nobody watches (the workspace-relay gate
+   *  doctrine). Omitted = always push (a hand-built registry has no hub). */
+  hasConnections?: () => boolean;
+  /** True while some socket holds a channel for the session: the working-edge
+   *  mirror then stays silent, because the channel itself fans SESSION_STATE
+   *  to EVERY connection (channel-hub wires it) -- an ungated second fan would
+   *  duplicate the frame. Omitted = never open. */
+  channelOpen?: (sessionId: string) => boolean;
+  /** Injectable sidebar-refresh debounce timer for deterministic tests
+   *  (the streamBatchTimer precedent). Returns the cancel. */
+  sidebarTimer?: (cb: () => void, ms: number) => () => void;
 }
+
+/** Coalescing window for the sidebar stats push (see scheduleSidebarRefresh). */
+const SIDEBAR_REFRESH_MS = 1000;
 
 export class AgentSessions {
   #sessionManager: SessionManager;
@@ -212,6 +227,12 @@ export class AgentSessions {
   #closeChannels: (sessionId: string) => void;
   #broadcast: (msg: Record<string, unknown>) => void;
   #reapPendingAuth: () => void;
+  #hasConnections: () => boolean;
+  #channelOpen: (sessionId: string) => boolean;
+  #sidebarTimer: (cb: () => void, ms: number) => () => void;
+  /** The ONE armed sidebar-refresh debounce (shared across sessions: the
+   *  edge payload is the full list, so one timer serves the whole fleet). */
+  #sidebarCancel: (() => void) | null = null;
   /** Resolved STT backend; every sessionCreated payload advertises its presence as sttEnabled.
    *  Re-pointable: a config write to sttUrl/sttModel re-resolves and swaps it here, so the
    *  NEXT upload (handlers-transcribe.ts reads this per request) and the next attach see the
@@ -338,6 +359,9 @@ export class AgentSessions {
     closeChannels,
     broadcast,
     reapPendingAuth,
+    hasConnections,
+    channelOpen,
+    sidebarTimer,
   }: AgentSessionsOptions) {
     this.#buildAgent = buildAgent;
     this.#timeoutMin = sessionTimeoutMin;
@@ -352,6 +376,14 @@ export class AgentSessions {
     this.#closeChannels = closeChannels;
     this.#broadcast = broadcast;
     this.#reapPendingAuth = reapPendingAuth;
+    this.#hasConnections = hasConnections ?? (() => true);
+    this.#channelOpen = channelOpen ?? (() => false);
+    this.#sidebarTimer =
+      sidebarTimer ??
+      ((cb, ms) => {
+        const t = setTimeout(cb, ms);
+        return () => clearTimeout(t);
+      });
 
     this.#sessionManager = new SessionManager({
       hooks: createHooks(),
@@ -413,6 +445,7 @@ export class AgentSessions {
 
     this.#trackModelChanges(actualSessionId);
     this.#trackUsage(actualSessionId);
+    this.#trackWorking(actualSessionId);
     this.#trackUserInput(actualSessionId);
     return { sessionId: actualSessionId, agent };
   }
@@ -460,6 +493,7 @@ export class AgentSessions {
 
     this.#trackModelChanges(newSessionId);
     this.#trackUsage(newSessionId);
+    this.#trackWorking(newSessionId);
     this.#trackUserInput(newSessionId);
     return { sessionId: newSessionId, agent };
   }
@@ -513,6 +547,8 @@ export class AgentSessions {
       if (event.type !== OUTPUT_EVENT.TOKEN_USAGE) return;
       const meta = this.#metadata.get(sessionId);
       if (!meta) return;
+      const beforeUsed = meta.ctxUsed;
+      const beforeTotal = meta.ctxTotal;
       // Honest floor: max of the provider-reported call total and the
       // image-aware local estimate (providers may exclude image payloads
       // from reported usage -- 2026-11-18 incident).
@@ -520,7 +556,56 @@ export class AgentSessions {
       if (typeof event.contextWindow === "number" && Number.isFinite(event.contextWindow)) {
         meta.ctxTotal = event.contextWindow;
       }
+      // Sidebar stats push: the gauge only earns a frame when a displayed
+      // number actually moved (real-transitions doctrine); the shared debounce
+      // collapses a usage burst into ONE SESSIONS frame fleet-wide, carrying
+      // the fresh ctx pair AND the record-count bumps of the same response
+      // (the TOKEN_USAGE event follows the response's addMessage).
+      if (meta.ctxUsed !== beforeUsed || meta.ctxTotal !== beforeTotal) {
+        this.scheduleSidebarRefresh();
+      }
     });
+  }
+
+  /**
+   * The working-edge mirror for DETACHED sessions. While any socket holds a
+   * channel, the channel itself fans SESSION_STATE to every connection
+   * (websocket-channel write -> hub broadcast); once the last socket detaches
+   * a background session's turn edges died unheard: cards kept spinning and
+   * the clients' edge-triggered sidebar re-poll (app.tsx onWorkingMapChange)
+   * never fired. Broadcast the edge only when no channel exists to fan it --
+   * with a channel open BOTH the channel and this subscription run in the
+   * same dispatch, so an ungated fan here would duplicate every frame.
+   */
+  #trackWorking(sessionId: string): () => void {
+    return this.#sessionManager.onSessionEvents(sessionId, (event) => {
+      if (event.type !== OUTPUT_EVENT.SESSION_STATE || event.key !== "working") return;
+      if (this.#channelOpen(sessionId)) return;
+      this.#broadcast({
+        type: S2C.SESSION_STATE,
+        sessionId,
+        key: "working",
+        value: Boolean(event.value),
+      });
+    });
+  }
+
+  /**
+   * Schedule ONE coalesced SESSIONS rebroadcast (the sidebar-refresh idiom,
+   * trailing edge): token-usage writes and task-status transitions call this
+   * so no tab waits for an unrelated event to see fresh ctx gauges, message
+   * counts, or nested subagent stamps. Fleet-wide coalescing: a busy manager
+   * with four workers pays at most ONE frame per window (the edge payload is
+   * the full list anyway), and the connection gate keeps a CLI-only run
+   * paying nothing at all.
+   */
+  scheduleSidebarRefresh(): void {
+    if (this.#sidebarCancel !== null) return;
+    this.#sidebarCancel = this.#sidebarTimer(() => {
+      this.#sidebarCancel = null;
+      if (!this.#hasConnections()) return;
+      this.#broadcast({ type: S2C.SESSIONS, sessions: this.list() });
+    }, SIDEBAR_REFRESH_MS);
   }
 
   /**
@@ -914,6 +999,12 @@ export class AgentSessions {
     if (this.#cleanupTimer) {
       clearInterval(this.#cleanupTimer);
       this.#cleanupTimer = null;
+    }
+    // A pending sidebar edge dies with the loop: no stale SESSIONS frame
+    // lands after the owner stopped the registry.
+    if (this.#sidebarCancel) {
+      this.#sidebarCancel();
+      this.#sidebarCancel = null;
     }
   }
 

@@ -10,9 +10,10 @@
 // data-block-index stamping / lazy fence repaint) writes it exclusively.
 // Engine nodes are never diff inputs: streaming frames and the finalize
 // toggle leave them the same NODES, not merely the same markup. The md
-// body stays the imperative suffix-diff because mount ignores
-// `dangerouslySetInnerHTML` and vnode-ifying the md blocks would rebuild
-// the tree every streaming frame.
+// body's suffix-diff lives in md-tail.tsx: stable-prefix blocks stay
+// engine-written, the unstable tail rides a keyed JSX mount (rebuilt per
+// frame only through unkeyable innerHTML; the keyed patch is why this split
+// exists), and finalize flushes it back to canonical engine bytes.
 // A ref prop is compared by IDENTITY on every patch (client.ts): an inline
 // arrow re-fires null-then-node each render and would re-bind the engine
 // host every frame. The attach ref is created ONCE per row and its arms are

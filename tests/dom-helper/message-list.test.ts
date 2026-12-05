@@ -167,16 +167,41 @@ describe("streaming markdown", () => {
     const content = container.querySelector(".message.assistant .content")!;
     expect(content.textContent).toContain("Hello world");
     expect(content.querySelector("h2")!.textContent).toBe("Head");
+    // Mid-stream the unstable blocks ride the JSX tail: the wrapper is the
+    // host's only child and both blocks sit in it, wearing NO index --
+    // "Hello world" grew in place (stableFrom 0 covers it) so nothing was
+    // promoted yet. The commit flush hands them back as stamped engine
+    // blocks -- indices contiguous from 0.
+    const tail = content.querySelector(".md-tail")!;
+    expect(content.children).toHaveLength(1);
+    expect(content.children[0]).toBe(tail);
+    expect([...tail.children].map((b) => b.tagName)).toEqual(["P", "H2"]);
+    ml.finalizeAssistant({ ts: Date.now() });
+    expect(content.querySelector(".md-tail")).toBeNull();
     const blocks = [...content.children];
     expect(blocks.map((b) => b.getAttribute("data-block-index"))).toEqual(["0", "1"]);
   });
 
-  it("leaves the stable prefix DOM untouched across chunks", () => {
-    ml.handleStreamingChunk({ content: "first paragraph\n\n" });
-    const first = container.querySelector("[data-block-index='0']")!;
-    ml.handleStreamingChunk({ content: "second paragraph" });
-    // Same node object survived the second feed.
-    expect(container.querySelector("[data-block-index='0']")).toBe(first);
+  it("keeps a growing paragraph's node alive; stability crosses it to the engine stamped", () => {
+    ml.handleStreamingChunk({ content: "Hello " });
+    // (the dom-helper selector compiler knows no combinators: index kids)
+    const tailP = (): Element | undefined =>
+      container.querySelector(".md-tail")?.children[0];
+    const first = tailP();
+    expect(first?.tagName).toBe("P");
+    ml.handleStreamingChunk({ content: "world" });
+    // Same node object survived the second feed: the keyed tail patch wrote
+    // text, it did not re-parse the block.
+    expect(tailP()).toBe(first);
+    expect(first!.textContent).toBe("Hello world");
+    // When the parser declares the block stable it crosses to ENGINE
+    // ownership: stamped and canonical (the one rebuild a block pays when
+    // it leaves the tail, never per frame).
+    ml.handleStreamingChunk({ content: "\n\ntail" });
+    const engine = container.querySelector("[data-block-index='0']")!;
+    expect(engine.tagName).toBe("P");
+    expect(engine).not.toBe(first);
+    expect(tailP()!.textContent).toBe("tail");
   });
 
   it("re-renders when an unclosed block shrinks (code fence closes)", () => {
@@ -1133,6 +1158,8 @@ describe("scroll follow and lifecycle", () => {
     ml.handleStreamingChunk({ content: "fresh" });
     const content = container.querySelector(".message.assistant .content")!;
     expect(content.textContent).toBe("fresh");
+    // Mid-stream the block rides the tail; the stamp lands with the flush.
+    ml.finalizeAssistant({ ts: Date.now() });
     expect(content.children[0]!.getAttribute("data-block-index")).toBe("0");
   });
 
@@ -3853,11 +3880,16 @@ describe("stream-batch tolerance (the server-side coalescer's merged frames)", (
 
     const a = perToken.el.querySelector(".message.assistant .content")!;
     const b = merged.el.querySelector(".message.assistant .content")!;
-    // Same blocks, same indices, same per-block markup, same per-block text.
+    // Both commit: the flush leaves engine-canonical stamped bytes, and
+    // the per-block invariant holds again -- same blocks, same indices,
+    // same per-block markup, same per-block text.
+    perToken.mgr.finalizeAssistant({ ts: 1700000000000 });
+    merged.mgr.finalizeAssistant({ ts: 1700000000000 });
     // The whole-container textContent may differ by whitespace TEXT NODES
-    // between block tags (a first paint via innerHTML keeps mdTreeToHtml's
-    // join newlines, incremental updates append nodes directly) -- invisible
-    // in a real browser, so the per-block pairing is the true invariant.
+    // between block tags (a block RANGE parsed through innerHTML keeps
+    // mdTreeToHtml's join newlines; single-block promotes and JSX tail
+    // frames carry none) -- invisible in a real browser, so the per-block
+    // pairing is the true invariant.
     const blocksOf = (root: Element) =>
       [...root.children].map((n) => [n.getAttribute("data-block-index"), n.innerHTML, n.textContent]);
     expect(blocksOf(b)).toEqual(blocksOf(a));
@@ -3873,6 +3905,12 @@ describe("stream-batch tolerance (the server-side coalescer's merged frames)", (
 
     const a = perToken.el.querySelector(".thinking-block")!;
     const b = merged.el.querySelector(".thinking-block")!;
+    expect(b.textContent).toBe(a.textContent); // mid-stream truth, any ownership split
+    // Commit: finalize flushes the non-empty thinking block to engine-
+    // canonical stamped bytes -- both postures end byte-identical modulo
+    // the join-whitespace the two append routes differ by.
+    perToken.mgr.finalizeAssistant();
+    merged.mgr.finalizeAssistant();
     expect(b.innerHTML.replace(/\n/g, "")).toBe(a.innerHTML.replace(/\n/g, ""));
     expect(b.querySelector("code")!.textContent).toBe("code");
     expect(b.querySelector("em")!.textContent).toBe("more");
@@ -4525,10 +4563,12 @@ describe("user prompt row as a mount (slice 6b)", () => {
 
 describe("assistant row shell (slice 8: mounted shell, untouched md engine)", () => {
   // The row is a mount (host chrome + a CLASSLESS wrapper + the engine's
-  // md host as a childless div); the markdown engine (updateMdDom /
-  // renderFileLinkedMd / data-block-index / kickFences) keeps writing into
-  // that div exactly as the imperative row had it. Pins: node identity
-  // across the finalize toggle, mount-level drops on the reset/cut paths.
+  // md host as a childless div); the markdown engine (updateMdDom driving
+  // md-tail.tsx / renderFileLinkedMd / data-block-index / kickFences) keeps
+  // writing into that div -- the ROW diff has no slots there. Pins: the
+  // engine's ownership split mid-stream (stamped prefix + .md-tail JSX
+  // suffix), node identity across growth frames, canonical engine bytes at
+  // the finalize flush, mount-level drops on the reset/cut paths.
   it("the streaming shell is host > div > div.content.md-content, engine blocks under it", () => {
     ml.handleStreamingChunk({ content: "first paragraph\n\nsecond tail" });
     const row = container.querySelector(".message.assistant.streaming") as HTMLElement;
@@ -4540,21 +4580,29 @@ describe("assistant row shell (slice 8: mounted shell, untouched md engine)", ()
     expect(wrapper.children).toHaveLength(1);
     const md = wrapper.children[0] as HTMLElement;
     expect(md.className).toBe("content md-content");
-    // CHILDLESS means NO stray JSX child -- caught HERE, not downstream
-    // through whichever exact-text pin happens to read the residue. The
-    // literal `childNodes === children` cannot apply mid-stream: the
-    // engine's blessed join whitespace ("\n" from the block-join
-    // innerHTML) sits BETWEEN painted blocks. A JSX child, if the host
-    // ever grows one, lands FIRST (the mount paints before the engine
-    // appends) -- so head and tail pin the seam:
+    // CHILDLESS means NO stray JSX child of the HOST -- caught HERE, not
+    // downstream through whichever exact-text pin happens to read the
+    // residue. Mid-stream the host's one JSX-bearing child is the ENGINE's
+    // own tail mount (md-tail.tsx appends the .md-tail wrapper; the row
+    // diff still has no slots in this div). The literal `childNodes ===
+    // children` cannot apply mid-stream anyway: the engine's blessed join
+    // whitespace ("\n" from the block-join innerHTML) sits BETWEEN painted
+    // blocks. Head and tail pin the seam:
     expect(md.firstChild).toBe(md.children[0] ?? null);
     // (the fake DOM has no `lastChild` getter; index childNodes directly)
     expect(md.childNodes[md.childNodes.length - 1]).toBe(md.children[md.children.length - 1]);
-    // The engine's nodes live inside the childless host and wear their
-    // indices -- they are NOT diff entries (the diff never sees them).
-    expect([...md.children].map((el) => (el as HTMLElement).dataset.blockIndex)).toEqual(["0", "1"]);
-    // Committed rows share the exact shell, born without `streaming`.
+    // The streamed blocks live INSIDE the tail wrapper and wear NO indices
+    // -- data-block-index is engine-ownership's mark and the removal loop's
+    // address space; mount nodes must never answer it.
+    const tail = md.querySelector(".md-tail") as HTMLElement;
+    expect(tail).toBeTruthy();
+    expect([...tail.children].map((el) => el.tagName)).toEqual(["P", "P"]);
+    expect(tail.querySelector("[data-block-index]")).toBeNull();
+    // The finalize flush canonicalizes: committed hosts wear engine-owned,
+    // stamped blocks and NO wrapper (styles.css reads .md-content's kids).
     ml.finalizeAssistant({ ts: Date.parse("2026-11-20T09:00:00.000Z") });
+    expect(md.querySelector(".md-tail")).toBeNull();
+    expect([...md.children].map((el) => (el as HTMLElement).dataset.blockIndex)).toEqual(["0", "1"]);
     ml.handleAssistantMessage({ content: "committed body", ts: Date.parse("2026-11-20T09:01:00.000Z") });
     const done = container.querySelectorAll(".message.assistant")[1] as HTMLElement;
     expect(done.classList.contains("streaming")).toBe(false);
@@ -4570,23 +4618,29 @@ describe("assistant row shell (slice 8: mounted shell, untouched md engine)", ()
     expect(done.querySelector(".content.md-content")!.textContent).toContain("committed body");
   });
 
-  it("finalize drops `streaming` with the streamed blocks left the SAME nodes (identity, indices intact)", () => {
-    ml.handleStreamingChunk({ content: "first paragraph\n\nsecond tail" });
+  it("finalize commits the streamed tail as engine-canonical nodes (identity is a mid-stream property)", () => {
+    ml.handleStreamingChunk({ content: "first paragraph" });
     const row = container.querySelector(".message.assistant.streaming") as HTMLElement;
     const md = row.querySelector(".content.md-content")!;
-    const before = [...md.children] as HTMLElement[];
-    expect(before).toHaveLength(2);
+    const p = (md.querySelector(".md-tail") as HTMLElement).children[0] as HTMLElement;
+    expect(p.tagName).toBe("P");
+    ml.handleStreamingChunk({ content: " still growing" });
+    // Mid-stream the keyed tail patch keeps the element: the same node,
+    // text written into it, never re-parsed. THIS is where the streamed-
+    // block identity lives: a growth frame does not rebuild blocks.
+    expect((md.querySelector(".md-tail") as HTMLElement).children[0]).toBe(p);
     ml.finalizeAssistant({ ts: Date.parse("2026-11-20T09:00:00.000Z") });
     expect(row.classList.contains("streaming")).toBe(false);
     expect(row.classList.contains("assistant")).toBe(true);
-    // NOT just equal markup: the same element objects, indices and all.
-    // A finalize that re-parsed, re-rendered or rebound the md host would
-    // hand back fresh nodes here.
+    // The commit CANONICALIZES: the flush lands the block as an engine-owned
+    // stamped node (a deliberate one-time rebuild at the commit boundary),
+    // and no .md-tail wrapper survives into a committed row.
     const after = [...md.children] as HTMLElement[];
-    expect(after).toHaveLength(2);
-    expect(after[0]).toBe(before[0]);
-    expect(after[1]).toBe(before[1]);
-    expect(after.map((el) => el.dataset.blockIndex)).toEqual(["0", "1"]);
+    expect(after).toHaveLength(1);
+    expect(after[0]!.tagName).toBe("P");
+    expect(after[0]!.dataset.blockIndex).toBe("0");
+    expect(after[0]!.textContent).toBe("first paragraph still growing");
+    expect(md.querySelector(".md-tail")).toBeNull();
     // The stream re-arms into a NEW row while the committed one stays put:
     // the toggle is a class write, not a rebuild.
     ml.handleStreamingChunk({ content: "next round" });

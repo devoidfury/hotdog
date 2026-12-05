@@ -21,11 +21,13 @@
 //                         chrome).
 //   stream-rapid-fire     2,000 single-token frames on one growing
 //                         paragraph. The per-frame CURVE is the gate:
-//                         updateMdDom keeps re-rendering the unstable tail,
-//                         so a mutation regression that scales with message
-//                         length surfaces as a RISING perFrameOps. Flat ops
-//                         with rising ms means the growth is string work
-//                         (parser/serialization CPU), not mutation work.
+//                         md-tail.tsx rides the unstable tail in a keyed
+//                         JSX mount, so a steady frame is ONE dataWrite
+//                         (the in-place text patch); a mutation regression
+//                         (e.g. an engine fallback creeping back into the
+//                         steady path) surfaces as a RISING perFrameOps.
+//                         Flat ops with rising ms means the growth is
+//                         string work (parser CPU), not mutation work.
 //   tool-preview-storm    a streamingToolCall delta storm across two wire
 //                         slots; one bubble per slot by contract (see
 //                         StreamingToolCallMessage), so every mutation must
@@ -581,7 +583,7 @@ run("message-list conversion bench (BENCH=1)", () => {
       [
       "renderLogEntries drives input/prompt/llm/tool_result/compaction only; command-result, task-progress, error and system-notice kinds have no cold-log source and ride the public handlers in the live-shapes-tail window (public handlers only, still).",
         "Row add/remove mutations land in outsideRows.container BY RULE (they mutate the container); each row's build + content ops are attributed to it, including builds that start detached (chains resolve at window end).",
-        "detachedUnresolved is ZERO here: the cold path writes innerHTML directly onto row-owned content divs (attached later, so they resolve to their rows). The wrapper-div parse scaffold only exists on the STREAMING path (updateMdDom) -- see stream-rapid-fire.",
+        "detachedUnresolved is ZERO here: the cold path writes innerHTML directly onto row-owned content divs (attached later, so they resolve to their rows). The streaming path's wrapper-div parse scaffold now exists only in md-tail engine-FALLBACK regions (tables, loaded-lang fences, file: routing) and in the one commit flush -- see stream-rapid-fire.",
       ],
       driveCold,
       (rep) => ({
@@ -597,11 +599,11 @@ run("message-list conversion bench (BENCH=1)", () => {
     results["stream-rapid-fire"] = runScenario(
       "stream-rapid-fire",
       [
-        "Single growing paragraph: the unstable tail re-renders per frame (updateMdDom removes + reparses the last block); perFrameOps/perFrameMs are the curve. BASELINE FINDING: per-frame MUTATIONS are flat (~10/frame from frame 2 onward; frame 1 carries row creation) while per-frame ms grows LINEARLY with message length -- the growth is parser + innerHTML-serialization CPU on the rebuilt tail, not mutation volume. A mutation regression that scales with message length would surface as a rising perFrameOps.",
-        "Roughly 60% of the total mutations (12,006 of 20,090 at 2,000 frames; ~6 of the ~10 ops per frame) sit in outsideRows.detachedUnresolved: EVERY frame rebuilds the block in a fresh wrapper div (createElement wrapper + innerHTML parse into it + root appends into it), and the previous frame's block is removed before the run ends, so its build ops never anchor under the container. That is per-frame rebuild churn the mount-based diff should delete outright; its per-frame share is a direct conversion-target metric, and it is reported visible, not hidden in a total.",
-        "finalizeAssistant (full end meta: ts/durationMs/ctx/callMs) and streamReset run AFTER the frames and are reported in tail, separate from the curve. post-finalize-chunks exists so streamReset is measured against a row that has content (the reset drops it uncommitted: 1 container-level remove).",
+        "Single growing paragraph: md-tail.tsx rides the unstable tail in a keyed JSX mount. CURRENT (md-tail run): perFrameOps is FLAT AT 1 from frame 2 onward -- the steady frame is a single dataWrite, the in-place DomText.data patch of the growing paragraph; frame 1 carries row + wrapper creation (15 ops). A mutation regression (an engine fallback creeping into the steady path, a rebuild per frame) surfaces as a RISING or >1 perFrameOps.",
+        "HISTORY (HEAD baseline): 12,006 of 20,090 mutations (~6 of the ~10 ops per frame) sat in outsideRows.detachedUnresolved -- every frame rebuilt the block in a fresh wrapper div and removed the previous frame's before the run ended, so its build ops never anchored. The tail mount deleted that churn: detachedUnresolved is now the 17-op TAIL residue (the commit flush's single innerHTML parse + the finalize/reset churn), per-frame detached cost 0.",
+        "finalizeAssistant (full end meta: ts/durationMs/ctx/callMs) and streamReset run AFTER the frames and are reported in tail, separate from the curve. finalize now carries the flush-to-engine rebuild (~67 ops here): the tail's range parsed once and swapped for stamped engine nodes, so a committed row wears canonical bytes and no .md-tail wrapper. post-finalize-chunks exists so streamReset is measured against a row that has content (the reset drops it uncommitted: 1 container-level remove).",
         "curve.frames[i] covers window frame-i (i = 0-based). sampled carries the per-op breakdown at frames 25/100/250/500/1000/1500/2000; firstFrame carries the row-creation spike.",
-        "Under the 8-op ledger (dataWrite, index 7) the curve is UNCHANGED from the 7-op artifact: 10/frame flat, and the whole run records only a handful of data writes (the footer bar's text children at finalize). WHY: the streaming tail's text is materialized by the fake DOM's innerHTML parser, which already tallies its cost as the removals + appendChild of the parse -- it never calls createTextNode, and it never patches DomText.data. Counting the parser's text nodes as dataWrite too would charge the same slot twice (see the dom.test.ts pins), so the audit's expected ~+1/frame landed as ~0/frame here. The path dataWrite actually exposes is the mount's (preview bubble: 1 birth + 1 patch per frame per slot).",
+        "OPS-LEDGER NOTE: the dataWrite slot (index 7) now IS the streaming path -- the flat 1/frame is the tail mount's in-place text patch (client.ts DomText.data write). HEAD's innerHTML-rebuild route never touched data (the fake-DOM parser tallied its text as the parse's removals/appendChild instead), which is exactly why this ledger slot was added and why comparisons across the conversion read by op NAME, never by total.",
       ],
       driveStream,
       (rep) => {
@@ -663,7 +665,7 @@ run("message-list conversion bench (BENCH=1)", () => {
     results["sibling-isolation"] = runScenario(
       "sibling-isolation",
       [
-        "The committed rows are snapshotted after committed-setup; leak = any mutation attributed to one of their subtrees during the stream-chunks / tool-preview / reasoning windows. Expected baseline: zero; the actual number is reported either way (an imperative leak is a finding, not a flake).",
+        "The committed rows are snapshotted after committed-setup; leak = any mutation attributed to one of their subtrees during the stream-chunks / tool-preview / reasoning windows. Expected baseline: zero; the actual number is reported either way (an imperative leak is a finding, not a flake). HISTORY: HEAD carried 294 detachedUnresolved ops in this scenario (per-frame wrapper scaffold builds dropped before the window closed); the md-tail mount makes detachedUnresolved AND the during-stream leak zero -- the stream windows touch only the live row.",
         "perRow shows every row INCLUDING the committed ones with their setup-time ops; extras.leak isolates the stream-window attribution, which is the number that must stay zero.",
       ],
       driveSiblings,
@@ -703,7 +705,7 @@ run("message-list conversion bench (BENCH=1)", () => {
     results["commit-path"] = runScenario(
       "commit-path",
       [
-        "commit-with-meta: streaming row -> finalizeAssistant({ts,durationMs,ctx,callMs}); expect the closing row (streaming class off) + one fresh footer bar + the container row-adds, nothing else.",
+        "commit-with-meta: streaming row -> finalizeAssistant({ts,durationMs,ctx,callMs}); expect the closing row (streaming class off) + one fresh footer bar + the container row-adds, nothing else -- plus, since md-tail, the flush-to-engine rebuild of the streamed range (one innerHTML parse + node swap: the price of a committed row wearing canonical engine bytes with no .md-tail wrapper).",
         "ws-turn-end: the lastBar path (message-list.ts:688, :741) attaches the turn total to the PREVIOUS row's bar through that bar's own controller re-render (setWorked, rows/footer-row.tsx) -- cross-row state the conversion had to model explicitly.",
         "The ws-turn-end container op is NOT a row touch: the transient Thinking row legitimately re-appears when the tool round closes (handleToolResult drops streamedVisible while the turn is still working) and is removed on the turn's idle edge; the three thinking-live buckets in perRow are that lifecycle, recorded honestly.",
       ],

@@ -9,8 +9,9 @@ import {
   type FeedResult,
   type MdDocument,
 } from "@utils/md-parser.ts";
-import { renderFileLinkedMd, renderFileLinkedBlocks } from "./file-links.ts";
+import { renderFileLinkedMd } from "./file-links.ts";
 import { mdFenceLangs } from "./md-fences.ts";
+import { mdTailFor } from "./md-tail.tsx";
 import { kickLangs } from "../syntax-load.ts";
 import { toolContentMeta, toolContentMetaAll, toolContentText, wrapperContentText, splitFileIncludes } from "@utils/tool-content.ts";
 import { ctxByIndex, deriveCallDurationsByIndex, parseEntryTs, turnFinalDurationsByIndex, type CtxUsage } from "@utils/session-turns.ts";
@@ -389,6 +390,10 @@ function rerenderMdTree(div: HTMLElement): void {
   Array.from(div.children).forEach((el, i) => {
     (el as HTMLElement).dataset.blockIndex = String(i);
   });
+  // The wipe took the streaming tail's wrapper with it: mark every block
+  // engine-owned and tear down the mount the wipe stranded (its nodes died
+  // with the innerHTML; the Mounted did not).
+  mdTailFor(div).resetFullPaint(div, tree);
 }
 
 function kickFences(tree: MdDocument, div: HTMLElement): void {
@@ -612,6 +617,74 @@ export function createMessageList(
   let streamingBlockCount = 0;
   let thinkingBlockCount = 0;
 
+  // ── Streaming frame coalescing ───────────────────────────────────────────
+  // WS chunk events arrive faster than the display can use them: bytes
+  // buffer and the (feed -> suffix-diff -> follow-scroll) pipeline applies
+  // at most ONCE per animation frame -- fewer whole-buffer parses, fewer
+  // layout invalidations, and one follow-scroll geometry read per frame
+  // instead of one per chunk. Every other handler that reads or commits a
+  // row flushes first, so wire order holds: buffered bytes always land
+  // above the frame that follows them. With no rAF (headless tests,
+  // non-browser hosts) the pipeline runs synchronously -- the
+  // pre-coalescing shape, which the whole existing streaming suite pins.
+  let pendingText = "";
+  let pendingReasoning = "";
+  let flushScheduled = false;
+
+  function scheduleFrameFlush(): void {
+    if (flushScheduled) return;
+    flushScheduled = true;
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => flushStreamingFrames());
+    } else {
+      flushStreamingFrames();
+    }
+  }
+
+  function flushStreamingFrames(): void {
+    flushScheduled = false;
+    const reasoning = pendingReasoning;
+    const text = pendingText;
+    if (reasoning === "" && text === "") return;
+    pendingReasoning = "";
+    pendingText = "";
+    // Reasoning first: a transition frame can carry the last reasoning bytes
+    // with the first text bytes, and the WS painted the thinking block above
+    // the assistant row -- flush order keeps that placement when both lanes
+    // are born in the same frame.
+    if (reasoning !== "") applyReasoningBytes(reasoning);
+    if (text !== "") applyTextBytes(text);
+    scrollBottom();
+  }
+
+  /** Feed buffered text bytes through the streaming engine into the live row. */
+  function applyTextBytes(text: string): void {
+    const row = ensureAssistantRow();
+    // The engine's exclusive target: the childless md host captured by the
+    // row's once-per-row ref (HEAD read it per frame through
+    // `el.querySelector(".content")` -- same node, one lookup saved).
+    const contentDiv = row.mdHost;
+    if (!streamingParser) {
+      streamingParser = createStreamingParser();
+    }
+    const result = streamingParser.feed(text);
+    if (DEBUG) dbg("applyTextBytes", { stableFrom: result.stableFrom, treeBlocks: result.tree.children.length });
+    updateMdDom(contentDiv, result, { count: streamingBlockCount });
+    streamingBlockCount = result.tree.children.length;
+  }
+
+  /** Feed buffered reasoning bytes into the thinking block. */
+  function applyReasoningBytes(text: string): void {
+    const el = ensureThinkingEl();
+    if (!thinkingParser) {
+      thinkingParser = createStreamingParser();
+    }
+    const result = thinkingParser.feed(text);
+    if (DEBUG) dbg("applyReasoningBytes", { stableFrom: result.stableFrom, treeBlocks: result.tree.children.length });
+    updateMdDom(el, result, { count: thinkingBlockCount });
+    thinkingBlockCount = result.tree.children.length;
+  }
+
   // Raw markdown of the in-flight streaming row: the footer's copy source.
   // The DOM holds rendered blocks; the copy button must hand out the wire text.
   let currentAssistantRaw = "";
@@ -669,6 +742,9 @@ export function createMessageList(
    * that commit, never a per-delta update.
    */
   function noteWorking(active: boolean): void {
+    // Turn boundaries commit: buffered bytes belong to the call that ran,
+    // not the one opening (or the row closing).
+    flushStreamingFrames();
     if (active) {
       if (workingBaseline && turnStartMs === null) turnStartMs = Date.now();
       workingBaseline = true;
@@ -753,6 +829,10 @@ export function createMessageList(
   }
 
   function handleStreamingToolCall({ index, name, args, delta }: StreamingToolCallMessage): void {
+    // A fresh bubble APPENDS to the container: buffered text arrived before
+    // it on the wire, so it must land above -- un-flushed, the assistant row
+    // would be born BELOW its own preview at frame time.
+    flushStreamingFrames();
     // The preview bubble is the visible activity now: the row retires.
     noteVisibleOutput(true);
     // Preview bytes by posture (self-describing frame, see
@@ -839,6 +919,9 @@ export function createMessageList(
    * blocks actually appear.
    */
   function setHideThinking(v: boolean): void {
+    // The re-derive below reads the thinking block's content: land buffered
+    // reasoning bytes first so the row decision sees the truth.
+    flushStreamingFrames();
     hideThinkingValue = v;
     // forEach (not a for..of spread): NodeList iteration needs dom.iterable,
     // which the src build does not pull in.
@@ -856,12 +939,17 @@ export function createMessageList(
 
   /**
    * Incrementally update a content div's DOM from a streaming feed result.
-   * Only re-renders blocks from `stableFrom` onward, leaving the stable
-   * prefix untouched so the browser doesn't reflow the entire message.
+   * The per-host MdTail (md-tail.tsx) does the work: stable-prefix blocks
+   * stay engine-owned (stamped, before the tail anchor), the unstable suffix
+   * rides a keyed JSX mount -- a growing paragraph costs roughly one text
+   * patch per frame instead of a wrapper-div innerHTML rebuild per block --
+   * and regions JSX cannot mirror byte-exactly (tables, fences a loaded
+   * tokenizer colors, file: link routing) fall back to the engine route.
+   * finalizeAssistant canonicalizes through flushToEngine, so committed rows
+   * wear the engine's stamped bytes exactly as before.
    *
-   * @param contentDiv — The target .content div
-   * @param result — The FeedResult from StreamingMdParser.feed()
-   * @param blockCountRef — Mutable ref tracking current rendered block count
+   * @param blockCountRef — Vestigial mirror of tree.children.length for the
+   *   dbg lines; real ownership state lives in MdTail.liveCount.
    */
   function updateMdDom(
     contentDiv: HTMLDivElement,
@@ -870,58 +958,21 @@ export function createMessageList(
   ): void {
     const { tree, stableFrom } = result;
     const totalBlocks = tree.children.length;
-
-    const effectiveStable = Math.min(stableFrom, blockCountRef.count);
-
-    dbg("updateMdDom", {
+    const tail = mdTailFor(contentDiv);
+    if (DEBUG) dbg("updateMdDom", {
       stableFrom,
-      prevBlockCount: blockCountRef.count,
+      prevLiveCount: tail.liveCount,
       totalBlocks,
-      effectiveStable,
-      willRemove: blockCountRef.count - effectiveStable,
-      willRender: Math.max(0, totalBlocks - effectiveStable),
     });
     dbgTree("updateMdDom tree", tree);
 
-    let removed = 0;
-    for (let i = effectiveStable; i < blockCountRef.count; i++) {
-      const el = contentDiv.querySelector(`[data-block-index="${i}"]`);
-      if (el) { el.remove(); removed++; }
-    }
-
-    let rendered = 0;
-    if (effectiveStable < totalBlocks) {
-      const html = renderFileLinkedBlocks(tree, effectiveStable);
-      const fragment = document.createDocumentFragment();
-      const wrapper = document.createElement("div");
-      wrapper.innerHTML = html;
-      while (wrapper.firstChild) {
-        fragment.appendChild(wrapper.firstChild);
-      }
-
-      // Index each block so future diffs can target it.
-      const newStart = effectiveStable;
-      const children = Array.from(fragment.children);
-      for (let i = 0; i < children.length; i++) {
-        (children[i] as HTMLElement).dataset.blockIndex = String(newStart + i);
-      }
-
-      contentDiv.appendChild(fragment);
-      rendered = children.length;
-      blockCountRef.count = newStart + children.length;
-    }
-    // Always sync the count to the actual tree size so that when the
-    // tree shrinks (e.g. paragraph + unclosed code block → single code
-    // block on closing fence), subsequent diffs use the correct baseline.
+    tail.apply(contentDiv, result);
     blockCountRef.count = totalBlocks;
 
     // Lazy fences: remember the newest tree for this div and kick any fence
     // lang that just rendered plain; a landing repaints the whole div from
-    // it (updateMdDom re-stamps the block indices, so the diff keeps
-    // addressing rows after the repaint).
+    // it (rerenderMdTree re-stamps and hands the tail its new ownership).
     kickFences(tree, contentDiv);
-
-    dbg("updateMdDom done", { removed, rendered, finalBlockCount: totalBlocks });
   }
 
   // ── Images ────────────────────────────────────────────────────────────────
@@ -1068,15 +1119,33 @@ export function createMessageList(
    *  transcript from repainting committed rows), and the chip itself is
    *  the offering row's own tree to patch. */
   function refreshRetryAffordance(): void {
-    const all = rows();
-    const last = all[all.length - 1];
-    const eligible =
+    // The tail answers the eligibility question, so read the tail: appendRow
+    // runs this on EVERY append, and materializing every row (rows()) just to
+    // ask "is the last one a run-error" makes each append O(n) and a reconnect
+    // replay burst O(n^2). The children-index walk stays (no sibling API on
+    // opaque handles); nearestPromptRow remains the click-time route.
+    const kids = (container as unknown as { children?: ArrayLike<HTMLElement> }).children;
+    const last = kids !== undefined && kids.length > 0 ? kids[kids.length - 1] : undefined;
+    let target: CommandResultRow | null = null;
+    if (
       last !== undefined &&
       last.classList.contains("run-error") &&
       editAffordances &&
-      !workingValue &&
-      nearestPromptRow(all, last) !== null;
-    const target = eligible ? commandRows.get(last) ?? null : null;
+      !workingValue
+    ) {
+      // Live candidate: an addressable prompt must sit above it. Walk children
+      // indexes, stopping at the first id-bearing user row.
+      const candidate = commandRows.get(last) ?? null;
+      if (candidate !== null && kids !== undefined) {
+        for (let i = kids.length - 2; i >= 0; i--) {
+          const el = kids[i]!;
+          if (el.classList.contains("user") && el.dataset.clientMessageId) {
+            target = candidate;
+            break;
+          }
+        }
+      }
+    }
     if (target === retryOfferedRow) return;
     // Retire the old holder; a controller whose row a cut already took
     // down silently ignores the word (its teardown marked it dead).
@@ -1158,6 +1227,9 @@ export function createMessageList(
   }
 
   function handleUserMessage({ content, images, files, clientMessageId, queued, droppedAttachments }: UserMessage): void {
+    // A new prompt interrupts: anything still streaming lands BEFORE the
+    // finalize below reads the row (and above this message, wire-order true).
+    flushStreamingFrames();
     // Ack for a queued row: settle it in place -- same bytes, no duplicate.
     // The controller re-renders its own tree (note slot -> placeholder
     // inside the row host) and drops the host's `queued` class; position and
@@ -1222,6 +1294,7 @@ export function createMessageList(
     const row = mountAssistantRow(rowMounts, false);
     const tree = parseMarkdown(content);
     row.mdHost.innerHTML = renderFileLinkedMd(tree);
+    mdTailFor(row.mdHost).resetFullPaint(row.mdHost, tree);
     kickFences(tree, row.mdHost);
     // Replay frames carry the log's ts/duration/ctx and the per-call ms
     // (recorded first, else marked derived); frames without a trustworthy
@@ -1237,6 +1310,9 @@ export function createMessageList(
     // If we've had tool calls since the last assistant message, start a new
     // assistant element so tool calls appear sequentially before the final text.
     if (hasToolCallsSinceLastAssistant) {
+      // A commit boundary: bytes still buffered belong to the row that just
+      // closed, so they land before the finalize reads the row's content.
+      flushStreamingFrames();
       // The previous row committed when the model stopped to call tools -- a
       // completed message (log-replay parity) -- but mid-turn: the turn's
       // duration is unknowable until it closes, so the footer omits it. The
@@ -1248,23 +1324,13 @@ export function createMessageList(
       finalizeAssistant({ ts: Date.now(), ctx: lastTurnCtx, callMs: lastTurnCallMs });
       hasToolCallsSinceLastAssistant = false;
     }
-    const row = ensureAssistantRow();
-    // The engine's exclusive target: the childless md host captured by the
-    // row's once-per-row ref (HEAD read it per frame through
-    // `el.querySelector(".content")` -- same node, one lookup saved).
-    const contentDiv = row.mdHost;
-
-    if (!streamingParser) {
-      streamingParser = createStreamingParser();
-    }
-
+    // The footer's copy source accumulates at ARRIVAL (raw is wire truth);
+    // the render lands on the next frame flush, and every commit path flushes
+    // before reading, so the footer can never copy bytes its row lacks.
     currentAssistantRaw += content;
-    dbg("handleStreamingChunk", { chunkLen: content.length, chunkPreview: content.slice(0, 60).replace(/\n/g, "\\n"), prevBlockCount: streamingBlockCount });
-    const result = streamingParser.feed(content);
-    dbg("handleStreamingChunk after feed", { stableFrom: result.stableFrom, treeBlocks: result.tree.children.length });
-    updateMdDom(contentDiv, result, { count: streamingBlockCount });
-    streamingBlockCount = result.tree.children.length;
-    scrollBottom();
+    if (DEBUG) dbg("handleStreamingChunk", { chunkLen: content.length, chunkPreview: content.slice(0, 60).replace(/\n/g, "\\n"), prevBlockCount: streamingBlockCount });
+    pendingText += content;
+    scheduleFrameFlush();
   }
 
   function handleStreamingReasoningChunk({ content }: StreamingChunk): void {
@@ -1272,18 +1338,9 @@ export function createMessageList(
     // the per-browser hideThinking preference the block renders nothing, so
     // the row stays up: hidden bytes are not activity the user can see.
     if (!hideThinkingValue) noteVisibleOutput(false);
-    const el = ensureThinkingEl();
-
-    if (!thinkingParser) {
-      thinkingParser = createStreamingParser();
-    }
-
-    dbg("handleStreamingReasoningChunk", { chunkLen: content.length, chunkPreview: content.slice(0, 60).replace(/\n/g, "\\n"), prevBlockCount: thinkingBlockCount });
-    const result = thinkingParser.feed(content);
-    dbg("handleStreamingReasoningChunk after feed", { stableFrom: result.stableFrom, treeBlocks: result.tree.children.length });
-    updateMdDom(el, result, { count: thinkingBlockCount });
-    thinkingBlockCount = result.tree.children.length;
-    scrollBottom();
+    if (DEBUG) dbg("handleStreamingReasoningChunk", { chunkLen: content.length, chunkPreview: content.slice(0, 60).replace(/\n/g, "\\n"), prevBlockCount: thinkingBlockCount });
+    pendingReasoning += content;
+    scheduleFrameFlush();
   }
 
   /**
@@ -1313,6 +1370,10 @@ export function createMessageList(
     currentThinkingEl = null;
     hasToolCallsSinceLastAssistant = false;
     usageAwaitingBar = false;
+    // Buffered bytes belong to the dead attempt: DROP them (a flush into the
+    // post-reset state would resurrect a phantom row for discarded text).
+    pendingText = "";
+    pendingReasoning = "";
     streamingParser = null;
     thinkingParser = null;
     streamingBlockCount = 0;
@@ -1329,10 +1390,17 @@ export function createMessageList(
   }
 
   function handleThinking({ content }: ThinkingMessage): void {
+    // The committed thinking block is a FULL repaint: buffered reasoning
+    // bytes precede it on the wire and must flow through the streaming lane
+    // first, never be silently overwritten by the paint.
+    flushStreamingFrames();
     if (!hideThinkingValue) noteVisibleOutput(false);
     const el = ensureThinkingEl();
     const tree = parseMarkdown(content);
     el.innerHTML = renderFileLinkedMd(tree);
+    // A full repaint strands any streaming tail on this div (bytes streamed
+    // before this commit frame): hand the whole tree to the engine.
+    mdTailFor(el).resetFullPaint(el, tree);
     kickFences(tree, el);
   }
 
@@ -1635,6 +1703,9 @@ export function createMessageList(
   }
 
   function finalizeAssistant(end?: { ts: number; durationMs?: number; ctx?: CtxUsage; callMs?: number }): void {
+    // A commit reads the row's content and hands raw to the footer: buffered
+    // bytes must be in the row first.
+    flushStreamingFrames();
     dbg("finalizeAssistant", { hadAssistant: !!currentAssistantRow, streamingBlockCount, thinkingBlockCount });
     let rowCommitted = false;
     if (currentAssistantRow) {
@@ -1649,6 +1720,13 @@ export function createMessageList(
         // writes the host class and nothing else -- the streamed block
         // nodes stay the same nodes, indices and all (the finalize pin).
         currentAssistantRow.setStreaming(false);
+        // Commit canonicalization: the streamed JSX tail becomes engine-
+        // owned stamped nodes. A committed row wears exactly the bytes a
+        // no-tail paint would have written (styles.css reads .md-content's
+        // children; the .md-tail wrapper never survives into a commit).
+        const mdHost = currentAssistantRow.mdHost;
+        const streamedTree = mdTrees.get(mdHost);
+        if (streamedTree !== undefined) mdTailFor(mdHost).flushToEngine(mdHost, streamedTree);
         // A completed commit (turn end / tool boundary): footer row with the
         // client-clock finish time; the duration segment only when known.
         appendFooterRow(currentAssistantRaw, end ?? {});
@@ -1665,8 +1743,17 @@ export function createMessageList(
       appendFooterRow("", end);
     }
     usageAwaitingBar = false;
-    if (currentThinkingEl && !currentThinkingEl.textContent?.trim()) {
-      currentThinkingEl.remove();
+    if (currentThinkingEl) {
+      if (currentThinkingEl.textContent?.trim()) {
+        // The committed thinking block canonicalizes like the row: the tail
+        // (if any) lands as engine-stamped nodes, not a mounted wrapper.
+        const thinkingTree = mdTrees.get(currentThinkingEl);
+        if (thinkingTree !== undefined) {
+          mdTailFor(currentThinkingEl).flushToEngine(currentThinkingEl, thinkingTree);
+        }
+      } else {
+        currentThinkingEl.remove();
+      }
     }
     currentThinkingEl = null;
     hasToolCallsSinceLastAssistant = false;
@@ -1722,7 +1809,9 @@ export function createMessageList(
     syncJumpButton();
     syncNearTop();
   };
-  container.addEventListener("scroll", onScroll);
+  // Passive: a scroll listener cannot cancel its event, and the hint tells
+  // the browser it never has to wait for this handler before continuing.
+  container.addEventListener("scroll", onScroll, { passive: true });
 
   // ── Jump-to-bottom button ────────────────────────────────────────────────
   // The un-pinned view's affordance: a round chevron docked on the composer
@@ -1811,6 +1900,10 @@ export function createMessageList(
     currentThinkingEl = null;
     destroyToolBlocks();
     hasToolCallsSinceLastAssistant = false;
+    // The view's uncommitted bytes die with the view (no flush: they belong
+    // to the dropped transcript, not the next one).
+    pendingText = "";
+    pendingReasoning = "";
     streamingParser = null;
     thinkingParser = null;
     streamingBlockCount = 0;
@@ -2060,6 +2153,9 @@ export function createMessageList(
   /** See MessageListManager.revealMatch. The seek driver (chat.ts) calls
    *  this after every page lands; a miss means "page older", not "retry". */
   function revealMatch(needle: string): boolean {
+    // Search reads row textContent: buffered bytes must be in the DOM or the
+    // peek would miss text the transcript already holds.
+    flushStreamingFrames();
     if (needle === "") return false;
     const lower = needle.toLowerCase();
     // Guarded: the headless test double for the container may not carry a
@@ -2134,7 +2230,11 @@ export function createMessageList(
     // The manager is dropped after this: no tool block may outlive it with
     // a live mount still waiting for a result, and no row tree may keep its
     // listeners bound through the detached host (unmountAllRows also prunes
-    // the keyed index and runs the rows' teardowns).
+    // the keyed index and runs the rows' teardowns). Buffered chunk bytes
+    // die here too: the container OUTLIVES the chat (app.tsx), so a flush
+    // landing after destroy would paint a phantom row nobody owns.
+    pendingText = "";
+    pendingReasoning = "";
     rowMounts.unmountAllRows();
     destroyToolBlocks();
   }

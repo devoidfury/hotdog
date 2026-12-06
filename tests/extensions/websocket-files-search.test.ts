@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { TMP_PARENT } from "../mocks/io.ts";
 import { MAX_IGNORE_FILE_BYTES } from "@utils/file-search.ts";
 import { routeMessage } from "@extensions/websocket/message-routing.ts";
+import { MAX_SEARCH_QUERY_CHARS } from "@extensions/websocket/constants.ts";
 import {
   C2S,
   S2C,
@@ -780,5 +781,53 @@ describe("searchFiles oversized ignore files", () => {
     writeIgnore("needle/\n"); // control: the same rule in-size still hides it
     const hidden = await search("dossier", coreNoise);
     expect(hidden.matches).toEqual([]);
+  });
+});
+
+// ── Query clamp (MAX_SEARCH_QUERY_CHARS) ────────────────────────────────────
+
+describe("searchFiles query clamp", () => {
+  const ROOT_LONG = join(TMP, "roots", "longroot");
+  const coreLong = { resolved: { workspaceRoots: [ROOT_LONG] } } as unknown as CoreContext;
+  const D1 = "p".repeat(250);
+  const D2 = "q".repeat(250);
+  const LEAF = "mn".repeat(127); // every "mn"-repeat prefix is a substring of it
+
+  beforeAll(() => {
+    mkdirSync(join(ROOT_LONG, D1, D2), { recursive: true });
+    writeFileSync(join(ROOT_LONG, D1, D2, LEAF), "L\n");
+  });
+
+  it("an oversized query is CLAMPED, not errored: the reply answers on the kept prefix", async () => {
+    // Uncut, the 1000-char tail segment matches NO path segment (the leaf
+    // name is 254 chars). The clamped query keeps D1/D2 plus the first
+    // (MAX_SEARCH_QUERY_CHARS - 502) chars of the tail, which the leaf
+    // contains -- so an answer here pins the slice, and the reply equals
+    // what the kept prefix alone answers.
+    const oversized = `${D1}/${D2}/` + "mn".repeat(500);
+    const r = await search(oversized, coreLong);
+    expect(r.error).toBeUndefined();
+    expect(r.matches).toEqual([{ root: ROOT_LONG, path: join(D1, D2, LEAF) }]);
+    expect("truncated" in r).toBe(false);
+    const sliced = await search(oversized.slice(0, MAX_SEARCH_QUERY_CHARS), coreLong);
+    expect(r.matches).toEqual(sliced.matches);
+  });
+
+  it("clamping is a slice, not a wildcard: an in-cap query still has to match", async () => {
+    const r = await search(`${D1}/${D2}/zz`, coreLong);
+    expect(r.error).toBeUndefined();
+    expect(r.matches).toEqual([]);
+  });
+
+  it("a frame-sized query answers empty and honest", async () => {
+    const r = await search("z".repeat(1024 * 1024), coreLong);
+    expect(r.error).toBeUndefined();
+    expect(r.matches).toEqual([]);
+  });
+
+  it("the empty-query posture is untouched: a long all-whitespace query is still the honest error", async () => {
+    const r = await search(" ".repeat(MAX_SEARCH_QUERY_CHARS * 4), coreLong);
+    expect(typeof r.error).toBe("string");
+    expect("matches" in r).toBe(false);
   });
 });

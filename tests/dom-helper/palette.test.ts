@@ -591,6 +591,28 @@ describe("command palette files mode", () => {
     expect(host.querySelector('[role="status"]')).toBeNull();
   });
 
+  it("an owner swap drops the REPLY and unfreezes the pane (no freeze behind the disarmed timer)", async () => {
+    const { ws } = makeChat();
+    const host = mountPalette();
+    openPalette();
+    await Promise.resolve();
+    replyNames(ws);
+    const input = host.querySelector("#command-palette-input")!;
+    fireInput(input, "@gam");
+    await sleep(SEARCH_DEBOUNCE_MS + 40);
+    const requestId = searchReqs(ws).at(-1)!.requestId;
+    makeChat(); // logout/re-login swap: the reply arrives from the dead owner
+    replySearch(ws, requestId, { matches: [{ root: "/rt", path: "gamma.ts" }] });
+    // Dropped -- but the reply cleared the pane's only unfreeze mechanism
+    // on its way out, so it must land non-loading.
+    expect(paletteAtom()!.files!.loading).toBe(false);
+    expect(rowTexts(host)).toEqual([]); // the stale owner's matches never render
+    expect(host.querySelector('[role="status"]')).toBeNull();
+    // The disarmed timeout also never misreports the old daemon afterwards.
+    await sleep(SEARCH_TIMEOUT_MS + 150);
+    expect(paletteAtom()!.files!.error).toBe(null);
+  });
+
   it("the ignore hint rides ONLY replies that attest ignored", async () => {
     const { ws } = makeChat();
     const host = mountPalette();

@@ -32,6 +32,12 @@ export const DRAIN_SETTLE_MS = 2_000;
 // Cap for client-supplied completion input; nothing legit needs more.
 export const MAX_COMPLETE_LINE = 10_000;
 
+// Cap for a client-supplied searchFiles query: two full NAME_MAX segments
+// plus separators is past any deep quick-open path, and a frame-stuffed
+// query must not buy per-frame matching work. Clamped, never refused
+// (MAX_COMPLETE_LINE posture).
+export const MAX_SEARCH_QUERY_CHARS = 512;
+
 /**
  * Transport frame bound for upgraded sockets -- enforced on the `websocket:`
  * handler of the host's Bun.serve (see webui/server.ts, which applies it;

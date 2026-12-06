@@ -225,7 +225,13 @@ export function onSearchFilesReply(requestId: number | undefined, result: Search
     clearTimeout(timeoutTimer);
     timeoutTimer = null;
   }
-  if (searchOwner !== null && searchOwner !== getChat()) return;
+  if (searchOwner !== null && searchOwner !== getChat()) {
+    // The id is current and its timeout just disarmed, so this dropped
+    // reply is the pane's last word: settle non-loading rather than
+    // strand "Searching..." (the timer branch's swap-drop posture).
+    patchFiles({ loading: false });
+    return;
+  }
   const st = paletteAtom();
   if (!st || paletteMode(st.query) !== "files") return;
   paletteAtom({

@@ -190,6 +190,27 @@ describe("notify one-shot + permission doctrine", () => {
     await settle();
     expect(FakeNotification.asks).toBe(0);
   });
+
+  it("a deferred ask that resolves AFTER the user returned fires nothing", async () => {
+    // The ask rode the hidden edge; the user comes back (sinks cleared)
+    // while the prompt is still open. The late grant must not resurrect a
+    // "Reply complete" into a visible tab -- the moment has passed.
+    doc.hidden = true;
+    announceBoundary("Reply complete");
+    expect(FakeNotification.asks).toBe(1);
+    doc.hidden = false;
+    handleVisibilityChange();
+    await settle();
+    expect(FakeNotification.titles).toEqual([]);
+  });
+
+  it("a deferred ask that resolves while STILL hidden fires the notification", async () => {
+    doc.hidden = true;
+    announceBoundary("Reply complete");
+    await settle();
+    expect(FakeNotification.asks).toBe(1);
+    expect(FakeNotification.titles).toEqual(["Reply complete"]);
+  });
 });
 
 describe("notify clear paths", () => {

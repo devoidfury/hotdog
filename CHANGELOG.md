@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- **websocket - searchFiles query clamp.** The one file-facing C2S with an
+  uncapped string input now slices the query at the seam to
+  `MAX_SEARCH_QUERY_CHARS` (512) before the walk, the MAX_COMPLETE_LINE
+  posture: clamped, never refused -- the kept prefix answers with honest
+  match behavior and the empty-query error stands. A frame-sized query used
+  to buy ~1s of blocking lower+split+per-entry work, repeatable per frame
+  from any authenticated socket.
+
+- **file-search - the lift test has a substring floor.** A query segment
+  lifts an ignored entry by exact segment equality (any length, including a
+  one-character sidecar name) or by case-insensitive substring IN EITHER
+  DIRECTION only from 3 chars up: a single keystroke ("d") used to lift
+  node_modules and spend the whole walk budget inside noise. "nod" still
+  lifts deliberately; equality still lifts whatever it names.
+
+- **webui - a late permission grant never notifies a visible tab.** The
+  deferred `requestPermission()` resolve re-checks `isHidden()` before
+  firing: when the user returns while the prompt sits (the ask was spent
+  hidden, the sinks were cleared), the stale "Reply complete" Notification
+  no longer lands in a tab that can already read it.
+
+- **webui - an owner-dropped searchFiles reply unfreezes the palette.**
+  The drop cleared the pane's only unfreeze mechanism (the search timeout)
+  before returning, so a reply from a swapped-out owner left the files pane
+  on "Searching..." forever; the drop now settles it non-loading, the same
+  posture as the timeout branch's swap-drop.
+
 - **workflows - wait-for cycle rejection in validation.** Validation now models
   the engine's real waits -- every node waits for its dependsOn and data refs, a
   gated producer additionally waits for its judge's verdict, and a judge waits

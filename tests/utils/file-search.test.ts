@@ -248,6 +248,39 @@ describe("seam ignore layer", () => {
     expect(react.ignored).toBe(true);
   });
 
+  it("one- and two-char segments never lift by substring: a keystroke cannot spend the walk budget inside noise", async () => {
+    // These path-match node_modules/vendor segments but name no entry:
+    // the dirs stay skipped and nothing under them rides back.
+    for (const q of ["d", "n", "no", "od", "de", "en"]) {
+      const r = await findIgnoring(q);
+      expect(pathsOf(r).some((p) => p.startsWith("node_modules") || p.startsWith("vendor"))).toBe(false);
+    }
+    const d = await findIgnoring("d");
+    expect(pathsOf(d)).toContain(join("needle", "dossier.txt")); // plain matching still works
+    expect(d.ignored).toBe(true); // skipped, not lifted
+  });
+
+  it("the substring floor is exactly 3: 'nod' lifts, 'no' does not", async () => {
+    const near = await findIgnoring("no");
+    expect(pathsOf(near).some((p) => p.startsWith("node_modules"))).toBe(false);
+    expect(near.ignored).toBe(true);
+    const lifted = await findIgnoring("nod");
+    expect(pathsOf(lifted)).toContain(join("node_modules", "react", "ping.js"));
+  });
+
+  it("exact equality still lifts a one-character name: the floor gates only the substring directions", async () => {
+    const one = join(TMP, "onelit");
+    mkdirSync(join(one, "x"), { recursive: true });
+    writeFileSync(join(one, "x", "in.txt"), "1\n");
+    writeFileSync(IGNORE_FILE, "x/\n"); // no DEFAULT_IGNORE_PATTERNS entry is 1 char, so a sidecar pins it
+    try {
+      const r = await findIgnoring("x", { workspace: new Workspace([one]) });
+      expect(pathsOf(r)).toEqual([join("x", "in.txt")]);
+    } finally {
+      rmSync(one, { recursive: true, force: true });
+    }
+  });
+
   it("a lifted dir is descended whole: nested rules are bypassed below it", async () => {
     // pkg/.gitignore hides "locked"; naming it lifts the dir, and the
     // descent under a lifted dir applies NO ignore check to its children.

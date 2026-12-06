@@ -215,14 +215,23 @@ export async function defaultTopIgnoreLayer(): Promise<(relPath: string) => bool
   return compileGitignore(fileContent, { implicitPatterns: DEFAULT_IGNORE_PATTERNS });
 }
 
+// 3: one- and two-keystroke prefixes ("d", "no", "di", "ou") name nearly
+// every default noise dir; three is the shortest segment that must mean it.
+const MIN_LIFT_SEGMENT = 3;
+
 /** Lift verdict: does the query explicitly address this ignored entry? A
- *  query segment matches the entry's own segment name by case-insensitive
- *  substring IN EITHER DIRECTION: "node_mod" lifts node_modules,
- *  "node_modules" lifts it, plain "react" does not. Lifting is UX, not
- *  security: deny still applies inside a lifted dir. */
+ *  query segment EQUAL to the entry's own segment name always lifts it;
+ *  otherwise only segments of at least MIN_LIFT_SEGMENT chars match by
+ *  case-insensitive substring IN EITHER DIRECTION: "node_mod" lifts
+ *  node_modules and plain "react" does not. Lifting is UX, not security:
+ *  deny still applies inside a lifted dir. */
 function liftedByQuery(querySegments: string[], name: string): boolean {
   const lowered = name.toLowerCase();
-  return querySegments.some((q) => lowered.includes(q) || q.includes(lowered));
+  return querySegments.some(
+    (q) =>
+      q === lowered ||
+      (q.length >= MIN_LIFT_SEGMENT && (lowered.includes(q) || q.includes(lowered))),
+  );
 }
 
 /** A compiled nested `.gitignore` plus its directory's root-relative path

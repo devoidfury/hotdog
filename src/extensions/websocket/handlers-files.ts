@@ -72,6 +72,7 @@ import {
   type ReadFileResultWire,
   type SearchFilesResultWire,
 } from "./protocol.ts";
+import { MAX_SEARCH_QUERY_CHARS } from "./constants.ts";
 import { SessionRegistry } from "./session-registry.ts";
 import type { RouteContext } from "./route-types.ts";
 
@@ -245,7 +246,12 @@ export async function handleSearchFiles(ctx: RouteContext): Promise<void> {
   // so nothing is read for the layer and `ignored` never attests. Anything
   // but boolean false keeps today's walk (wire contract: C2S SEARCH_FILES).
   const ignore = msg.respectIgnores === false ? undefined : await defaultTopIgnoreLayer();
-  await searchPayload(workspaceFor(core), msg.query, ignore)
+  // A frame-sized query is stuffing, not a keystroke: clamp at the seam
+  // (MAX_COMPLETE_LINE posture). Non-strings pass through to the seam's
+  // honest empty-query error.
+  const query =
+    typeof msg.query === "string" ? msg.query.slice(0, MAX_SEARCH_QUERY_CHARS) : msg.query;
+  await searchPayload(workspaceFor(core), query, ignore)
     .then((payload) => {
       SessionRegistry.sendSafe(ws, { ...payload, type: S2C.SEARCH_FILES_RESULT, requestId });
     })

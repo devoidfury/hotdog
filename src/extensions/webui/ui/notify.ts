@@ -188,7 +188,10 @@ function fireNotification(text: string): void {
     if (asked && typeof asked.then === "function") {
       asked.then(
         (p) => {
-          if (p === "granted") {
+          // The prompt can outlive the hide: if the user returned before it
+          // resolved, the badge moment already passed (the sinks are
+          // cleared) -- notify only a tab that is STILL hidden.
+          if (p === "granted" && isHidden()) {
             try {
               new Ctor(text);
             } catch {

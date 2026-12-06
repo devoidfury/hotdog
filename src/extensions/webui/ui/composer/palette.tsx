@@ -21,6 +21,7 @@ import { domRef, chatInputEl } from "../dom-refs.ts";
 import { getChat } from "../session.ts";
 import type { CompletionItem } from "../chat/chat-messages.ts";
 import type { SearchFileMatchWire, SearchFilesResultWire } from "@extensions/websocket/protocol.ts";
+import { rankFiles } from "@utils/file-rank.ts";
 import type { JsxChild } from "@utils/jsx";
 
 /** A query starting with this is FILES mode; everything else is commands
@@ -247,44 +248,6 @@ export function onSearchFilesReply(requestId: number | undefined, result: Search
 }
 
 const fileBase = (m: SearchFileMatchWire): string => m.path.split(/[/\\]/).pop() ?? m.path;
-
-/** Ordered-subsequence check: every needle is a substring of SOME haystack
- *  segment with increasing indices. Greedy earliest-match is exact here. */
-function subsequenceMatch(haystack: string[], needles: string[]): boolean {
-  if (needles.length === 0) return true;
-  let i = 0;
-  for (const seg of haystack) {
-    if (seg.includes(needles[i]!)) {
-      i++;
-      if (i === needles.length) return true;
-    }
-  }
-  return false;
-}
-
-/** Client ranking over the server's matches (all of which match the whole
- *  path query): basename hits stay on top. Tier 0: basename starts with the
- *  LAST query segment and the rest of the query matched the dirs above it;
- *  tier 1: basename contains a query segment; tier 2: path segments only;
- *  tier 3: nothing matched. Ties: shallower path, then lexicographic. */
-export function rankFiles(matches: SearchFileMatchWire[], term: string): SearchFileMatchWire[] {
-  const q = term.trim().toLowerCase().split("/").filter((s) => s !== "");
-  const last = q[q.length - 1] ?? "";
-  const score = (m: SearchFileMatchWire): number => {
-    const segs = m.path.toLowerCase().split(/[/\\]/);
-    const base = segs[segs.length - 1] ?? "";
-    if (base.startsWith(last) && subsequenceMatch(segs.slice(0, -1), q.slice(0, -1))) return 0;
-    if (q.some((s) => base.includes(s))) return 1;
-    return subsequenceMatch(segs, q) ? 2 : 3;
-  };
-  const depth = (m: SearchFileMatchWire): number => m.path.split(/[/\\]/).length;
-  return [...matches].sort(
-    (a, b) =>
-      score(a) - score(b) ||
-      depth(a) - depth(b) ||
-      (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
-  );
-}
 
 function openFile(m: SearchFileMatchWire): void {
   const sep = m.root.endsWith("/") || m.root.endsWith("\\") ? "" : "/";

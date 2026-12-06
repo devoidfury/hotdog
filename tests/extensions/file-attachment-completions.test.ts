@@ -1,8 +1,8 @@
 // File-attachment completion on the shared search seam: fuzzy @ matches, the
-// two emit postures, the ignore layer (+ lift-by-query), the respectIgnores
-// opt-out, and the provider cap. Ignores filter suggestions only: an EXPLICIT
-// @reference in submitted text still attaches an ignored path through the
-// input hook.
+// relevance order inside a typed query, the two emit postures, the ignore layer
+// (+ lift-by-query), the respectIgnores opt-out, and the provider cap. Ignores
+// filter suggestions only: an EXPLICIT @reference in submitted text still
+// attaches an ignored path through the input hook.
 
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import fs from "node:fs";
@@ -235,6 +235,50 @@ describe("multi-root completion: values carry the owning root (M1)", () => {
     expect(r).toContain(`@${rootB}/src/`); // narrowing rows must round-trip too
     expect(r).toContain(`@${rootB}/src/onlyb-mod.ts`);
     expect(r).not.toContain("@src/"); // no roots[0] file matches this query
+  });
+});
+
+describe("relevance: a name-prefix hit outranks a mid-name hit, and the dirs follow", () => {
+  // The reported case at fixture scale: "@se" over the hotdog repo led with
+  // evals/control-tokens/ByteDance-Seed-OSS.txt, a DFS walk's first hit on
+  // "se" -- mid-name there, at the START of the name in seed.txt. The walk
+  // still sees "evals/" first.
+  function seedFixture() {
+    const deep = path.join(tmpDir, "evals", "control-tokens", "deep");
+    fs.mkdirSync(deep, { recursive: true });
+    fs.writeFileSync(path.join(deep, "uses.txt"), "u");
+    fs.writeFileSync(path.join(tmpDir, "seed.txt"), "s");
+  }
+
+  it("a name-prefix hit leads a mid-name hit, whatever the walk put first", async () => {
+    seedFixture();
+    const r = values(await completion(ctx("Read @se")));
+    expect(r).toContain("@seed.txt");
+    expect(r).toContain("@evals/control-tokens/deep/uses.txt");
+    expect(r.indexOf("@seed.txt")).toBeLessThan(r.indexOf("@evals/control-tokens/deep/uses.txt"));
+  });
+
+  it("the narrowing dirs follow the ranked files, not the walk", async () => {
+    // Dirs are synthesized while walking the match list, so this pins the
+    // ranking happening BEFORE that synthesis and not only in the file rows.
+    fs.mkdirSync(path.join(tmpDir, "aa", "deep"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "aa", "deep", "uses.txt"), "u");
+    fs.mkdirSync(path.join(tmpDir, "zz"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "zz", "seed.txt"), "s");
+    const r = values(await completion(ctx("Read @se")));
+    expect(r.indexOf("@zz/")).toBeLessThan(r.indexOf("@aa/"));
+  });
+
+  it("the empty posture keeps WALK order: relevance has no term to rank against", async () => {
+    // aa/deep/x.md matches first in the walk but ranks LAST by depth, so a
+    // ranked browse would open on @bb/ instead.
+    fs.mkdirSync(path.join(tmpDir, "aa", "deep"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "aa", "deep", "x.md"), "x");
+    fs.mkdirSync(path.join(tmpDir, "bb"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "bb", "y.md"), "y");
+    fs.writeFileSync(path.join(tmpDir, "z.md"), "z");
+    const r = values(await completion(ctx("Read @")));
+    expect(r[0]).toBe("@aa/");
   });
 });
 

@@ -7,6 +7,7 @@ import {
   searchWorkspace,
   type FileSearchCaps,
 } from "@utils/file-search.ts";
+import { rankFiles } from "@utils/file-rank.ts";
 import type { CompletionContext } from "@core/completion.ts";
 
 function currentWord(ctx: CompletionContext): string {
@@ -52,11 +53,12 @@ function splitWord(word: string, isAttachment: boolean, roots: string[]): { quer
 /**
  * Fuzzy path completion over the shared search seam (utils/file-search.ts):
  * the word is a query against root-relative path TEXT, never a path. A typed
- * query is a SEARCH: matching FILES lead, in walk order, and the ancestor
- * DIRECTORIES of those matches (deduped, ending in "/") fill the rows the
- * files leave. The empty query (the "@" posture) is a BROWSE and leads with
- * the dirs. Values replay the word's spelling ("@", an absolute root prefix,
- * or "./").
+ * query is a SEARCH: matching FILES lead in rankFiles order (a hit on the
+ * file's own name outranks one that only turns up in a directory above it),
+ * and the ancestor DIRECTORIES of those matches (deduped, ending in "/") fill
+ * the rows the files leave. The empty query (the "@" posture) is a BROWSE: it
+ * keeps walk order and leads with the dirs. Values replay the word's spelling
+ * ("@", an absolute root prefix, or "./").
  *
  * Entries with a dot-prefixed segment are never suggested; an explicit @
  * reference in submitted text attaches regardless (the input hook never
@@ -87,10 +89,13 @@ export async function completion(ctx: CompletionContext) {
     if (res.error !== undefined || !res.matches) return [];
 
     const at = isAttachment ? "@" : "";
+    // Ranked BEFORE the dirs are synthesized (the ancestor rows inherit the
+    // files' order), and only for a SEARCH: rankFiles("") re-sorts by depth.
+    const matches = query === "" ? res.matches : rankFiles(res.matches, query);
     const files: string[] = [];
     const dirs: string[] = [];
     const seen = new Set<string>();
-    for (const match of res.matches) {
+    for (const match of matches) {
       const rel = match.path;
       const comps = rel.split("/");
       if (comps.some((c) => c.startsWith("."))) continue;

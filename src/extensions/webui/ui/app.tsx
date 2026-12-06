@@ -1258,6 +1258,7 @@ function App() {
           state={workbenchStore.get()}
           onActivate={(id) => onActivateWorkbenchTab(id)}
           onCloseTab={(id) => onCloseWorkbenchTab(id)}
+          onReorder={(dragId: string, targetId: string) => workbenchStore.move(dragId, targetId)}
           onResizeStart={workbenchPanel.onPointerDown}
           onResizeMove={workbenchPanel.onPointerMove}
           // The three gestures that LAND a size also bump the render's width

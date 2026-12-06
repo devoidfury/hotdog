@@ -6,11 +6,13 @@
 // app.test.tsx's workbench-editor section.
 import { describe, expect, it } from "bun:test";
 import {
+  expandReplacement,
   findMatches,
   indexAtOrAfter,
   replaceAll,
   replaceMatch,
   selectOccurrences,
+  selectionPrefill,
   type FindOptions,
 } from "@extensions/webui/ui/files/editor/editor-find.ts";
 import {
@@ -306,5 +308,159 @@ describe("case-sensitive literal fast path (indexOf walk)", () => {
       [0, 4, 7],
       [0, 8, 11],
     ]);
+  });
+});
+
+describe("expandReplacement: the regex-mode replace template", () => {
+  const RE = { regex: true };
+  /** Expand `repl` against the i-th match of `query` in `lines`. */
+  const expand = (lines: string[], query: string, repl: string, i = 0): string => {
+    const m = okMatches(lines, query, RE)[i]!;
+    return expandReplacement(lines[m.line]!, m, repl, query, opts(RE));
+  };
+
+  it("PIN (owner ruling 2026-12-05): b(.*)d + \"$1b${1}22d\" over \"breaking bad\"", () => {
+    expect(expand(["breaking bad"], "b(.*)d", "$1b${1}22d")).toBe("reaking babreaking ba22d");
+    // ...and the same text through BOTH replace seams.
+    let b = bufferFromContent("breaking bad");
+    b = replaceMatch(b, okMatches(b.lines, "b(.*)d", RE)[0]!, expand(["breaking bad"], "b(.*)d", "$1b${1}22d"), 1000);
+    expect(contentOf(b)).toBe("reaking babreaking ba22d");
+    let c = bufferFromContent("breaking bad");
+    c = replaceAll(
+      c,
+      okMatches(c.lines, "b(.*)d", RE),
+      (m, line) => expandReplacement(line, m, "$1b${1}22d", "b(.*)d", opts(RE)),
+      1000,
+    );
+    expect(contentOf(c)).toBe("reaking babreaking ba22d");
+  });
+
+  it("group refs: $1..$9 and the engine's two-digit rule ($nn first, $n fallback)", () => {
+    expect(expand(["ab"], "(a)(b)", "$2$1")).toBe("ba");
+    expect(expand(["abcdefghijkl"], "(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)", "$12-$1")).toBe("l-a");
+    expect(expand(["ab"], "(a)(b)", "$21")).toBe("b1"); // nn=21 is past the count: $2 expands, "1" rides
+    expect(expand(["ab"], "(a)(b)", "$19")).toBe("a9"); // same shape the other way
+    expect(expand(["ab"], "(a)", "$12")).toBe("a2"); // nn=12 fails, n=1 lands
+  });
+
+  it("braces disambiguate: ${1}22 is group 1 then the LITERAL \"22\"", () => {
+    expect(expand(["ab"], "(a)(b)", "${1}22")).toBe("a22");
+    expect(expand(["ab"], "(a)(b)", "${2}")).toBe("b");
+    expect(expand(["ab"], "(a)(b)", "${1}${2}")).toBe("ab");
+  });
+
+  it("$$, $&, $` and $' ride the match's own span/line", () => {
+    expect(expand(["abc"], "(a)", "$$")).toBe("$");
+    expect(expand(["abc"], "(a)", "$$1")).toBe("$1"); // $$ consumed the dollar; "1" rides literal
+    expect(expand(["abc"], "(b)", "[$&]")).toBe("[b]");
+    expect(expand(["abc"], "(b)", "$`")).toBe("a");
+    expect(expand(["abc"], "(b)", "$'")).toBe("c");
+    expect(expand(["hello world"], "(world)", "$`")).toBe("hello ");
+    // $`/$' see the match's OWN line only (the per-line bound find shares).
+    const m = okMatches(["top", "axb"], "(x)", RE)[0]!;
+    expect(expandReplacement("axb", m, "$`|$'", "(x)", opts(RE))).toBe("a|b");
+  });
+
+  it("unresolvable refs stay literal; an in-range unparticipating group is empty -- as JS", () => {
+    expect(expand(["abc"], "(a)", "$2")).toBe("$2"); // past the group count: verbatim
+    expect(expand(["abc"], "(a)", "$99")).toBe("$99");
+    expect(expand(["abc"], "(a)", "$0")).toBe("$0");
+    expect(expand(["abc"], "(a)", "x$")).toBe("x$");
+    expect(expand(["abc"], "(a)", "$x")).toBe("$x");
+    expect(expand(["abc"], "(a)", "${9}")).toBe("${9}");
+    expect(expand(["abc"], "(a)", "${0}")).toBe("${0}");
+    expect(expand(["abc"], "(a)", "${}")).toBe("${}");
+    expect(expand(["abc"], "(a)", "${01}")).toBe("${01}");
+    expect(expand(["abc"], "(a)", "${1")).toBe("${1");
+    // A group that EXISTS but did not participate: the engine yields the
+    // empty string (only refs past the group count stay literal) -- pinned.
+    expect(expand(["aX"], "(a)(b)?", "$2")).toBe("");
+    expect(expand(["aX"], "(a)(b)?", "[${2}]")).toBe("[]");
+  });
+
+  it("LITERAL mode: $ has no meaning; the replacement rides through untouched", () => {
+    const line = "foo foo";
+    const ms = okMatches([line], "foo"); // default opts: literal, case-insensitive
+    for (const tpl of ["$1", "$&", "$`", "$'", "$$", "${1}", "$"]) {
+      expect(expandReplacement(line, ms[0]!, tpl, "foo", opts())).toBe(tpl);
+    }
+    const b = replaceAll(
+      bufferFromContent(line),
+      ms,
+      (m, l) => expandReplacement(l, m, "$1$&", "foo", opts()),
+      1000,
+    );
+    expect(contentOf(b)).toBe("$1$& $1$&");
+  });
+
+  it("zero-length match: $& is empty and the caret insert still lands", () => {
+    const ms = okMatches(["ab"], "x*", RE);
+    expect(expandReplacement("ab", ms[1]!, "<$&>", "x*", opts(RE))).toBe("<>");
+    let b = bufferFromContent("ab");
+    b = replaceMatch(b, ms[1]!, expandReplacement("ab", ms[1]!, "Q$&", "x*", opts(RE)), 1000);
+    expect(contentOf(b)).toBe("aQb");
+  });
+
+  it("replace-all expands EACH match against its OWN captures; ONE undo step", () => {
+    let b = bufferFromContent("ann: 1\nbob: 22\n");
+    const q = "(\\w+): (\\d+)";
+    const ms = okMatches(b.lines, q, RE);
+    expect(ms.length).toBe(2);
+    b = replaceAll(b, ms, (m, line) => expandReplacement(line, m, "$2-$1-$`", q, opts(RE)), 1000);
+    // different captures per match; $` is the match's own line before-span.
+    expect(contentOf(b)).toBe("1-ann-\n22-bob-\n");
+    expect(b.undo.length).toBe(1);
+    b = undo(b);
+    expect(contentOf(b)).toBe("ann: 1\nbob: 22\n");
+    expect(b.dirty).toBe(false);
+  });
+
+  it("replace-all keeps $`/$' scoped to each match's line and position", () => {
+    let b = bufferFromContent("a-b-c\nz-a-z\n");
+    const q = "(a)";
+    const ms = okMatches(b.lines, q, RE);
+    expect(ms.length).toBe(2);
+    b = replaceAll(b, ms, (m, line) => expandReplacement(line, m, "[$`|$']", q, opts(RE)), 1000);
+    // match 1 (line 0, col 0): before empty, after "-b-c"; match 2 (line 1,
+    // col 2): before "z-", after "-z" -- each gets its OWN line's spans.
+    expect(contentOf(b)).toBe("[|-b-c]-b-c\nz-[z-|-z]-z\n");
+  });
+
+  it("a replace-one whose expansion is ONE char is still its own block step", () => {
+    let b = at("ab", 0, 0);
+    b = insertText(b, "z", { kind: "typing", time: 1000 }); // "zab"
+    const q = "(z)a";
+    const ms = okMatches(b.lines, q, RE);
+    const text = expandReplacement(b.lines[0]!, ms[0]!, "$1", q, opts(RE)); // "z" -- one char
+    expect(text).toBe("z");
+    b = replaceMatch(b, ms[0]!, text, 1000);
+    expect(b.undo.length).toBe(2); // typing step + block replace step, separately
+    expect(contentOf(b)).toBe("zb");
+    b = undo(b);
+    expect(contentOf(b)).toBe("zab");
+  });
+});
+
+describe("selectionPrefill: the find-hotkey prefill rule", () => {
+  const sel = (a: [number, number], b: [number, number]) => ({
+    anchor: { line: a[0], col: a[1] },
+    head: { line: b[0], col: b[1] },
+  });
+
+  it("single-line content rides through VERBATIM (spaces kept); backwards selection too", () => {
+    const lines = ["  sp  ac  ", "next"];
+    expect(selectionPrefill(lines, sel([0, 2], [0, 8]))).toBe("sp  ac");
+    expect(selectionPrefill(lines, sel([0, 8], [0, 2]))).toBe("sp  ac");
+    expect(selectionPrefill(lines, sel([0, 0], [0, 10]))).toBe("  sp  ac  ");
+  });
+
+  it("caret, multi-line and no-selection all say null (the persisted query survives)", () => {
+    expect(selectionPrefill(["abc"], sel([0, 2], [0, 2]))).toBe(null);
+    expect(selectionPrefill(["abc"], sel([0, 0], [0, 0]))).toBe(null);
+    expect(selectionPrefill(["ab", "cd"], sel([0, 1], [1, 1]))).toBe(null);
+    expect(selectionPrefill(["ab", "cd"], sel([0, 2], [1, 0]))).toBe(null);
+    expect(selectionPrefill(["abc"], undefined)).toBe(null);
+    // a slice that comes out empty (columns past the line's end) says null too
+    expect(selectionPrefill([""], sel([0, 0], [0, 3]))).toBe(null);
   });
 });

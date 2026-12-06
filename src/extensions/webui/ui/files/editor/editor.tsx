@@ -117,11 +117,13 @@ import {
   type TextBuffer,
 } from "./editor-buffer.ts";
 import {
+  expandReplacement,
   findMatches,
   indexAtOrAfter,
   replaceAll,
   replaceMatch,
   selectOccurrences,
+  selectionPrefill,
   type FindMatch,
   type FindOptions,
   type FindResult,
@@ -969,6 +971,13 @@ export function FileEditor(p: FileEditorProps): JsxChild {
     act(selectRange(target, { line: m.line, col: m.from }, { line: m.line, col: m.to }));
   };
   const openFind = (): void => {
+    // A NON-EMPTY SINGLE-LINE selection (the primary one) prefills the
+    // query verbatim -- no trim -- and the walk below runs on it; a caret
+    // or a multi-line selection leaves the persisted query EXACTLY as it
+    // was. The seed lands BEFORE findNow: the input and the re-aim walk
+    // both read v.findQuery, so the existing pipeline needs no knowing.
+    const pre = selectionPrefill(buf.lines, buf.sels[buf.primary]);
+    if (pre !== null) v.findQuery = pre;
     v.findOpen = true;
     v.findFocus = "query";
     const found = findNow();
@@ -1011,12 +1020,16 @@ export function FileEditor(p: FileEditorProps): JsxChild {
     const m = found.matches[clampFindCursor(v.findCursor, found.matches.length)]!;
     const repl = v.replEl?.value ?? v.findRepl;
     v.findRepl = repl; // keep the mirror honest (a repaint re-seeds from it)
-    const next = replaceMatch(buf, m, repl, Date.now());
+    // Regex mode: the replacement is a template expanded against THIS
+    // match's captures (literal mode: verbatim, expandReplacement's gate).
+    const text = expandReplacement(buf.lines[m.line] ?? "", m, repl, v.findQuery, findOptsOf(v));
+    const next = replaceMatch(buf, m, text, Date.now());
     const after = findMatches(next.lines, v.findQuery, findOptsOf(v));
     if (after.ok && after.matches.length > 0) {
-      // Advance PAST the replaced span: a replacement that itself matches
-      // the query must not be found (and re-replaced) forever.
-      findGo(next, after.matches, indexAtOrAfter(after.matches, { line: m.line, col: m.from + repl.length }));
+      // Advance PAST the replaced span -- by the EXPANDED text's length,
+      // not the raw template's: a replacement that itself matches the
+      // query must not be found (and re-replaced) forever.
+      findGo(next, after.matches, indexAtOrAfter(after.matches, { line: m.line, col: m.from + text.length }));
       return;
     }
     v.findCursor = 0;
@@ -1028,7 +1041,10 @@ export function FileEditor(p: FileEditorProps): JsxChild {
     const repl = v.replEl?.value ?? v.findRepl;
     v.findRepl = repl;
     v.findCursor = 0;
-    act(replaceAll(buf, found.matches, repl, Date.now()));
+    // Per-match expansion: every occurrence gets the text its OWN captures
+    // yield (two different matches can expand differently); still ONE
+    // block undo step for the whole sweep.
+    act(replaceAll(buf, found.matches, (m, line) => expandReplacement(line, m, repl, v.findQuery, findOptsOf(v)), Date.now()));
   };
   const doSelectAllOccurrences = (): void => {
     const found = findNow();

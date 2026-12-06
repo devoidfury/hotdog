@@ -49,6 +49,12 @@
     - File attachment boxes in chat are syntax-highlighted.
     - Sidebar subagent rows: the label tints by status (accent means moving or needing attention, completed fades, failed reddens), and a "?" pill marks a row waiting on your answer.
     - The Subagents section folds per card: collapsing one session's list no longer collapses the others, and the choice is remembered per session.
+    - Ctrl/Cmd+F prefills the find query from a non-empty single-line selection, verbatim -- a caret or a multi-line selection leaves the running query exactly alone.
+    - Regex replaces expand `$`-references against each match's own captures (`$1`/`$12`, `${1}`, `$&`, `` $` ``, `$'`, `$$`), so replace-all grows every occurrence from its own match; literal mode keeps `$` dead, and both replaces stay one undo step.
+    - Workbench tabs drag-reorder: the dragged tab lands on the target's slot, the files tab is the fixed far-left anchor (never draggable, never a drop target), and the order rides the existing session record.
+    - The tab hover wash covers the whole tab, close-button strip included; the active tab keeps its lifted surface.
+    - A squeezed workbench tab strip floors each tab at 66px: labels ellipsize instead of crushing, and the hover, close, and drop affordances stay reachable.
+    - An inactive workbench tab hides its close button only while the label is actually ellipsizing -- the filename gains the reclaimed width -- and hovering the tab, tabbing into it, or activating it brings the × back.
     - Clicking into a switched-to editor tab no longer jumps the view: the remounted viewport re-plants at its retained scroll position, and click-focus no longer teleports to the parked caret.
 
 **Full Changelog**: https://github.com/devoidfury/hotdog/compare/v0.17.1...main

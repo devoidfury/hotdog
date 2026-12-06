@@ -14,8 +14,16 @@
 // - COLLAPSED UNMOUNTS the panel (returns null): a default-closed pane
 //   costs nothing at rest, and a detached handle cannot be dragged anyway
 //   (the seam's enabled() gate is the second lock).
-// - DRAG-REORDER deferred: the pointer machinery would fight tab-switching
-//   for the same gesture.
+// - DRAG-REORDER ships as HAND-ROLLED HTML5 drag events (draggable +
+//   dragstart/dragover/drop/dragleave/dragend, zero deps): the dragged tab
+//   lands on the target tab's slot (moveTab). NOT pointer events -- the
+//   pointer machinery would fight tab-switching for the same gesture, while
+//   HTML5's built-in movement threshold keeps click-to-activate byte-
+//   identical. The "files" tab is the fixed far-left anchor: never
+//   draggable, never a drop target (dragover un-prevented -> the browser
+//   shows no-drop), and the strip projects it first regardless of store
+//   order. Order rides the persistence codec for free (it serializes
+//   state.tabs in order; the seed re-opens in order).
 // - MOBILE (max-width 768px): the open panel becomes a full-width overlay
 //   and the handle hides -- CSS owns the width there, nothing to drag (the
 //   seam's offsetParent guard agrees); the header toggle is the only entry
@@ -34,6 +42,11 @@
 //   (open + request roots), owning no state of its own. Pinned, the docked
 //   column is its seat: it leaves the strip (the TREE DOCK PIN rule).
 //
+// - CLOSE-BUTTON REVEAL: an inactive tab hides its × only while its label
+//   actually ellipsizes (JS stamps .clipped from a shown-state measurement,
+//   CSS hides it and reveals on hover / focus-within / active), so a squeezed
+//   strip hands the button's width to the filename.
+//
 // Storage doctrine rides the seam (panel-resize.ts): blocked storage costs
 // the reload, never the interaction.
 
@@ -43,7 +56,7 @@ import {
   type WorkbenchTab,
   type WorkbenchTabState,
 } from "./workbench-state.ts";
-import type { JsxChild } from "@utils/jsx";
+import type { DomElement, JsxChild } from "@utils/jsx";
 import {
   FILES_TAB_ID,
   FileTree,
@@ -202,6 +215,10 @@ interface WorkbenchPanelProps {
   state: WorkbenchTabState;
   onActivate: (id: string) => void;
   onCloseTab: (id: string) => void;
+  /** Drag-reorder: drop the dragged tab onto the target tab's slot (see
+   *  moveTab). Optional wire: no handler = nothing is draggable (a strip
+   *  that cannot honor the gesture never offers it). */
+  onReorder?: (dragId: string, targetId: string) => void;
   // The five seam gestures, bound straight to the left-edge handle (same
   // markup idiom as #sidebar-resize: focusable separator, arrow steps,
   // double-click reset).
@@ -235,6 +252,70 @@ interface WorkbenchPanelProps {
     onResizeKey: (e: KeyboardEvent) => void;
     onResizeReset: (e: MouseEvent) => void;
   };
+}
+
+// ── Drag-reorder (hand-rolled HTML5 drag events; see the header) ──────────
+// The drop-edge indicator rides raw dragover/dragleave traffic, so it
+// toggles classList imperatively (a re-render per hover event would be
+// absurd); dragend is the sweeper -- every indicator dies there, however
+// the gesture ended.
+
+function clearDropEdges(tablist: HTMLElement | null): void {
+  for (const el of tablist?.querySelectorAll(".drop-edge") ?? []) el.classList.remove("drop-edge");
+}
+
+// ── Close-button reveal (clipped labels) ───────────────────────────────────
+// An inactive tab hides its × ONLY when the label actually clips, so the
+// filename gains the button's width; hiding and the generic reveal (:hover,
+// :focus-within, .active) are pure CSS (see .workbench-tab-close), and this is
+// the half that knows the layout: it stamps .clipped on the wrapper. The pass
+// strips the class from the whole strip, reads, then re-applies -- a hidden ×
+// reclaims width, so measuring the hidden state would un-clip the very label it
+// just judged. Nothing here reacts to a toggle it just made: only a
+// strip-content render and the observer below re-measure.
+
+let stripEl: HTMLElement | null = null;
+let stripRO: ResizeObserver | null = null;
+/** Last strip content measured. App renders ride every chat token and a
+ *  measurement is a forced layout, so an unchanged strip is never measured. */
+let stripMeasured = "";
+
+function measureTabClips(): void {
+  const strip = stripEl;
+  if (!strip) return;
+  const tabs = Array.from(strip.querySelectorAll<HTMLElement>(".workbench-tab"));
+  for (const tab of tabs) tab.classList.remove("clipped");
+  const clipped: HTMLElement[] = [];
+  for (const tab of tabs) {
+    const label = tab.querySelector(".workbench-tab-label") as HTMLElement | null;
+    // No close button (the sticky tree seat) means nothing to reveal, so no
+    // decision to make.
+    if (!label || !tab.querySelector(".workbench-tab-close")) continue;
+    if (label.scrollWidth > label.clientWidth) clipped.push(tab);
+  }
+  for (const tab of clipped) tab.classList.add("clipped");
+}
+
+/** Stable identity: the diff re-fires a ref only when its identity changes, so
+ *  the node and its single observer attach once per mount and die with the
+ *  strip (collapse or zero tabs unmount it). */
+function tabsRef(el: DomElement | null): void {
+  stripEl = el as unknown as HTMLElement | null;
+  if (stripEl === null) {
+    stripRO?.disconnect();
+    stripRO = null;
+    return;
+  }
+  if (stripRO === null && typeof ResizeObserver !== "undefined") {
+    // One observer on the strip element, for panel-width changes only. Never
+    // per-label: hiding the × changes a label's width, and that would re-enter
+    // the measurement that decided to hide it.
+    stripRO = new ResizeObserver(() => measureTabClips());
+    stripRO.observe(stripEl);
+  }
+  // Refs fire before the node joins the tree (the documented zero-rect read);
+  // this lands after the commit, when the labels have real widths.
+  queueMicrotask(measureTabClips);
 }
 
 /**
@@ -290,11 +371,15 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
   // always there; when the store does not hold it, a synthetic one fronts
   // the strip and its click runs the app's opener.
   const syntheticFiles = !pinned && !hasFilesTab && p.fileTree !== undefined && p.onOpenFiles !== undefined;
+  // The far-left seat (the strip mirror of moveTab's normalization): kind
+  // "files" renders FIRST no matter where the store parked it, the file
+  // tabs keeping their relative order.
+  const fileTabs = tabs.filter((t) => t.kind !== "files");
   const stripTabs = pinned
-    ? tabs.filter((t) => t.kind !== "files")
+    ? fileTabs
     : syntheticFiles
-      ? [filesTab(), ...tabs]
-      : tabs;
+      ? [filesTab(), ...fileTabs]
+      : [...tabs.filter((t) => t.kind === "files"), ...fileTabs];
   const activate = (id: string): void => {
     if (syntheticFiles && id === FILES_TAB_ID) p.onOpenFiles?.();
     else p.onActivate(id);
@@ -304,6 +389,18 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
     if (id === FILES_TAB_ID) bumpStatusRefresh();
   };
   const bodyTab = pinned && active?.kind === "files" ? null : active;
+  // The pass's render half (see the close-button section): the microtask lands
+  // after this tree patch commits. Gated on the strip's rendered shape: an
+  // unrelated re-render (a chat token patching the tree) never pays a forced
+  // layout, while anything that touches the wrappers' class attribute -- the
+  // active flip, which the diff syncs from props OVER the stamped class -- or
+  // their labels re-decides. Panel width is not in the shape; the observer
+  // covers it.
+  const stripShape = [p.state.activeId ?? "", ...stripTabs.map((t) => `${t.id}\u0000${t.label}\u0000${t.dirty ? 1 : 0}`)].join("\u0001");
+  if (stripShape !== stripMeasured) {
+    stripMeasured = stripShape;
+    queueMicrotask(measureTabClips);
+  }
 
   return (
     <aside id="workbench-panel" aria-label="Workbench" className={pinned ? "workbench-tree-pinned" : undefined}>
@@ -370,9 +467,15 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
       <div className="workbench-main-col">
       {stripTabs.length > 0 ? (
         // The strip exists only when there are tabs to operate on (decision:
-        // zero tabs -> strip hidden, the empty line speaks). Drag-reorder
-        // deferred -- see the header.
-        <div id="workbench-tabs" role="tablist" aria-label="Workbench tabs" aria-orientation="horizontal">
+        // zero tabs -> strip hidden, the empty line speaks). File tabs
+        // drag-reorder here; the files anchor never does (see the header).
+        <div
+          id="workbench-tabs"
+          role="tablist"
+          aria-label="Workbench tabs"
+          aria-orientation="horizontal"
+          ref={tabsRef}
+        >
           {stripTabs.map((t, i) => {
             const isFiles = t.kind === "files";
             // Workspace-status tone on the label (the tab id IS the path):
@@ -383,8 +486,42 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
             // The synthetic seat has no panel to point aria-controls at, and
             // with zero real tabs it is the ring's only member -- focusable.
             const seated = !isFiles || hasFilesTab;
+            // The anchor rule (see the header): only file tabs drag, and an
+            // unwired strip drags nothing at all.
+            const droppable = !isFiles && p.onReorder !== undefined;
             return (
-            <div key={t.id} className={`workbench-tab${t.id === p.state.activeId ? " active" : ""}`}>
+            <div
+              key={t.id}
+              className={`workbench-tab${t.id === p.state.activeId ? " active" : ""}`}
+              // dragover on the files seat stays un-prevented: the browser
+              // shows no-drop, the honest cursor for an anchor.
+              onDragover={
+                droppable
+                  ? (e: DragEvent) => {
+                      e.preventDefault(); // this slot accepts the move
+                      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+                      (e.currentTarget as HTMLElement).classList.add("drop-edge");
+                    }
+                  : undefined
+              }
+              onDragleave={
+                droppable
+                  ? (e: DragEvent) => (e.currentTarget as HTMLElement).classList.remove("drop-edge")
+                  : undefined
+              }
+              onDrop={
+                droppable
+                  ? (e: DragEvent) => {
+                      // Always swallowed: also kills a stray file drop's
+                      // browser navigation.
+                      e.preventDefault();
+                      clearDropEdges((e.currentTarget as HTMLElement).parentElement);
+                      const dragId = e.dataTransfer?.getData("text/plain") ?? "";
+                      if (dragId !== "" && dragId !== t.id) p.onReorder?.(dragId, t.id);
+                    }
+                  : undefined
+              }
+            >
               <button
                 type="button"
                 role="tab"
@@ -398,6 +535,22 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
                 tabindex={t.id === p.state.activeId || !seated ? "0" : "-1"}
                 title={t.label}
                 aria-label={isFiles ? t.label : undefined}
+                draggable={droppable ? true : undefined}
+                onDragstart={
+                  droppable
+                    ? (e: DragEvent) => {
+                        if (!e.dataTransfer) return;
+                        e.dataTransfer.effectAllowed = "move";
+                        e.dataTransfer.setData("text/plain", t.id);
+                      }
+                    : undefined
+                }
+                onDragend={
+                  droppable
+                    ? (e: DragEvent) =>
+                        clearDropEdges((e.currentTarget as HTMLElement).parentElement?.parentElement ?? null)
+                    : undefined
+                }
                 onClick={() => activate(t.id)}
                 onKeydown={(e: KeyboardEvent) => onTabKeydown(e, stripTabs, i, activate)}
               >

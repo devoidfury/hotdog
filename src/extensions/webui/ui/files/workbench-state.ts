@@ -105,6 +105,29 @@ export function retargetTab(
   return { tabs, activeId: state.activeId === oldId ? newId : state.activeId };
 }
 
+/**
+ * Drag-reorder: the dragged tab lands on the target tab's slot (remove,
+ * then insert at the target index); activeId untouched. The file-tree tab
+ * is a FIXED ANCHOR: immovable as drag and as target (drops never reorder
+ * around it), and every result NORMALIZES kind "files" to index 0 (the
+ * far-left rule), keeping the relative order the drag produced among the
+ * rest. Unknown ids and dragId === targetId change nothing -- the SAME
+ * state reference comes back, so the store never notifies on a no-op.
+ */
+export function moveTab(state: WorkbenchTabState, dragId: string, targetId: string): WorkbenchTabState {
+  if (dragId === targetId) return state;
+  const from = state.tabs.findIndex((t) => t.id === dragId);
+  const to = state.tabs.findIndex((t) => t.id === targetId);
+  if (from < 0 || to < 0) return state;
+  if (state.tabs[from]!.kind === "files" || state.tabs[to]!.kind === "files") return state;
+  const tabs = [...state.tabs];
+  const [moved] = tabs.splice(from, 1);
+  tabs.splice(to, 0, moved!);
+  const anchor = tabs.findIndex((t) => t.kind === "files");
+  if (anchor > 0) tabs.unshift(tabs.splice(anchor, 1)[0]!);
+  return { tabs, activeId: state.activeId };
+}
+
 function mapTab(
   state: WorkbenchTabState,
   id: string,
@@ -131,6 +154,8 @@ export interface WorkbenchStore {
   setDirty(id: string, dirty: boolean): void;
   /** Rename-on-disk: the tab FOLLOWS the file (see retargetTab). */
   retarget(oldId: string, newId: string, newLabel?: string): void;
+  /** Drag-reorder: the tab lands on the target's slot (see moveTab). */
+  move(dragId: string, targetId: string): void;
   /** Returns the unsubscribe. Listeners must throw nothing; they run inline. */
   subscribe(fn: () => void): () => void;
 }
@@ -153,6 +178,7 @@ export function createWorkbenchStore(initial: WorkbenchTabState = emptyWorkbench
     setLabel: (id, label) => apply(setTabLabel(state, id, label)),
     setDirty: (id, dirty) => apply(setTabDirty(state, id, dirty)),
     retarget: (oldId, newId, newLabel) => apply(retargetTab(state, oldId, newId, newLabel)),
+    move: (dragId, targetId) => apply(moveTab(state, dragId, targetId)),
     subscribe(fn) {
       listeners.add(fn);
       return () => listeners.delete(fn);

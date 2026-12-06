@@ -344,14 +344,16 @@ export interface TxOptions {
 
 /**
  * Apply one transaction: replace every selection range with its per-range
- * edit (the `insertFor` callback sees each range and the state built SO FAR
- * -- edits apply highest-position-first, so an Enter's auto-indent can read
- * the still-untouched line under the caret), then record the step (merging
- * it into the open typing step when the coalescing rules agree).
+ * edit (the `insertFor` callback sees each range, its index in the ASCENDING
+ * order -- for a list staged in document order it is the list index -- and
+ * the state built SO FAR -- edits apply highest-position-first, so an
+ * Enter's auto-indent can read the still-untouched line under the caret),
+ * then record the step (merging it into the open typing step when the
+ * coalescing rules agree).
  */
 export function performTx(
   buf: TextBuffer,
-  insertFor: (range: SelRange) => string,
+  insertFor: (range: SelRange, index: number) => string,
   selsAfter: (entry: TxEntry, range: SelRange) => SelRange,
   opts: TxOptions,
 ): TextBuffer {
@@ -364,7 +366,7 @@ export function performTx(
   // Descending application: see applyEdit's contract.
   for (let i = ordered.length - 1; i >= 0; i--) {
     const range = ordered[i]!;
-    const { lines: next, entry } = applyEdit(lines, normFrom(range), normTo(range), insertFor(range));
+    const { lines: next, entry } = applyEdit(lines, normFrom(range), normTo(range), insertFor(range, i));
     lines = next;
     // Carets recorded earlier belong to HIGHER ranges: follow this edit.
     for (const j of recorded) after[j] = remapSel(after[j]!, entry);

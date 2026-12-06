@@ -505,13 +505,15 @@ body {
 }
 
 /* Row hover wash: the list/tab/menu highlight (and the tab strip's blank
-   tail, which wears it permanently). */
+   tail, which wears it permanently). The workbench wash rides the WRAPPER
+   so the whole tab lights -- label and close button are transparent, the
+   wrapper's background shows through. */
 .session-item:hover,
 .sidebar-header-resize:hover,
 .log-item:hover,
 .combobox-option:hover,
 .md-content table.md-table tbody tr:hover,
-.workbench-tab-label:hover,
+.workbench-tab:hover,
 .ws-trail,
 .context-menu-item:hover {
     background: var(--bg-hover);
@@ -1627,14 +1629,11 @@ body.logs-resizing .sidebar-header-resize {
     align-items: center;
     gap: 6px;
     background: var(--bg-surface-1);
-    border: 1px solid var(--border);
     border-radius: 999px;
     padding: 4px 12px;
     cursor: pointer;
     min-width: 0;
-    transition:
-        border-color 0.2s,
-        color 0.2s;
+    transition: color 0.2s;
 }
 
 #model-select,
@@ -1690,22 +1689,19 @@ body.logs-resizing .sidebar-header-resize {
     cursor: default;
 }
 
-.model-selector:hover,
-.reasoning-selector:hover,
-.profile-selector:hover {
-    border-color: var(--border-strong);
-}
-
 .model-selector:hover #model-select,
 .reasoning-selector:hover #reasoning-select,
 .profile-selector:hover #profile-select {
     color: var(--text-primary);
 }
 
+/* The border is gone, so the accent focus posture rides an outline (the
+   trigger itself sheds its UA outline): keyboard focus stays visible. */
 .model-selector:focus-within,
 .reasoning-selector:focus-within,
 .profile-selector:focus-within {
-    border-color: var(--accent);
+    outline: 1px solid var(--accent);
+    outline-offset: 1px;
 }
 
 /* ── Combobox popup (profile/model switchers) ─────────────────────────────
@@ -3810,13 +3806,24 @@ body.workbench-resizing {
 .workbench-tab {
     display: flex;
     align-items: stretch;
-    min-width: 0;
+    /* Floor: a squeezed strip ellipsizes tabs (see the label) but never
+       crushes one to a sliver too thin to hover, close, or drop on. */
+    min-width: 66px;
     max-width: 200px;
     border-right: 1px solid var(--border);
 }
 
+/* AFTER the shared hover-wash list (equal specificity, later wins):
+   hovering the active tab keeps its lifted surface -- the wrapper wash
+   would only muddy it. */
 .workbench-tab.active {
     background: var(--bg-surface-1);
+}
+
+/* Drop indicator during a tab drag (the imperative drop-edge class, see
+   workbench.tsx): an insertion edge at the hovered tab's left. */
+.workbench-tab.drop-edge {
+    box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .workbench-tab-label {
@@ -3910,9 +3917,26 @@ body.workbench-resizing {
     background: var(--bg-hover);
 }
 
+/* Close-button reveal: an inactive tab surrenders its × ONLY while its label
+   actually ellipsizes, so the name gains the button's width. .clipped is
+   stamped by the measured pass in workbench.tsx (truncation is a layout fact
+   CSS cannot see); the reveal itself is this selector: hovering the tab,
+   keyboard focus anywhere inside it (the label button or the ×), or .active.
+   display:none rather than opacity -- reclaiming the space is the point. */
+.workbench-tab.clipped:not(.active):not(:hover):not(:focus-within) .workbench-tab-close {
+    display: none;
+}
+
 /* The sticky tree seat (glyph-only) carries its own breathing room. */
 #wtab-files {
     padding: 5px 12px;
+}
+
+/* Glyph-only seat: no text to protect, so no 66px floor -- it rides its
+   content width. (Id + :has outranks the class rule; the wrapper is the
+   floored box, the id rides the button inside it.) */
+.workbench-tab:has(#wtab-files) {
+    min-width: 0;
 }
 
 #workbench-body {
@@ -4119,7 +4143,6 @@ body.workbench-resizing {
     padding: 2px 4px;
     background: var(--bg-surface-2);
     border-top: 1px solid var(--border);
-    border-bottom: 1px solid var(--border);
     /* Narrow-column discipline: the foot bar NEVER wraps (a two-row pile of
        pills is the garbled band). It fits, ellipsizes, or drops segments via
        the container queries below -- they follow the COLUMN, which a dock
@@ -4200,9 +4223,8 @@ body.workbench-resizing {
     background: var(--bg-canvas);
     /* Full-bleed: the sheet runs edge to edge with NO frame -- no radius, no
        border. The tab strip's border-bottom is the hairline the code starts
-       under (a border-top here would draw that line twice); .file-view-bar
-       owns the bottom seam. It y-scrolls on its own (flex:1 above), so a
-       long sheet scrolls under its foot. */
+       under (a border-top here would draw that line twice). It y-scrolls on
+       its own (flex:1 above), so a long sheet scrolls under its foot. */
     overflow: auto;
 }
 

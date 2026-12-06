@@ -255,7 +255,8 @@ export interface EditorPopupCompleter {
 export interface EditorCompleterOptions {
   /** Session-scoped ignore posture (the Alt+I binding lives in the mount
    *  wiring). Read on every provider request and carried into the provider
-   *  cache key, so a flip never serves rows gathered under the old
+   *  cache key, so no answer -- synchronous or a late provider reply
+   *  repainting the popup -- ever serves rows gathered under the old
    *  posture; with no popup open the flip lands on the next request. */
   respectIgnores?: () => boolean;
 }
@@ -309,7 +310,11 @@ export function buildEditorCompleter(
             opts_.map((o) => ({ label: o.display ?? o.value, insert: o.value })),
           );
           const live = getView();
-          if (live && live.text.slice(from, live.cursor) === word) {
+          // Posture can flip mid-flight: the rows still land in the cache
+          // (keyed by the posture they were gathered under, so only a
+          // same-posture request can serve them), but a popup now reading
+          // under a different posture keeps its rows.
+          if (live && live.text.slice(from, live.cursor) === word && (options?.respectIgnores?.() !== false) === respectIgnores) {
             live.openPopup(mergeCandidates(providerCache.get(cacheKey) ?? [], wantPaths ? pathCompletions(word) : []), from);
           }
         })

@@ -329,3 +329,71 @@ describe("alt-i with an open popup: decoder byte -> flip -> refreshOpenPopup", (
     expect(rows).not.toContain("abd-9"); // the superseded reply never repainted
   }, 20_000);
 });
+// ── A flip WHILE the provider round is in flight ──────────────────────────
+// The posture rides the cache key, but the reply lands later: a late answer
+// gathered under the old posture must not repaint a popup the user is now
+// reading under the new one. (The cache write itself stands -- it lands under
+// the key it was gathered under, so only a same-posture request can serve it.)
+
+describe("posture flip mid-flight: the late reply does not repaint under the new posture", () => {
+  it("an OFF reply resolving while the posture is back ON leaves the popup unpainted", async () => {
+    const onGate = deferred<Array<{ value: string }>>();
+    const offGate = deferred<Array<{ value: string }>>();
+    const core = {
+      completion: {
+        request: (ctx: CompletionContext) =>
+          ctx.respectIgnores === false ? offGate.promise : onGate.promise,
+      },
+    } as never;
+    const painted: string[][] = [];
+    const view = {
+      text: "ab",
+      cursor: 2,
+      openPopup: (rows: Array<{ label: string }>) => painted.push(rows.map((r) => r.label)),
+    } as never;
+    let respects = true;
+    const completer = buildEditorCompleter(
+      { getAgent: () => ({}) } as never,
+      core,
+      () => view,
+      false,
+      { respectIgnores: () => respects },
+    );
+    completer("ab", 0); // ON round in flight
+    respects = false;
+    completer("ab", 0); // the flip fires a second round under OFF (different cache key)
+    respects = true; // and back ON before either reply lands
+    offGate.resolve([{ value: "node_modules/react" }]);
+    await tick();
+    expect(painted).toEqual([]); // the old posture's rows never repaint the ON popup
+    onGate.resolve([{ value: "src/main.ts" }]);
+    await tick();
+    expect(painted).toEqual([["src/main.ts"]]); // same posture: the reply repaints as usual
+  });
+
+  it("an OFF reply resolving while the posture is still OFF repaints normally", async () => {
+    const offGate = deferred<Array<{ value: string }>>();
+    const core = {
+      completion: { request: () => offGate.promise },
+    } as never;
+    const painted: string[][] = [];
+    const view = {
+      text: "ab",
+      cursor: 2,
+      openPopup: (rows: Array<{ label: string }>) => painted.push(rows.map((r) => r.label)),
+    } as never;
+    let respects = true;
+    const completer = buildEditorCompleter(
+      { getAgent: () => ({}) } as never,
+      core,
+      () => view,
+      false,
+      { respectIgnores: () => respects },
+    );
+    respects = false;
+    completer("ab", 0);
+    offGate.resolve([{ value: "node_modules/react" }]);
+    await tick();
+    expect(painted).toEqual([["node_modules/react"]]);
+  });
+});

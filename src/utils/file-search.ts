@@ -64,7 +64,8 @@ export interface FileSearchOptions {
 
 export interface FileSearchResult {
   /** Present unless `error` is; matches in walk order (roots in configured
-   *  order; per directory, dirs-first/name order). */
+   *  order, minus any root nested under another; per directory, dirs-first/
+   *  name order). */
   matches?: FileSearchMatch[];
   /** The walk did not see everything: a cap cut it, or a dir could not be
    *  read. Deliberate ignore skips never set it. */
@@ -79,8 +80,8 @@ export interface FileSearchResult {
 /** Owning root of a lexical absolute path (null when outside every root).
  *  Mirrors workspace.ts's private `within`; resolveSafe stays the
  *  authoritative gate for every fs touch -- this only feeds the entry
- *  filter's root exception. */
-export function ownerOf(roots: string[], absolutePath: string): string | null {
+ *  filter's root exception. Internal: the `./utils/*` surface stops here. */
+function ownerOf(roots: string[], absolutePath: string): string | null {
   for (const r of roots) {
     if (absolutePath === r || absolutePath.startsWith(r.endsWith(path.sep) ? r : r + path.sep)) {
       return r;
@@ -120,8 +121,9 @@ export function deniedRuleFor(workspace: Workspace, absolutePath: string): strin
  *  and the matcher takes the path AND everything below it. .cache/ is in
  *  the list because roots like a home directory swallow ~/.cache (session
  *  stores live there); hotdog.ignore can re-include it via negation, and a
- *  root AT .cache is unaffected (patterns are root-relative). */
-export const DEFAULT_IGNORE_PATTERNS = [
+ *  root AT .cache is unaffected (patterns are root-relative). Internal: the
+ *  `./utils/*` surface stops here. */
+const DEFAULT_IGNORE_PATTERNS = [
   "node_modules/",
   "vendor/",
   "dist/",
@@ -299,8 +301,9 @@ function chainKeeps(
  *  SOME path segment and the matched segment indices strictly increase
  *  ("tests"+"ind" hits tests/dom-helper/index.ts, dom-helper skipped;
  *  "ind"+"tests" hits nothing). Greedy earliest-match is exact here: an
- *  ordered subsequence either exists or the greedy scan fails to find it. */
-export function queryMatchesPath(pathSegments: string[], querySegments: string[]): boolean {
+ *  ordered subsequence either exists or the greedy scan fails to find it.
+ *  Internal: the `./utils/*` surface stops here. */
+function queryMatchesPath(pathSegments: string[], querySegments: string[]): boolean {
   if (querySegments.length === 0) return false;
   let i = 0;
   for (const seg of pathSegments) {
@@ -317,6 +320,28 @@ export function queryMatchesPath(pathSegments: string[], querySegments: string[]
 export function byDirsThenName(a: { name: string; isDir: boolean }, b: { name: string; isDir: boolean }): number {
   if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
   return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+}
+
+/**
+ * The roots worth walking: a root lexically under another is dropped, because
+ * the outer walk already covers that subtree and walking both reports every
+ * file in it twice -- once per root, with two different `path` spellings for
+ * the same file (and the inner one is the wrong root to answer with: it is the
+ * spelling a caller cannot resolve back through resolveSafe's root exception
+ * in the deny-free case). Containment is computed on resolved roots, so
+ * relative paths and ".." segments count too; the check is order-insensitive
+ * for real nesting (inner-before-outer still answers with the outer path), and
+ * equal roots keep the first-listed spelling so a duplicate walks once.
+ */
+function distinctWalkRoots(roots: string[]): string[] {
+  const abs = roots.map((r) => path.resolve(r));
+  return roots.filter((_, i) => {
+    const nested = (outer: string, inner: string): boolean => {
+      const rel = path.relative(outer, inner);
+      return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+    };
+    return !abs.some((other, j) => j !== i && (other === abs[i] ? j < i : nested(other, abs[i]!)));
+  });
 }
 
 /**
@@ -381,7 +406,7 @@ export async function searchWorkspace(opts: FileSearchOptions): Promise<FileSear
 
   type WalkItem = { dir: string; rel: string; lifted: boolean; layers: NestedLayer[]; depth: number } | { leaf: string };
 
-  outer: for (const root of workspace.roots) {
+  outer: for (const root of distinctWalkRoots(workspace.roots)) {
     const stack: WalkItem[] = [{ dir: root, rel: "", lifted: false, layers: [], depth: 0 }];
     while (stack.length > 0) {
       const item = stack.pop()!;

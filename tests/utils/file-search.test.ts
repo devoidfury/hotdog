@@ -536,7 +536,7 @@ describe("seam walk rules", () => {
     }
   });
 
-  it("a root inside a root does not crash: both roots walk and deny holds on every spelling", async () => {
+  it("a root inside a root walks once, under the outer spelling; deny holds", async () => {
     const outer = join(TMP, "mrnest");
     const inner = join(outer, "mrin");
     mkdirSync(join(inner, "deep"), { recursive: true });
@@ -546,17 +546,49 @@ describe("seam walk rules", () => {
       writeFileSync(join(inner, ".envmr"), "SENTINEL-MR\n");
       const ws = new Workspace([outer, inner]);
       const r = await find("mrneedle", { workspace: ws });
-      // Current posture: the file answers once per configured root spelling
-      // (row-dedupe is out of scope); the pinned rule is that neither root
-      // walk breaks and each produces its own relative row.
+      // One row per file: the inner root is dropped as lexically under the
+      // outer one, so the answer carries the outer spelling only.
       expect(r.error).toBeUndefined();
-      expect(pathsOf(r)).toContain(join("mrin", "deep", "mrneedle.txt"));
-      expect(r.matches!.some((m) => m.root === inner && m.path === join("deep", "mrneedle.txt"))).toBe(true);
+      expect(r.matches).toEqual([{ root: outer, path: join("mrin", "deep", "mrneedle.txt") }]);
       const denied = await find("envmr", { workspace: ws });
       expect(denied.matches).toEqual([]);
       expect(JSON.stringify(denied)).not.toContain("SENTINEL-MR");
     } finally {
       rmSync(outer, { recursive: true, force: true });
+    }
+  });
+
+  it("root nesting settles on the outer spelling whichever order the roots are listed in", async () => {
+    const outer = join(TMP, "mrdrop");
+    const inner = join(outer, "inner");
+    mkdirSync(join(inner, "deep"), { recursive: true });
+    try {
+      writeFileSync(join(inner, "deep", "dropneedle.txt"), "x\n");
+      const innerFirst = await find("dropneedle", { workspace: new Workspace([inner, outer]) });
+      expect(innerFirst.matches).toEqual([{ root: outer, path: join("inner", "deep", "dropneedle.txt") }]);
+    } finally {
+      rmSync(outer, { recursive: true, force: true });
+    }
+  });
+
+  it("disjoint roots both walk, and a duplicated root walks once", async () => {
+    const a = join(TMP, "mrtwin-a");
+    const b = join(TMP, "mrtwin-b");
+    mkdirSync(a, { recursive: true });
+    mkdirSync(b, { recursive: true });
+    try {
+      writeFileSync(join(a, "twin.txt"), "x\n");
+      writeFileSync(join(b, "twin.txt"), "x\n");
+      const both = await find("twin", { workspace: new Workspace([a, b]) });
+      expect(both.matches).toEqual([
+        { root: a, path: "twin.txt" },
+        { root: b, path: "twin.txt" },
+      ]);
+      const duped = await find("twin", { workspace: new Workspace([a, a + "/.", a]) });
+      expect(duped.matches).toEqual([{ root: a, path: "twin.txt" }]); // one walk, first spelling
+    } finally {
+      rmSync(a, { recursive: true, force: true });
+      rmSync(b, { recursive: true, force: true });
     }
   });
 

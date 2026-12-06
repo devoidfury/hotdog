@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- **cli - a popup reply that lands after an Alt+I flip stays out of the popup.**
+  The completer already keyed its provider cache by ignore posture, but the async
+  repaint only checked that the typed span still matched: a reply gathered under
+  the old posture could repaint a popup the user had since flipped, showing
+  `node_modules/...` rows under ignores-on. The repaint now also compares the
+  live posture with the one the request was made under and leaves the rows alone
+  on a mismatch; the cache write stands (it is keyed by the posture it was
+  gathered under, so only a same-posture request can serve it).
+
+- **file-search - a root nested under another root walks once.** Roots
+  `[outer, outer/inner]` used to answer every file in the inner subtree twice,
+  once per root with two different `path` spellings. Roots lexically under
+  another are now dropped before the walk (containment checked on resolved
+  roots, so relative and `..` spellings count), the outer root answers with its
+  own spelling whatever order the roots are listed in, and a duplicated root
+  walks once. Deny verdicts are unchanged: `resolveSafe` still gates every fs
+  touch on all configured roots.
+
+- **utils/file-search - three accidental exports pulled off the public surface.**
+  `ownerOf`, `DEFAULT_IGNORE_PATTERNS` and `queryMatchesPath` had no reference
+  outside their own file, while `./utils/*` is additive-forever within a major.
+  At 0.x they go back to internal (the bindings stay -- all three are used by
+  the walk itself); the published surface gains nothing it never promised.
+
 - **websocket - searchFiles query clamp.** The one file-facing C2S with an
   uncapped string input now slices the query at the seam to
   `MAX_SEARCH_QUERY_CHARS` (512) before the walk, the MAX_COMPLETE_LINE

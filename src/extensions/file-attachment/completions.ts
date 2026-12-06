@@ -29,6 +29,8 @@ export function matcher(ctx: CompletionContext) {
 /** Walk budgets for one completion request; the provider picks its own
  *  numbers (the wire's MAX_SEARCH_FILES_* do not apply here). */
 const SEARCH_CAPS: FileSearchCaps = { maxResults: 200, maxScanned: 20_000, maxDepth: 8 };
+/** Rows one request may show. ONE budget for files AND dirs, so emit order
+ *  is load-bearing: a deep tree's ancestor dirs outcount its files. */
 const PROVIDER_RESULT_CAP = 50;
 
 /** Split the word into query text plus the spelling the insertion must
@@ -49,11 +51,12 @@ function splitWord(word: string, isAttachment: boolean, roots: string[]): { quer
 
 /**
  * Fuzzy path completion over the shared search seam (utils/file-search.ts):
- * the word is a query against root-relative path TEXT, never a path. An
- * empty query lists what is there (the "@" posture). Results are the
- * ancestor DIRECTORIES of matches (deduped, ending in "/", so the user can
- * narrow first), then the files, both in walk order; values replay the
- * word's spelling ("@", an absolute root prefix, or "./").
+ * the word is a query against root-relative path TEXT, never a path. A typed
+ * query is a SEARCH: matching FILES lead, in walk order, and the ancestor
+ * DIRECTORIES of those matches (deduped, ending in "/") fill the rows the
+ * files leave. The empty query (the "@" posture) is a BROWSE and leads with
+ * the dirs. Values replay the word's spelling ("@", an absolute root prefix,
+ * or "./").
  *
  * Entries with a dot-prefixed segment are never suggested; an explicit @
  * reference in submitted text attaches regardless (the input hook never
@@ -113,7 +116,7 @@ export async function completion(ctx: CompletionContext) {
       }
     }
     const out: { value: string }[] = [];
-    for (const value of [...dirs, ...files]) {
+    for (const value of query === "" ? [...dirs, ...files] : [...files, ...dirs]) {
       out.push({ value });
       if (out.length >= PROVIDER_RESULT_CAP) break;
     }

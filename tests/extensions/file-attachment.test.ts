@@ -336,7 +336,7 @@ describe("file-attachment completion handler", () => {
     const ctx = { line: "Read @", cursorPos: 6, agent: mockAgent } as any;
     const results = await completion(ctx);
 
-    const srcResult = results.find((r) => r.value.includes("src"));
+    const srcResult = results.find((r) => r.value.includes("src") && r.value.endsWith("/"));
     expect(srcResult).toBeDefined();
     expect(srcResult!.value).toBe("@src/");
   });

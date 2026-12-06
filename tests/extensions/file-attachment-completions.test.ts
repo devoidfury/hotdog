@@ -1,8 +1,8 @@
-// File-attachment completion on the shared search seam: fuzzy @ matches,
-// ancestor DIRECTORIES for narrowing, the ignore layer (+ lift-by-query),
-// the respectIgnores opt-out, and the provider cap. Ignores filter
-// suggestions only: an EXPLICIT @reference in submitted text still attaches
-// an ignored path through the input hook.
+// File-attachment completion on the shared search seam: fuzzy @ matches, the
+// two emit postures, the ignore layer (+ lift-by-query), the respectIgnores
+// opt-out, and the provider cap. Ignores filter suggestions only: an EXPLICIT
+// @reference in submitted text still attaches an ignored path through the
+// input hook.
 
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import fs from "node:fs";
@@ -62,13 +62,29 @@ describe("file-attachment fuzzy completion", () => {
     expect(r).toContain("@src/core/agent.ts");
   });
 
-  it("directories come BEFORE the files (narrowing options lead), files in walk order", async () => {
+  it("files lead, the narrowing dir for the same match rides behind them", async () => {
     const r = values(await completion(ctx("Read @ts")));
     const dirIdx = r.findIndex((v) => v === "@src/core/");
     const fileIdx = r.findIndex((v) => v === "@src/core/agent.ts");
     expect(dirIdx).toBeGreaterThanOrEqual(0);
     expect(fileIdx).toBeGreaterThanOrEqual(0);
-    expect(dirIdx).toBeLessThan(fileIdx);
+    expect(fileIdx).toBeLessThan(dirIdx);
+  });
+
+  it("an empty @ browses: the dirs lead, the files follow", async () => {
+    const r = values(await completion(ctx("Read @")));
+    const firstDir = r.findIndex((v) => v.endsWith("/"));
+    const firstFile = r.findIndex((v) => !v.endsWith("/"));
+    expect(firstDir).toBeGreaterThanOrEqual(0);
+    expect(firstFile).toBeGreaterThanOrEqual(0);
+    expect(firstDir).toBeLessThan(firstFile);
+  });
+
+  it("every empty-posture spelling browses, not just the bare @", async () => {
+    for (const w of ["Read @", "Read ./", "Read /", "Read @/"]) {
+      const r = values(await completion(ctx(w)));
+      expect(r.findIndex((v) => v.endsWith("/"))).toBe(0);
+    }
   });
 
   it("bare-path triggers keep values undecorated; prose never completes", async () => {
@@ -219,5 +235,32 @@ describe("multi-root completion: values carry the owning root (M1)", () => {
     expect(r).toContain(`@${rootB}/src/`); // narrowing rows must round-trip too
     expect(r).toContain(`@${rootB}/src/onlyb-mod.ts`);
     expect(r).not.toContain("@src/"); // no roots[0] file matches this query
+  });
+});
+
+describe("result budget: file hits own the window", () => {
+  // 60 siblings two levels deep, all matching one query: their ancestor dirs
+  // alone (120 rows) are 2.4x the provider cap, so a dir-first list holds no
+  // file at all.
+  function dirWall() {
+    for (let i = 0; i < 60; i++) {
+      const d = path.join(tmpDir, `q${String(i).padStart(2, "0")}`, "deep");
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, "needle.txt"), "n");
+    }
+  }
+  const files = (r: string[]) => r.filter((v) => !v.endsWith("/"));
+
+  it("a typed query is answered with files, not only directories", async () => {
+    dirWall();
+    const r = values(await completion(ctx("Read @q")));
+    expect(files(r).length).toBeGreaterThan(0);
+  });
+
+  it("file hits sit in the first screenful of a deep tree", async () => {
+    dirWall();
+    const r = values(await completion(ctx("Read @q")));
+    expect(files(r.slice(0, 10)).length).toBeGreaterThan(0);
+    expect(r.length).toBeLessThanOrEqual(50);
   });
 });

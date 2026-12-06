@@ -26,6 +26,7 @@
 //   every expand/collapse.
 
 import type { DirEntryWire, FileRootWire, ListDirResultWire } from "@extensions/websocket/protocol.ts";
+import { openPaletteFiles } from "../composer/palette.tsx";
 import { bumpStatusRefresh, statusJoinAtom, statusLookup } from "./status.ts";
 import { IconReload, IconTreeDock } from "../icons.tsx";
 import type { WorkbenchTab } from "./workbench-state.ts";
@@ -553,7 +554,14 @@ function DirChildren({ tree, path, depth, onToggleDir, onOpenFile, onContextMenu
       ))}
       {state.truncated ? (
         <div className="ft-note" role="status">
-          Listing truncated by the server -- too many entries to show.
+          Listing truncated by the server -- too many entries to show.{" "}
+          <button
+            type="button"
+            className="ft-note-link"
+            onClick={() => openPaletteFiles()}
+          >
+            Quick-open files (@)
+          </button>
         </div>
       ) : null}
     </div>

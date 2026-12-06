@@ -1,0 +1,223 @@
+// File-attachment completion on the shared search seam: fuzzy @ matches,
+// ancestor DIRECTORIES for narrowing, the ignore layer (+ lift-by-query),
+// the respectIgnores opt-out, and the provider cap. Ignores filter
+// suggestions only: an EXPLICIT @reference in submitted text still attaches
+// an ignored path through the input hook.
+
+import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import fs from "node:fs";
+import path from "node:path";
+import { completion } from "@extensions/file-attachment/completions.ts";
+import { create } from "@extensions/file-attachment/index.ts";
+import { HOOKS } from "@core/hooks.ts";
+import { createCompletionService } from "@core/completion.ts";
+import { TMP_PARENT } from "../mocks/io.ts";
+
+let tmpDir: string;
+let originalCwd: string;
+
+beforeEach(() => {
+  tmpDir = fs.mkdtempSync(path.join(TMP_PARENT, "fatt-completion-"));
+  originalCwd = process.cwd();
+  process.chdir(tmpDir);
+
+  fs.writeFileSync(path.join(tmpDir, "test.txt"), "content");
+  fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+  fs.writeFileSync(path.join(tmpDir, "src", "main.ts"), "code");
+  fs.mkdirSync(path.join(tmpDir, "src", "core"), { recursive: true });
+  fs.writeFileSync(path.join(tmpDir, "src", "core", "agent.ts"), "agent code");
+  // Default-ignored noise with a file only the noise dir holds.
+  fs.mkdirSync(path.join(tmpDir, "node_modules", "pkg"), { recursive: true });
+  fs.writeFileSync(path.join(tmpDir, "node_modules", "pkg", "deep.js"), "dep");
+  // Denied (security): even respectIgnores=false never surfaces these.
+  fs.mkdirSync(path.join(tmpDir, ".ssh"), { recursive: true });
+  fs.writeFileSync(path.join(tmpDir, ".ssh", "id_completion"), "SENTINEL-SSH\n");
+});
+
+afterEach(() => {
+  process.chdir(originalCwd);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+function ctx(line: string, opts: { respectIgnores?: boolean } = {}) {
+  const agent = { config: { workspaceRoots: [tmpDir] } };
+  return { line, cursorPos: line.length, agent, ...(opts.respectIgnores !== undefined ? { respectIgnores: opts.respectIgnores } : {}) } as any;
+}
+
+const values = (r: Array<{ value: string }>): string[] => r.map((o) => o.value);
+
+describe("file-attachment fuzzy completion", () => {
+  it("ordered fuzzy segments match like the palette: @core/age finds src/core/agent.ts", async () => {
+    const r = values(await completion(ctx("Read @core/age")));
+    expect(r).toContain("@src/core/agent.ts");
+    expect(r).not.toContain("@src/main.ts");
+  });
+
+  it("ancestor directories ride for narrowing, deduped, ending in /", async () => {
+    const r = values(await completion(ctx("Read @a")));
+    expect(r).toContain("@src/"); // ancestor of every src file
+    expect(r).toContain("@src/core/"); // ancestor of the match itself
+    expect(r.filter((v) => v === "@src/")).toHaveLength(1); // deduped across matches
+    expect(r.filter((v) => v === "@src/core/")).toHaveLength(1);
+    expect(r).toContain("@src/core/agent.ts");
+  });
+
+  it("directories come BEFORE the files (narrowing options lead), files in walk order", async () => {
+    const r = values(await completion(ctx("Read @ts")));
+    const dirIdx = r.findIndex((v) => v === "@src/core/");
+    const fileIdx = r.findIndex((v) => v === "@src/core/agent.ts");
+    expect(dirIdx).toBeGreaterThanOrEqual(0);
+    expect(fileIdx).toBeGreaterThanOrEqual(0);
+    expect(dirIdx).toBeLessThan(fileIdx);
+  });
+
+  it("bare-path triggers keep values undecorated; prose never completes", async () => {
+    expect(values(await completion(ctx("see src/ma")))).toContain("src/main.ts");
+    expect(await completion(ctx("test.txt"))).toEqual([]); // the trigger rule survives unchanged
+    expect(await completion(ctx("see test.txt here"))).toEqual([]);
+  });
+
+  it("empty @ lists what is here, but the ignore layer binds: no node_modules rows", async () => {
+    const r = values(await completion(ctx("Read @")));
+    expect(r).toContain("@test.txt");
+    expect(r).toContain("@src/");
+    expect(r.some((v) => v.includes("node_modules"))).toBe(false);
+  });
+
+  it("ignore-aware: a file only node_modules holds is NOT suggested -- until the query lifts the dir", async () => {
+    const hidden = values(await completion(ctx("Read @deep")));
+    expect(hidden).toEqual([]);
+    const lifted = values(await completion(ctx("Read @node_mod/deep")));
+    expect(lifted).toContain("@node_modules/pkg/deep.js");
+    expect(lifted).toContain("@node_modules/"); // its ancestors ride for further narrowing
+  });
+
+  it("respectIgnores=false on an @ query walks node_modules; .ssh (deny) stays hidden", async () => {
+    const off = values(await completion(ctx("Read @pkg/deep", { respectIgnores: false })));
+    expect(off).toContain("@node_modules/pkg/deep.js");
+    const on = values(await completion(ctx("Read @pkg/deep")));
+    expect(on).toEqual([]); // with the layer ON nothing lifts "node_modules" here
+    const ssh = values(await completion(ctx("Read @id_completion", { respectIgnores: false })));
+    expect(ssh).toEqual([]); // the SECURITY layer is not the toggle's to touch
+    expect(JSON.stringify(ssh)).not.toContain("SENTINEL-SSH");
+  });
+
+  it("hidden entries are not suggested even with the ignore layer off", async () => {
+    const r = values(await completion(ctx("Read @id_completion", { respectIgnores: false })));
+    expect(r).toEqual([]);
+  });
+
+  it("the provider caps the visible list", async () => {
+    for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(tmpDir, `wide${String(i).padStart(2, "0")}.txt`), "w");
+    const r = await completion(ctx("Read @wide"));
+    expect(r.length).toBeLessThanOrEqual(50);
+    expect(r.length).toBeGreaterThan(40);
+  });
+
+  it("query-never-a-path: traversal-shaped words match as text and surface nothing outside", async () => {
+    fs.mkdirSync(path.join(tmpDir, "..", "outside2"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "..", "outside2", "leak.txt"), "SENTINEL-LEAK");
+    try {
+      for (const w of ["Read @../../outside2/leak", "see ../../outside2/leak", "Read @/etc/passwd"]) {
+        const r = await completion(ctx(w));
+        expect(JSON.stringify(r)).not.toContain("SENTINEL-LEAK");
+        expect(JSON.stringify(r)).not.toContain("outside2");
+      }
+    } finally {
+      fs.rmSync(path.join(tmpDir, "..", "outside2"), { recursive: true, force: true });
+    }
+  });
+});
+
+describe("explicit references bypass the suggestion layer (negative pin)", () => {
+  it("the INPUT hook attaches an explicit @node_modules reference that completion never suggests", async () => {
+    // The same ignored path, from the two doors:
+    // 1) COMPLETION refuses to suggest it ("deep" lives only in node_modules).
+    const suggested = values(await completion(ctx("Read @deep")));
+    expect(suggested).toEqual([]);
+    // 2) the INPUT-hook expansion attaches it anyway: explicit intent is
+    //    never refused by the UX ignore layer.
+    const core = {
+      resolved: { uploadLimits: { maxFileSize: 102400, maxImageSize: 10485760, maxFiles: 10 } },
+      completion: createCompletionService(),
+    } as any;
+    const hook = create(core).hooks![HOOKS.INPUT]!;
+    const result = (await hook({ text: "Read @node_modules/pkg/deep.js", agent: null } as any)) as {
+      action: string;
+      content: Array<Record<string, unknown>>;
+    };
+    expect(result.action).toBe("transform");
+    const included = result.content.filter((p) => p.type === "file-include");
+    expect(included).toEqual([{ type: "file-include", path: "node_modules/pkg/deep.js", content: "dep" }]);
+  });
+});
+
+describe("multi-root completion: values carry the owning root (M1)", () => {
+  // Roots configured as siblings so match.root can differ from roots[0].
+  function makeRoots(): { rootA: string; rootB: string } {
+    const rootA = path.join(tmpDir, "rootA");
+    const rootB = path.join(tmpDir, "rootB");
+    fs.mkdirSync(path.join(rootA, "src"), { recursive: true });
+    fs.mkdirSync(path.join(rootB, "src"), { recursive: true });
+    return { rootA, rootB };
+  }
+
+  function ctxRoots(line: string, roots: string[]) {
+    const agent = { config: { workspaceRoots: roots } };
+    return { line, cursorPos: line.length, agent } as any;
+  }
+
+  function attachWith(roots: string[]) {
+    const core = {
+      resolved: { uploadLimits: { maxFileSize: 102400, maxImageSize: 10485760, maxFiles: 10 } },
+      completion: createCompletionService(),
+    } as any;
+    const hook = create(core).hooks![HOOKS.INPUT]!;
+    return async (text: string) => {
+      const result = (await hook({ text, agent: { config: { workspaceRoots: roots } } } as any)) as {
+        action: string;
+        content: Array<Record<string, unknown>>;
+      };
+      return result.content.filter((p) => p.type === "file-include");
+    };
+  }
+
+  it("a file only in the SECOND root yields a root-qualified value that attaches", async () => {
+    const { rootA, rootB } = makeRoots();
+    fs.writeFileSync(path.join(rootB, "uniquematch-r2.ts"), "R2ONLY");
+    const r = values(await completion(ctxRoots("Read @uniquematch", [rootA, rootB])));
+    expect(r).toContain(`@${rootB}/uniquematch-r2.ts`);
+    expect(r).not.toContain("@uniquematch-r2.ts"); // the dead spelling: bare paths resolve against roots[0]
+    // splitWord round-trips the qualified spelling (selecting it keeps completing):
+    const rt = values(await completion(ctxRoots(`Read @${rootB}/uniquem`, [rootA, rootB])));
+    expect(rt).toContain(`@${rootB}/uniquematch-r2.ts`);
+    // And the real INPUT hook attaches exactly that file.
+    expect(await attachWith([rootA, rootB])(`Read @${rootB}/uniquematch-r2.ts`)).toEqual([
+      { type: "file-include", path: `${rootB}/uniquematch-r2.ts`, content: "R2ONLY" },
+    ]);
+  });
+
+  it("twin files across roots yield two distinct values, each attaching its OWN file", async () => {
+    const { rootA, rootB } = makeRoots();
+    fs.writeFileSync(path.join(rootA, "src", "twin.ts"), "TWIN-A");
+    fs.writeFileSync(path.join(rootB, "src", "twin.ts"), "TWIN-B");
+    const r = values(await completion(ctxRoots("Read @twin", [rootA, rootB])));
+    expect(r).toContain("@src/twin.ts"); // roots[0]: the bare spelling still resolves right
+    expect(r).toContain(`@${rootB}/src/twin.ts`); // root2: only this value can reach it
+    const attach = attachWith([rootA, rootB]);
+    const both = await attach(`@src/twin.ts @${rootB}/src/twin.ts`);
+    expect(both).toEqual([
+      { type: "file-include", path: "src/twin.ts", content: "TWIN-A" },
+      { type: "file-include", path: `${rootB}/src/twin.ts`, content: "TWIN-B" },
+    ]);
+  });
+
+  it("ancestor dir rows of a foreign-root match carry the root too", async () => {
+    const { rootA, rootB } = makeRoots();
+    fs.writeFileSync(path.join(rootB, "src", "onlyb-mod.ts"), "B");
+    const r = values(await completion(ctxRoots("Read @onlyb", [rootA, rootB])));
+    expect(r).toContain(`@${rootB}/src/`); // narrowing rows must round-trip too
+    expect(r).toContain(`@${rootB}/src/onlyb-mod.ts`);
+    expect(r).not.toContain("@src/"); // no roots[0] file matches this query
+  });
+});

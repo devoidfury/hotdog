@@ -16,6 +16,7 @@ import type {
   SetConfigKeyResultWire,
   EditConfigListResultWire,
   ListDirResultWire,
+  SearchFilesResultWire,
   ReadFileResultWire,
   FileOpResultWire,
   WorkspaceStatusRepoWire,
@@ -555,6 +556,7 @@ export type ServerMessage =
   | SetConfigKeyResultWire
   | EditConfigListResultWire
   | ListDirResultWire
+  | SearchFilesResultWire
   | ReadFileResultWire
   | FileOpResultWire
   | AuthRequiredMessage

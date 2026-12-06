@@ -47,6 +47,7 @@ import { handleConfigSnapshot, handleConfigKeySet, handleConfigListEdit } from "
 import { handleWorkspaceStatusRefresh, handleWorkspaceBlobRequest } from "./workspace-status.ts";
 import {
   handleListDir,
+  handleSearchFiles,
   handleReadFile,
   handleCreateFile,
   handleCreateDir,
@@ -88,6 +89,7 @@ const MESSAGE_HANDLERS: Partial<Record<C2SType, MessageHandler>> = {
   [C2S.SET_CONFIG_KEY]: handleConfigKeySet,
   [C2S.EDIT_CONFIG_LIST]: handleConfigListEdit,
   [C2S.LIST_DIR]: handleListDir,
+  [C2S.SEARCH_FILES]: handleSearchFiles,
   [C2S.READ_FILE]: handleReadFile,
   [C2S.CREATE_FILE]: handleCreateFile,
   [C2S.CREATE_DIR]: handleCreateDir,

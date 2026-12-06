@@ -245,6 +245,19 @@ export interface EditorPopupCompleter {
    * EditorInputHandlers.popup by design -- TS drops the unused tail.)
    */
   (word: string, from: number): Completion[] | undefined;
+  /** Re-run the OPEN popup's completion under the live ignore posture (the
+   *  Alt+I flip calls it; no popup open = no-op). A warm answer repaints
+   *  now; a cold one leaves the rows until the provider reply replaces them
+   *  or closes the popup on empty. */
+  refreshOpenPopup(): void;
+}
+
+export interface EditorCompleterOptions {
+  /** Session-scoped ignore posture (the Alt+I binding lives in the mount
+   *  wiring). Read on every provider request and carried into the provider
+   *  cache key, so a flip never serves rows gathered under the old
+   *  posture; with no popup open the flip lands on the next request. */
+  respectIgnores?: () => boolean;
 }
 
 /**
@@ -264,11 +277,12 @@ export function buildEditorCompleter(
   core: CoreContext,
   getView: () => EditorView | null,
   shellMode: boolean,
+  options?: EditorCompleterOptions,
 ): EditorPopupCompleter {
   const providerCache = new Map<string, Completion[]>();
   const inFlight = new Set<string>();
 
-  return (word, from) => {
+  const complete = (word: string, from: number): Completion[] | undefined => {
     const view = getView();
     if (!view) return undefined;
     const lineBeforeCursor = view.text.slice(0, view.cursor);
@@ -281,32 +295,44 @@ export function buildEditorCompleter(
 
     // One provider round per word at a time; results merge into the cache.
     const agent = sessionManager.getAgent();
-    if (agent && !inFlight.has(word)) {
-      inFlight.add(word);
+    const respectIgnores = options?.respectIgnores?.() !== false;
+    const cacheKey = `${respectIgnores ? "i" : "n"}\u0000${word}`;
+    if (agent && !inFlight.has(cacheKey)) {
+      inFlight.add(cacheKey);
       const ctx = parseCompletionContext(view.text, view.cursor, agent);
+      if (!respectIgnores) ctx.respectIgnores = false;
       core.completion
         .request(ctx, 200)
-        .then((options) => {
+        .then((opts_) => {
           providerCache.set(
-            word,
-            options.map((o) => ({ label: o.display ?? o.value, insert: o.value })),
+            cacheKey,
+            opts_.map((o) => ({ label: o.display ?? o.value, insert: o.value })),
           );
           const live = getView();
           if (live && live.text.slice(from, live.cursor) === word) {
-            live.openPopup(mergeCandidates(providerCache.get(word) ?? [], wantPaths ? pathCompletions(word) : []), from);
+            live.openPopup(mergeCandidates(providerCache.get(cacheKey) ?? [], wantPaths ? pathCompletions(word) : []), from);
           }
         })
         .catch((e) => {
           logger.debug(`ui-interactive-cli: popup completion error: ${formatError(e)}`);
         })
         .finally(() => {
-          inFlight.delete(word);
+          inFlight.delete(cacheKey);
         });
     }
 
-    const merged = mergeCandidates(providerCache.get(word) ?? [], paths);
+    const merged = mergeCandidates(providerCache.get(cacheKey) ?? [], paths);
     return merged.length > 0 ? merged : undefined;
   };
+
+  complete.refreshOpenPopup = (): void => {
+    const view = getView();
+    if (!view || !view.popupOpen) return;
+    const from = view.popup.from;
+    const rows = complete(view.text.slice(from, view.cursor), from);
+    if (rows) view.openPopup(rows, from);
+  };
+  return complete;
 }
 
 /**

@@ -4072,6 +4072,18 @@ body.workbench-resizing {
     color: var(--error);
 }
 
+/* Truncated-row pointer into the palette's files mode: a real button, so
+   it stays keyboard-reachable, dressed as inline text. */
+.ft-note-link {
+    border: none;
+    background: none;
+    padding: 0;
+    font: inherit;
+    color: var(--accent);
+    text-decoration: underline;
+    cursor: pointer;
+}
+
 /* ── Workbench read-only file viewer ─────────────────────────────────────── */
 
 .file-view {

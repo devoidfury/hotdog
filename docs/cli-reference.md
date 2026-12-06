@@ -42,6 +42,11 @@ hotdog extension list            # The install tree with resolved versions, cros
                                  # configured extensionPaths (uninstalled specs are named with the fix)
                                  # All three take --json for a machine envelope
 hotdog webui                     # Start the web UI server
+                                 # Hidden-tab signaling: title badge, favicon dot, and one browser
+                                 # notification per turn end while the tab is hidden. Badge and
+                                 # favicon need no permission and always work; the single
+                                 # Notification permission ask rides the first off-edge and can be
+                                 # spent silently by browser prompt policy
 hotdog rpc                       # Machine interface: JSONL commands on stdin, records on stdout
                                  # (versioned protocol: prompts, cancel, status, question answers;
                                  # see docs/machine-rpc.md)
@@ -318,6 +323,14 @@ stdin+stdout, TERM not `dumb`):
   buffer stays in the frame across wrapped rows, kill ops work per logical
   line, and the submitted echo lands as padded scrollback rows. Multi-line
   bracketed pastes keep collapsing to `[Paste #N]` markers regardless.
+- **Alt+I toggles the completion ignore layer** (session-scoped, nothing
+  persisted; one chord shared with the webui): with it off, `@`/path
+  completion also offers what the ignore rules hide (built-in noise dirs,
+  `hotdog.ignore`, nested `.gitignore`). Each flip prints one transcript
+  line (`ignores off -- Alt+I re-enables` / `ignores on`); an already-open
+  popup re-answers its visible rows immediately, otherwise the posture
+  lands on the next completion request. The workspace deny list is
+  security and never part of the toggle.
 - **Status line** (top frame row) mirrors the webui footer, with every
   segment gated on what the session has actually attested (no number is
   ever invented). The row paints as a full-width bar (palette `status_bar`:

@@ -1,8 +1,8 @@
-// Workspace file listing, text reading, and the file ops for the webui
-// workbench (C2S listDir / readFile / createFile / createDir / renamePath /
-// deletePath / saveFile -> requestId-correlated S2C replies). uploadPayload
-// serves the same family over HTTP (webui POST /upload, the twin of GET
-// /download): same confinement, raw streamed bytes.
+// Workspace file listing, path search, text reading, and the file ops for
+// the webui workbench (C2S listDir / searchFiles / readFile / createFile /
+// createDir / renamePath / deletePath / saveFile -> requestId-correlated S2C
+// replies). uploadPayload serves the same family over HTTP (webui POST
+// /upload, the twin of GET /download): same confinement, raw streamed bytes.
 //
 // CONFINEMENT IS THE WHOLE BALLGAME: this is a web socket reaching the
 // filesystem. Hard rules:
@@ -42,17 +42,26 @@
 
 import path from "node:path";
 import fsPromises, { type FileHandle } from "node:fs/promises";
-import type { Stats } from "node:fs";
+import { type Stats } from "node:fs";
 import { cwd } from "node:process";
 import { formatError } from "@core/error.ts";
 import { logger } from "@utils/logger.ts";
-import { Workspace, PathEscapeError, pathMatchesRule } from "@utils/workspace.ts";
+import { Workspace, PathEscapeError } from "@utils/workspace.ts";
+import {
+  byDirsThenName,
+  deniedRuleFor,
+  defaultTopIgnoreLayer,
+  searchWorkspace,
+} from "@utils/file-search.ts";
 import type { CoreContext } from "@core/extensions/types.ts";
 import {
   S2C,
   errorFrame,
   errorText,
   MAX_LIST_DIR_ENTRIES,
+  MAX_SEARCH_FILES_RESULTS,
+  MAX_SEARCH_FILES_SCANNED,
+  MAX_SEARCH_FILES_DEPTH,
   MAX_FILE_READ_CHARS,
   MAX_FILE_WRITE_BYTES,
   READ_LINES_DEFAULT,
@@ -61,6 +70,7 @@ import {
   type FileOpResultWire,
   type ListDirResultWire,
   type ReadFileResultWire,
+  type SearchFilesResultWire,
 } from "./protocol.ts";
 import { SessionRegistry } from "./session-registry.ts";
 import type { RouteContext } from "./route-types.ts";
@@ -80,45 +90,6 @@ export function workspaceFor(core: CoreContext | undefined): Workspace {
   const roots = (core?.resolved?.workspaceRoots as string[] | undefined) ?? [cwd()];
   const deny = core?.resolved?.workspaceDeny as readonly string[] | null | undefined;
   return deny != null ? new Workspace(roots, deny) : new Workspace(roots);
-}
-
-/** Owning root of a lexical absolute path (null when outside every root).
- *  Mirrors workspace.ts's private `within` (that module is out of this
- *  phase's scope); resolveSafe stays the authoritative gate for every fs
- *  touch -- this only feeds the listing filter's root exception. */
-function ownerOf(roots: string[], absolutePath: string): string | null {
-  for (const r of roots) {
-    if (absolutePath === r || absolutePath.startsWith(r.endsWith(path.sep) ? r : r + path.sep)) {
-      return r;
-    }
-  }
-  return null;
-}
-
-/**
- * Denylist verdict for a directory-listing candidate, mirroring
- * Workspace.#deniedRule exactly (gitignore-style order, last match wins,
- * `!` negations, root exception) via the exported pathMatchesRule. The
- * authoritative check on expand/read is resolveSafe itself; mirroring keeps
- * the listing free of dead ends without paying a realpath walk per entry.
- */
-function deniedRuleFor(workspace: Workspace, absolutePath: string): string | null {
-  const owner = ownerOf(workspace.roots, absolutePath);
-  if (owner === null) return null; // never reached in practice: the listed dir passed resolveSafe
-  const comps = absolutePath.split(path.sep).filter(Boolean);
-  const ownerComps = owner.split(path.sep).filter(Boolean);
-  let matched: string | null = null;
-  let denied = false;
-  for (const candidate of workspace.deniedPatterns) {
-    const negated = candidate.startsWith("!");
-    const rule = negated ? candidate.slice(1) : candidate;
-    if (!negated && pathMatchesRule(ownerComps, rule)) continue; // the root itself is trusted
-    if (pathMatchesRule(comps, rule)) {
-      matched = candidate;
-      denied = !negated;
-    }
-  }
-  return denied ? matched : null;
 }
 
 /** One-line honest text for a readdir failure the pre-stat did not predict. */
@@ -144,13 +115,6 @@ function rejectionsAreHonest(e: unknown, display?: string): { error: string } | 
 }
 
 // ── listDir ─────────────────────────────────────────────────────────────────
-
-const byDirsThenName = (a: { name: string; isDirectory(): boolean }, b: { name: string; isDirectory(): boolean }): number => {
-  const ad = a.isDirectory() ? 0 : 1;
-  const bd = b.isDirectory() ? 0 : 1;
-  if (ad !== bd) return ad - bd;
-  return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
-};
 
 /**
  * Build the listDir payload for one off-the-wire path. resolveSafe runs
@@ -185,12 +149,16 @@ export async function listDirPayload(
     return { error: fsErrorMessage(e, display) };
   }
 
-  const kept = dirents.filter((d) => deniedRuleFor(workspace, path.join(resolved, d.name)) === null);
+  // {name,isDir,...dirent}: the shared byDirsThenName comparator reads the
+  // flat shape; the sort result (and the wire order) is what the Dirent had.
+  const kept = dirents
+    .filter((d) => deniedRuleFor(workspace, path.join(resolved, d.name)) === null)
+    .map((d) => ({ name: d.name, isDir: d.isDirectory(), dirent: d }));
   kept.sort(byDirsThenName);
   const slice = kept.slice(0, MAX_LIST_DIR_ENTRIES);
 
   const entries: DirEntryWire[] = [];
-  for (const d of slice) {
+  for (const { dirent: d } of slice) {
     const childPath = path.join(resolved, d.name);
     const entry: DirEntryWire = { name: d.name, path: childPath, isDir: d.isDirectory() };
     if (d.isSymbolicLink()) entry.isSymlink = true;
@@ -231,6 +199,58 @@ export async function handleListDir(ctx: RouteContext): Promise<void> {
     })
     .catch((err: unknown) => {
       logger.warn(`[websocket] listDir failed: ${formatError(err)}`);
+      SessionRegistry.sendSafe(ws, errorFrame(err));
+    });
+}
+
+// ── searchFiles ─────────────────────────────────────────────────────────────
+//
+// The walk, the matcher, the ignore layer, and lift-by-query live in
+// @utils/file-search.ts. This section is the wire side: it owns the
+// MAX_SEARCH_FILES_* caps, builds the top ignore layer per request
+// (config-live: a hotdog.ignore edit lands on the next search), and maps
+// the seam result onto SearchFilesResultWire.
+
+/** Wire-shaped wrapper over the shared seam. `ignore` present = the
+ *  ignoring walk; absent = the WHOLE UX ignore layer off while deny, caps,
+ *  and matching stand exactly as before. Exported for tests. */
+export async function searchPayload(
+  workspace: Workspace,
+  rawQuery: unknown,
+  ignore?: (relPath: string) => boolean,
+): Promise<Partial<SearchFilesResultWire>> {
+  const res = await searchWorkspace({
+    workspace,
+    query: rawQuery,
+    respectIgnores: ignore !== undefined,
+    topIgnoreLayer: ignore,
+    caps: {
+      maxResults: MAX_SEARCH_FILES_RESULTS,
+      maxScanned: MAX_SEARCH_FILES_SCANNED,
+      maxDepth: MAX_SEARCH_FILES_DEPTH,
+    },
+  });
+  if (res.error !== undefined) return { error: res.error };
+  const out: Partial<SearchFilesResultWire> = { matches: res.matches };
+  if (res.truncated) out.truncated = true;
+  if (res.ignored) out.ignored = true;
+  return out;
+}
+
+export async function handleSearchFiles(ctx: RouteContext): Promise<void> {
+  const { ws, msg, core } = ctx;
+  const requestId = typeof msg.requestId === "number" ? msg.requestId : undefined;
+  // Awaited: the walk is real I/O. The ignore file is re-read per request
+  // (config-live); respectIgnores: false skips building the matcher at all,
+  // so nothing is read for the layer and `ignored` never attests. Anything
+  // but boolean false keeps today's walk (wire contract: C2S SEARCH_FILES).
+  const ignore = msg.respectIgnores === false ? undefined : await defaultTopIgnoreLayer();
+  await searchPayload(workspaceFor(core), msg.query, ignore)
+    .then((payload) => {
+      SessionRegistry.sendSafe(ws, { ...payload, type: S2C.SEARCH_FILES_RESULT, requestId });
+    })
+    .catch((err: unknown) => {
+      logger.warn(`[websocket] searchFiles failed: ${formatError(err)}`);
       SessionRegistry.sendSafe(ws, errorFrame(err));
     });
 }

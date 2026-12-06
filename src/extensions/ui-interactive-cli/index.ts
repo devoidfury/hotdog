@@ -1076,7 +1076,14 @@ export async function runInteractiveSession(
     // listeners -- stray pauses stay neutered (the stray-pause pitfall); the
     // one pause that does land is suspend()'s real pause during a child handoff.
     bridge.mount();
-    const editorCompleter = buildEditorCompleter(sessionManager, core, () => bridge.editor, !!shellMode);
+    // Session-scoped completion-ignore posture (no persistence, no config
+    // key): Alt+I flips it (the chord is shared with the webui). The popup
+    // model has no footer seam, so each flip prints one transcript line;
+    // an open popup re-answers immediately via refreshOpenPopup.
+    let respectsIgnores = true;
+    const editorCompleter = buildEditorCompleter(sessionManager, core, () => bridge.editor, !!shellMode, {
+      respectIgnores: () => respectsIgnores,
+    });
     bridge.mountEditorInput(options.keySource ?? new StdinKeySource(process.stdin), {
       submit: (line) => {
         // Fire-and-forget like the readline "line" wiring, with the
@@ -1095,6 +1102,15 @@ export async function runInteractiveSession(
       },
       unhandled: (key) => {
         if (key === "ctrl-x") toggleDictation();
+        else if (key === "alt-i") {
+          respectsIgnores = !respectsIgnores;
+          sink.log(
+            respectsIgnores
+              ? "[completions] ignores on -- Alt+I includes them"
+              : "[completions] ignores off -- Alt+I re-enables",
+          );
+          editorCompleter.refreshOpenPopup();
+        }
       },
     });
     if (bridge.editor && editorPasteHandler) {

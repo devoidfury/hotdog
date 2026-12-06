@@ -1,9 +1,12 @@
-import fsPromises from "node:fs/promises";
-import { isAbsolute, dirname } from "node:path";
 import { cwd } from "node:process";
 import { logger } from "@utils/logger.ts";
 import { formatError } from "@core/error.ts";
-import { Workspace, PathEscapeError } from "@utils/workspace.ts";
+import { Workspace } from "@utils/workspace.ts";
+import {
+  defaultTopIgnoreLayer,
+  searchWorkspace,
+  type FileSearchCaps,
+} from "@utils/file-search.ts";
 import type { CompletionContext } from "@core/completion.ts";
 
 function currentWord(ctx: CompletionContext): string {
@@ -23,6 +26,39 @@ export function matcher(ctx: CompletionContext) {
   return currentWordText.startsWith("@") || isBarePath(currentWordText);
 }
 
+/** Walk budgets for one completion request; the provider picks its own
+ *  numbers (the wire's MAX_SEARCH_FILES_* do not apply here). */
+const SEARCH_CAPS: FileSearchCaps = { maxResults: 200, maxScanned: 20_000, maxDepth: 8 };
+const PROVIDER_RESULT_CAP = 50;
+
+/** Split the word into query text plus the spelling the insertion must
+ *  replay (a configured root's absolute prefix, or "./"). The walk answers
+ *  root-relative text; this is string surgery, never path resolution. */
+function splitWord(word: string, isAttachment: boolean, roots: string[]): { query: string; base: string } {
+  let raw = isAttachment ? word.slice(1) : word;
+  for (const root of roots) {
+    if (raw === root) return { query: "", base: root + "/" };
+    if (raw.startsWith(root + "/")) {
+      return { query: raw.slice(root.length + 1), base: root + "/" };
+    }
+  }
+  const dots = raw.match(/^(\.\/)+/);
+  if (dots) return { query: raw.slice(dots[0].length), base: "./" };
+  return { query: raw.replace(/^\/+/, ""), base: "" };
+}
+
+/**
+ * Fuzzy path completion over the shared search seam (utils/file-search.ts):
+ * the word is a query against root-relative path TEXT, never a path. An
+ * empty query lists what is there (the "@" posture). Results are the
+ * ancestor DIRECTORIES of matches (deduped, ending in "/", so the user can
+ * narrow first), then the files, both in walk order; values replay the
+ * word's spelling ("@", an absolute root prefix, or "./").
+ *
+ * Entries with a dot-prefixed segment are never suggested; an explicit @
+ * reference in submitted text attaches regardless (the input hook never
+ * consults this provider).
+ */
 export async function completion(ctx: CompletionContext) {
   const word = currentWord(ctx);
   const isAttachment = word.startsWith("@");
@@ -33,65 +69,55 @@ export async function completion(ctx: CompletionContext) {
   // null/undefined both mean "unconfigured" -- fall back to the defaults.
   const deny = ctx.agent?.config?.workspaceDeny as readonly string[] | null | undefined;
   const workspace = deny != null ? new Workspace(roots, deny) : new Workspace(roots);
-  let baseDir = workspace.root;
-
-  const pathPrefix = isAttachment ? word.slice(1) : word;
 
   try {
-    let searchDir: string;
-    let prefixToMatch: string;
-
-    if (isAbsolute(pathPrefix)) {
-      try {
-        searchDir = workspace.resolveSafe(pathPrefix);
-      } catch (e: unknown) {
-        if (e instanceof PathEscapeError) return [];
-        throw e;
-      }
-      searchDir = dirname(searchDir);
-      prefixToMatch = pathPrefix.slice(searchDir.length + 1);
-    } else if (pathPrefix.includes("/")) {
-      const lastSlash = pathPrefix.lastIndexOf("/");
-      const relDir = pathPrefix.slice(0, lastSlash);
-      try {
-        searchDir = workspace.resolveSafe(relDir);
-      } catch (e: unknown) {
-        if (e instanceof PathEscapeError) {
-          return [];
-        }
-        throw e;
-      }
-      prefixToMatch = pathPrefix.slice(lastSlash + 1);
-    } else {
-      searchDir = baseDir;
-      prefixToMatch = pathPrefix;
-    }
-
-    const entries = await fsPromises.readdir(searchDir, {
-      withFileTypes: true,
+    const { query, base } = splitWord(word, isAttachment, workspace.roots);
+    const respectIgnores = ctx.respectIgnores !== false;
+    const res = await searchWorkspace({
+      workspace,
+      query,
+      respectIgnores,
+      emptyQueryMatchesAll: true,
+      topIgnoreLayer: respectIgnores ? await defaultTopIgnoreLayer() : undefined,
+      caps: SEARCH_CAPS,
     });
-    const matches = entries
-      .filter((entry) => {
-        // Skip hidden files/dirs and node_modules
-        if (entry.name.startsWith(".") || entry.name === "node_modules") {
-          return false;
-        }
-        return entry.name.toLowerCase().startsWith(prefixToMatch.toLowerCase());
-      })
-      .map((entry) => {
-        const name = entry.isDirectory() ? entry.name + "/" : entry.name;
-        const fullPath =
-          pathPrefix.includes("/") || isAbsolute(pathPrefix)
-            ? (isAbsolute(pathPrefix)
-                ? dirname(pathPrefix)
-                : pathPrefix.slice(0, pathPrefix.lastIndexOf("/"))) +
-              "/" +
-              name
-            : name;
-        return { value: (isAttachment ? "@" : "") + fullPath };
-      });
+    if (res.error !== undefined || !res.matches) return [];
 
-    return matches;
+    const at = isAttachment ? "@" : "";
+    const files: string[] = [];
+    const dirs: string[] = [];
+    const seen = new Set<string>();
+    for (const match of res.matches) {
+      const rel = match.path;
+      const comps = rel.split("/");
+      if (comps.some((c) => c.startsWith("."))) continue;
+      // An inserted value must resolve back to THIS match: bare ""/"./"
+      // spellings resolve against roots[0] (Workspace.resolveSafe), an
+      // absolute base names its own root. Anything else replays match.root's
+      // prefix -- a bare value for a foreign-root match is dead, and with a
+      // same-path twin it silently attaches the wrong root's file.
+      const bare = base === "" || base === "./";
+      const namesThisRoot = bare ? match.root === workspace.roots[0] : base === match.root + "/";
+      const prefix = at + (namesThisRoot ? base : match.root + "/");
+      for (let i = 1; i < comps.length; i++) {
+        const dir = prefix + comps.slice(0, i).join("/") + "/";
+        if (!seen.has(dir)) {
+          seen.add(dir);
+          dirs.push(dir);
+        }
+      }
+      const value = prefix + rel;
+      if (!seen.has(value)) {
+        seen.add(value);
+        files.push(value);
+      }
+    }
+    const out: { value: string }[] = [];
+    for (const value of [...dirs, ...files]) {
+      out.push({ value });
+      if (out.length >= PROVIDER_RESULT_CAP) break;
+    }
+    return out;
   } catch (e) {
     logger.debug(`file-attachment: completion error: ${formatError(e)}`);
     return [];

@@ -26,6 +26,7 @@ import { contextMenuAtom, showCopyToast } from "../sidebar/row-menus.ts";
 import { searchAtom } from "../sidebar/search-panel.ts";
 import { settingsAtom } from "../settings/settings.ts";
 import { paletteAtom } from "./palette.tsx";
+import { isIgnoresChord, loadRespectIgnores, storeRespectIgnores } from "../ignores-pref.ts";
 import { type TaskInfoWire } from "@extensions/websocket/protocol.ts";
 
 // Tab-completion popup for the composer (server-driven, see C2S.COMPLETE).
@@ -544,6 +545,18 @@ export function onChatKeydown(e: KeyboardEvent): void {
   const menu = completionAtom();
 
   if (menu) {
+    if (isIgnoresChord(e)) {
+      // Alt+I flips the shared ignore pref (ignores-pref.ts) and
+      // re-requests the current word, so the visible rows re-answer. Bound
+      // only while this popup is up: the palette owns the chord under its
+      // overlay (the two must never double-handle), and outside the popup
+      // it stays unbound rather than stealing plain typing.
+      if (paletteAtom()) return;
+      e.preventDefault();
+      storeRespectIgnores(!loadRespectIgnores());
+      requestCompletions(el);
+      return;
+    }
     if (e.key === "Escape") {
       e.preventDefault();
       dismissCompletion();

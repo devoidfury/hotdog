@@ -793,6 +793,9 @@ class DDocument extends DNode {
   documentElement: DElement;
   body: DElement;
   head: DElement;
+  /** String slot (real DOM reflects <head><title>); the notify sinks only
+   *  need the read/write cell. */
+  title = "";
   /** Where focus() lands; blurred elements fall back to <body> (real browsers
    *  say <body> too when nothing else holds focus). */
   activeElement: DElement;

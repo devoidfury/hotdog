@@ -14,8 +14,17 @@ import {
   filterPalette,
   onPaletteQuery,
   openPalette,
+  openPaletteFiles,
+  onSearchFilesReply,
   paletteAtom,
+  PALETTE_IGNORES_STORAGE_KEY,
+  rankFiles,
+  setQuickFileOpener,
+  SEARCH_DEBOUNCE_MS,
+  SEARCH_TIMEOUT_MS,
+  togglePaletteIgnores,
 } from "@extensions/webui/ui/composer/palette.tsx";
+import type { SearchFileMatchWire } from "@extensions/websocket/protocol.ts";
 import { FakeWebSocket, useFakeWebSocket } from "./index.ts";
 import { mount, type DomNode } from "@utils/jsx";
 
@@ -26,7 +35,12 @@ let stopRender: (() => void) | null = null;
 
 function makeChat(): { ws: FakeWebSocket } {
   const container = document.createElement("div");
-  chat = createChat({ token: "tok", host: "test.host", getMessageListContainer: () => container });
+  chat = createChat({
+    token: "tok",
+    host: "test.host",
+    getMessageListContainer: () => container,
+    onSearchFiles: onSearchFilesReply,
+  });
   setChat(chat);
   const ws = FakeWebSocket.instances[FakeWebSocket.instances.length - 1]!;
   ws.fireOpen();
@@ -78,6 +92,7 @@ afterEach(() => {
   stopRender?.();
   stopRender = null;
   closePalette(); // a test that left the overlay open must not leak state
+  setQuickFileOpener(() => {}); // the files-mode seam must not leak either
   paletteAtom(null);
   completionAtom(null);
   chat?.disconnect();
@@ -334,5 +349,680 @@ describe("command palette suppresses the completion menu", () => {
     // The palette's own request stays independent and still answers.
     replyNames(ws);
     expect(paletteAtom()!.options.map((o) => o.value)).toEqual(NAMES);
+  });
+});
+
+// ── FILES mode ("@ <name>"): server search, client ranking ─────────────────
+
+function searchReqs(ws: FakeWebSocket): Array<Record<string, unknown>> {
+  return sent(ws).filter((f) => f.type === "searchFiles");
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+function replySearch(
+  ws: FakeWebSocket,
+  requestId: unknown,
+  payload: { matches?: SearchFileMatchWire[]; truncated?: boolean; ignored?: boolean; error?: string },
+): void {
+  ws.fireMessage({ type: "searchFilesResult", requestId, ...payload });
+}
+
+const rowTexts = (host: Element): string[] =>
+  Array.from(host.querySelectorAll(".completion-item")).map((el) => el.textContent ?? "");
+
+describe("command palette files mode", () => {
+  it("@ flips the placeholder and promises files; the empty term sends nothing", async () => {
+    const { ws } = makeChat();
+    const host = mountPalette();
+    openPalette();
+    await Promise.resolve();
+    replyNames(ws);
+    const input = host.querySelector("#command-palette-input")!;
+    fireInput(input, "@");
+    expect(input.getAttribute("placeholder")).toBe("Search file paths");
+    expect(host.querySelector(".combobox-empty")!.textContent).toContain("Type a file path");
+    await sleep(SEARCH_DEBOUNCE_MS + 40);
+    expect(searchReqs(ws)).toHaveLength(0);
+  });
+
+  it("rapid typing yields ONE request per pause, carrying the newest term", async () => {
+    const { ws } = makeChat();
+    const host = mountPalette();
+    openPalette();
+    await Promise.resolve();
+    replyNames(ws);
+    const input = host.querySelector("#command-palette-input")!;
+    fireInput(input, "@gam");
+    fireInput(input, "@gamm");
+    fireInput(input, "@gamma");
+    await sleep(SEARCH_DEBOUNCE_MS + 40);
+    const reqs = searchReqs(ws);
+    expect(reqs).toHaveLength(1);
+    expect(reqs[0]!.query).toBe("gamma");
+  });
+
+  it("the owner's queries put tests/dom-helper/index.ts on top: @tests/ind and @dom-helper/", async () => {
+    const { ws } = makeChat();
+    const host = mountPalette();
+    openPalette();
+    await Promise.resolve();
+    replyNames(ws);
+    const input = host.querySelector("#command-palette-input")!;
+    // The shallower non-matching decoy stays below (ranked client-side).
+    fireInput(input, "@dom-helper/");
+    await sleep(SEARCH_DEBOUNCE_MS + 40);
+    expect(searchReqs(ws).at(-1)!.query).toBe("dom-helper/");
+    replySearch(ws, searchReqs(ws).at(-1)!.requestId, {
+      matches: [
+        { root: "/rt", path: "index2.ts" },
+        { root: "/rt", path: "tests/dom-helper/index.ts" },
+      ],
+    });
+    expect(rowTexts(host)[0]).toBe("index.tsrt/tests/dom-helper/index.ts");
+    // @tests/ind: the top-level index2.ts decoy (basename starts with "ind"
+    // but no "tests" dir) must NOT outrank it.
+    fireInput(input, "@tests/ind");
+    await sleep(SEARCH_DEBOUNCE_MS + 40);
+    expect(searchReqs(ws).at(-1)!.query).toBe("tests/ind");
+    replySearch(ws, searchReqs(ws).at(-1)!.requestId, {
+      matches: [
+        { root: "/rt", path: "index2.ts" },
+        { root: "/rt", path: "tests/dom-helper/index.ts" },
+      ],
+    });
+    expect(rowTexts(host)).toEqual([
+      "index.tsrt/tests/dom-helper/index.ts",
+      "index2.tsrt/index2.ts",
+    ]);
+  });
+
+  it("a bare @ resets the pane: the previous term's rows never pose as its answer", async () => {
+    const { ws } = makeChat();
+    const host = mountPalette();
+    openPalette();
+    await Promise.resolve();
+    replyNames(ws);
+    const input = host.querySelector("#command-palette-input")!;
+    fireInput(input, "@gam");
+    await sleep(SEARCH_DEBOUNCE_MS + 40);
+    replySearch(ws, searchReqs(ws).at(-1)!.requestId, {
+      matches: [{ root: "/rt", path: "gamma.ts" }],
+    });
+    expect(rowTexts(host)).toEqual(["gamma.tsrt/gamma.ts"]);
+    fireInput(input, "@");
+    expect(rowTexts(host)).toEqual([]);
+    expect(host.querySelector(".combobox-empty")!.textContent).toContain("Type a file path");
+    expect(paletteAtom()!.files).toBeNull();
+    await sleep(SEARCH_DEBOUNCE_MS + 40);
+    expect(searchReqs(ws)).toHaveLength(1);
+  });
+
+  it("replies render client-ranked: basename prefix first, substring after; ties shallower, then by path", async () => {
+    const { ws } = makeChat();
+    const host = mountPalette();
+    openPalette();
+    await Promise.resolve();
+    replyNames(ws);
+    const input = host.querySelector("#command-palette-input")!;
+    fireInput(input, "@gam");
+    await sleep(SEARCH_DEBOUNCE_MS + 40);
+    replySearch(ws, searchReqs(ws).at(-1)!.requestId, {
+      matches: [
+        { root: "/rt", path: "src/gamma-long.ts" },
+        { root: "/rt", path: "other/zz_gamma.ts" },
+        { root: "/rt", path: "gamma.ts" },
+      ],
+    });
+    expect(rowTexts(host)).toEqual([
+      "gamma.tsrt/gamma.ts",
+      "gamma-long.tsrt/src/gamma-long.ts",
+      "zz_gamma.tsrt/other/zz_gamma.ts",
+    ]);
+    // truncated rides its own line.
+    replySearch(ws, searchReqs(ws).at(-1)!.requestId, {
+      matches: [{ root: "/rt", path: "gamma.ts" }],
+      truncated: true,
+    });
+    expect(host.querySelector(".command-palette-list")!.textContent).toContain("keep typing");
+  });
+
+  it("stale drops: an out-of-order reply renders NOTHING; the current one does", async () => {
+    const { ws } = makeChat();
+    const host = mountPalette();
+    openPalette();
+    await Promise.resolve();
+    replyNames(ws);
+    const input = host.querySelector("#command-palette-input")!;
+    fireInput(input, "@aa");
+    await sleep(SEARCH_DEBOUNCE_MS + 40);
+    const first = searchReqs(ws)[0]!.requestId;
+    fireInput(input, "@ab");
+    await sleep(SEARCH_DEBOUNCE_MS + 40);
+    expect(searchReqs(ws)).toHaveLength(2);
+    replySearch(ws, first, { matches: [{ root: "/rt", path: "STALE-FILE.txt" }] });
+    expect(rowTexts(host)).toEqual([]);
+    const second = searchReqs(ws)[1]!.requestId;
+    replySearch(ws, second, { matches: [{ root: "/rt", path: "abfile.txt" }] });
+    expect(rowTexts(host)).toEqual(["abfile.txtrt/abfile.txt"]);
+  });
+
+  it("Enter opens the selected file through the registered seam (focus back, no submit)", async () => {
+    const { ws } = makeChat();
+    const { ta } = attachComposerTextarea();
+    const host = mountPalette();
+    openPalette();
+    await Promise.resolve();
+    replyNames(ws);
+    const opened: string[] = [];
+    setQuickFileOpener((p) => opened.push(p));
+    const input = host.querySelector("#command-palette-input")!;
+    fireInput(input, "@gam");
+    await sleep(SEARCH_DEBOUNCE_MS + 40);
+    replySearch(ws, searchReqs(ws).at(-1)!.requestId, {
+      matches: [
+        { root: "/work/rootA", path: "gamma.ts" },
+        { root: "/work/rootA", path: "sub/gamma-two.log" },
+      ],
+    });
+    // ArrowUp from the head wraps (the shared grammar); Enter opens that row.
+    fireKey(input, "ArrowUp");
+    fireKey(input, "Enter");
+    expect(opened).toEqual(["/work/rootA/sub/gamma-two.log"]);
+    expect(paletteAtom()).toBeNull();
+    expect(document.activeElement).toBe(ta as unknown as globalThis.Element);
+    expect(sent(ws).some((f) => f.type === "command")).toBe(false);
+  });
+
+  it("a mousedown on a result row opens it, same seam", async () => {
+    const { ws } = makeChat();
+    const host = mountPalette();
+    openPalette();
+    await Promise.resolve();
+    replyNames(ws);
+    const opened: string[] = [];
+    setQuickFileOpener((p) => opened.push(p));
+    const input = host.querySelector("#command-palette-input")!;
+    fireInput(input, "@gam");
+    await sleep(SEARCH_DEBOUNCE_MS + 40);
+    replySearch(ws, searchReqs(ws).at(-1)!.requestId, {
+      matches: [{ root: "/work/rootA", path: "gamma.ts" }],
+    });
+    host.querySelectorAll(".completion-item")[0]!.dispatchEvent({
+      type: "mousedown",
+      preventDefault: () => {},
+    } as unknown as Event);
+    expect(opened).toEqual(["/work/rootA/gamma.ts"]);
+    expect(paletteAtom()).toBeNull();
+  });
+
+  it("an old daemon never answers: the pane says so after the timeout (no hang, Enter inert)", async () => {
+    const { ws } = makeChat();
+    const host = mountPalette();
+    openPalette();
+    await Promise.resolve();
+    replyNames(ws);
+    const input = host.querySelector("#command-palette-input")!;
+    fireInput(input, "@slow");
+    await sleep(SEARCH_DEBOUNCE_MS + SEARCH_TIMEOUT_MS + 150);
+    expect(host.querySelector(".combobox-empty")!.textContent).toContain("newer daemon");
+    fireKey(input, "Enter");
+    expect(paletteAtom()).not.toBeNull();
+    expect(sent(ws).some((f) => f.type === "command")).toBe(false);
+  });
+
+  it("a mid-flight connection swap drops the old-daemon timer (no misreport about the new daemon)", async () => {
+    const { ws } = makeChat();
+    const host = mountPalette();
+    openPalette();
+    await Promise.resolve();
+    replyNames(ws);
+    const input = host.querySelector("#command-palette-input")!;
+    fireInput(input, "@gam");
+    await sleep(SEARCH_DEBOUNCE_MS + 40);
+    expect(searchReqs(ws)).toHaveLength(1);
+    setChat(null); // logout under the in-flight request; the old socket never answers
+    await sleep(SEARCH_TIMEOUT_MS + 150);
+    const paneText = host.querySelector(".combobox-empty")?.textContent ?? "";
+    expect(paneText).not.toContain("newer daemon");
+    // The drop still unfreezes the pane: inert empty, not a "Searching..." freeze.
+    expect(paneText).not.toContain("Searching");
+    expect(paletteAtom()!.files!.loading).toBe(false);
+    expect(host.querySelector('[role="status"]')).toBeNull();
+  });
+
+  it("the ignore hint rides ONLY replies that attest ignored", async () => {
+    const { ws } = makeChat();
+    const host = mountPalette();
+    openPalette();
+    await Promise.resolve();
+    replyNames(ws);
+    const input = host.querySelector("#command-palette-input")!;
+    fireInput(input, "@gam");
+    await sleep(SEARCH_DEBOUNCE_MS + 40);
+    const requestId = searchReqs(ws).at(-1)!.requestId;
+    // A plain reply: no hint (the field did not land).
+    replySearch(ws, requestId, { matches: [{ root: "/rt", path: "gamma.ts" }] });
+    expect(host.textContent).not.toContain("ignore rules hid some matches");
+    // ignored:true hints beside the results.
+    replySearch(ws, requestId, {
+      matches: [{ root: "/rt", path: "gamma.ts" }],
+      ignored: true,
+    });
+    const hints = Array.from(host.querySelectorAll(".combobox-empty")).map((el) => el.textContent);
+    expect(hints).toContain("ignore rules hid some matches -- type a folder name to search it");
+    expect(rowTexts(host)).toEqual(["gamma.tsrt/gamma.ts"]);
+    // The next search resets it: a fresh request starts un-hinted.
+    fireInput(input, "@gamb");
+    await sleep(SEARCH_DEBOUNCE_MS + 40);
+    expect(paletteAtom()!.files!.ignored).toBe(false);
+    expect(host.textContent).not.toContain("ignore rules hid some matches");
+  });
+
+  it("a server refusal rides the pane verbatim", async () => {
+    const { ws } = makeChat();
+    const host = mountPalette();
+    openPalette();
+    await Promise.resolve();
+    replyNames(ws);
+    const input = host.querySelector("#command-palette-input")!;
+    fireInput(input, "@nope");
+    await sleep(SEARCH_DEBOUNCE_MS + 40);
+    replySearch(ws, searchReqs(ws).at(-1)!.requestId, { error: "some honest refusal" });
+    expect(host.querySelector(".combobox-empty")!.textContent).toBe("some honest refusal");
+  });
+
+  it("a reply that lands after the close drops silently", async () => {
+    const { ws } = makeChat();
+    const host = mountPalette();
+    openPalette();
+    await Promise.resolve();
+    replyNames(ws);
+    const input = host.querySelector("#command-palette-input")!;
+    fireInput(input, "@gam");
+    await sleep(SEARCH_DEBOUNCE_MS + 40);
+    const requestId = searchReqs(ws).at(-1)!.requestId;
+    closePalette();
+    replySearch(ws, requestId, { matches: [{ root: "/rt", path: "gamma.ts" }] });
+    expect(paletteAtom()).toBeNull();
+  });
+
+  it("openPaletteFiles flips an OPEN commands-mode palette (the tree-hint affordance)", async () => {
+    const { ws } = makeChat();
+    const host = mountPalette();
+    openPalette();
+    await Promise.resolve();
+    replyNames(ws);
+    openPaletteFiles();
+    await Promise.resolve();
+    const input = host.querySelector("#command-palette-input")!;
+    expect((input as unknown as { value: string }).value).toBe("@");
+    expect(input.getAttribute("placeholder")).toBe("Search file paths");
+    fireInput(input, "@gam");
+    await sleep(SEARCH_DEBOUNCE_MS + 40);
+    replySearch(ws, searchReqs(ws).at(-1)!.requestId, {
+      matches: [{ root: "/rt", path: "gamma.ts" }],
+    });
+    expect(rowTexts(host)).toEqual(["gamma.tsrt/gamma.ts"]);
+  });
+
+  it("slash mode never touches the search wire", async () => {
+    const { ws } = makeChat();
+    const host = mountPalette();
+    openPalette();
+    await Promise.resolve();
+    replyNames(ws);
+    const input = host.querySelector("#command-palette-input")!;
+    expect(input.getAttribute("placeholder")).toContain("@");
+    fireInput(input, "toke");
+    fireKey(input, "Enter");
+    expect(sent(ws).some((f) => f.type === "command")).toBe(true);
+    expect(searchReqs(ws)).toHaveLength(0);
+  });
+});
+
+describe("rankFiles (pure)", () => {
+  it("basename prefix > basename substring; ties shallower first, then by path", () => {
+    const m = (path: string): SearchFileMatchWire => ({ root: "/rt", path });
+    const ranked = rankFiles(
+      [
+        m("other/zz_gamma.ts"),
+        m("src/gamma-long.ts"),
+        m("a/b/c/gamma-deep.ts"),
+        m("gamma.ts"),
+        m("mm/gamma2.ts"),
+        m("zz/gamma1.ts"),
+      ],
+      "gamma",
+    ).map((x) => x.path);
+    expect(ranked).toEqual([
+      "gamma.ts", // prefix, depth 1
+      "mm/gamma2.ts", // prefix, depth 2; path-sort beats src/ and zz/
+      "src/gamma-long.ts", // prefix, depth 2
+      "zz/gamma1.ts", // prefix, depth 2
+      "a/b/c/gamma-deep.ts", // prefix, depth 4
+      "other/zz_gamma.ts", // substring tier, last
+    ]);
+  });
+
+  it("empty term and empty list are inert", () => {
+    expect(rankFiles([], "x")).toEqual([]);
+    const one = [{ root: "/r", path: "a.txt" }];
+    expect(rankFiles(one, "")).toEqual(one);
+  });
+
+  it("path terms: tier 0 needs the basename prefix AND the rest matched in the dirs", () => {
+    const m = (path: string): SearchFileMatchWire => ({ root: "/rt", path });
+    const fixture = [
+      m("index2.ts"), // basename starts with "ind" but no "tests" dir -> tier 1
+      m("tests/dom-helper/index.ts"), // tier 0, deeper
+      m("tests/index.ts"), // tier 0, shallower: the legit basename hit that MAY outrank
+    ];
+    expect(rankFiles(fixture, "tests/ind").map((x) => x.path)).toEqual([
+      "tests/index.ts",
+      "tests/dom-helper/index.ts",
+      "index2.ts",
+    ]);
+    // @dom-helper/: a path-segment-only match still beats a non-match,
+    // so the dom-helper file tops the shallow decoy.
+    expect(rankFiles([m("index2.ts"), m("tests/dom-helper/index.ts")], "dom-helper/").map((x) => x.path)).toEqual([
+      "tests/dom-helper/index.ts",
+      "index2.ts",
+    ]);
+  });
+});
+
+// ── Ignore toggle (Alt+I) ───────────────────────────────────────────────────
+
+describe("palette ignore toggle", () => {
+  const win = globalThis.window as unknown as { localStorage?: unknown };
+  let store: Map<string, string> | null = null;
+
+  // Map-backed window.localStorage, the chat-outbox idiom.
+  function useStorage(): Map<string, string> {
+    store = new Map<string, string>();
+    win.localStorage = {
+      getItem: (k: string) => store!.get(k) ?? null,
+      setItem: (k: string, v: string) => void store!.set(k, v),
+      removeItem: (k: string) => void store!.delete(k),
+    };
+    return store;
+  }
+
+  afterEach(() => {
+    delete win.localStorage; // never leak a shim into another suite
+    store = null;
+  });
+
+  const hintLines = (host: Element): string[] =>
+    Array.from(host.querySelectorAll(".combobox-empty")).map((el) => el.textContent ?? "");
+
+  /** Open in files mode with the names answered, typed "@gam", one request out. */
+  async function filesSearchSent(): Promise<{ ws: FakeWebSocket; host: Element; input: Element }> {
+    const { ws } = makeChat();
+    const host = mountPalette();
+    openPalette();
+    await Promise.resolve();
+    replyNames(ws);
+    const input = host.querySelector("#command-palette-input")!;
+    fireInput(input, "@gam");
+    await sleep(SEARCH_DEBOUNCE_MS + 40);
+    return { ws, host, input };
+  }
+
+  it("default ON: no respectIgnores on the wire, the ON hint is honest (works with storage absent)", async () => {
+    const { ws, host } = await filesSearchSent();
+    const reqs = searchReqs(ws);
+    expect(reqs).toHaveLength(1);
+    expect("respectIgnores" in reqs[0]!).toBe(false);
+    replySearch(ws, reqs[0]!.requestId, { matches: [{ root: "/rt", path: "gamma.ts" }] });
+    const hints = hintLines(host);
+    expect(hints.some((h) => h.includes("Alt+I searches everything"))).toBe(true);
+    expect(hints.some((h) => h.includes("ignores off"))).toBe(false);
+    // Exactly ONE ignore line shows.
+    replySearch(ws, reqs[0]!.requestId, {
+      matches: [{ root: "/rt", path: "gamma.ts" }],
+      ignored: true,
+    });
+    const hints2 = hintLines(host);
+    expect(hints2).toContain("ignore rules hid some matches -- type a folder name to search it");
+    expect(hints2.filter((h) => h.includes("Alt+I") || h.includes("ignore rules hid"))).toHaveLength(1);
+  });
+
+  it("Alt+I flips frame, hint, and storage; flipping back restores the legacy frame", async () => {
+    const s = useStorage();
+    const { ws, host, input } = await filesSearchSent();
+    let prevented = false;
+    fireKey(input, "i", { altKey: true, preventDefault: () => void (prevented = true) });
+    expect(prevented).toBe(true);
+    await sleep(SEARCH_DEBOUNCE_MS + 40);
+    const reqs = searchReqs(ws);
+    expect(reqs).toHaveLength(2);
+    expect(reqs[1]!.respectIgnores).toBe(false);
+    replySearch(ws, reqs[1]!.requestId, { matches: [{ root: "/rt", path: "gamma.ts" }] });
+    const hints = hintLines(host);
+    expect(hints.some((h) => h.includes("ignores off"))).toBe(true);
+    expect(hints.some((h) => h.includes("Alt+I searches everything"))).toBe(false);
+    expect(s.get(PALETTE_IGNORES_STORAGE_KEY)).toBe("off");
+    // mac Option+I ("ˆ") rides the same chord.
+    fireKey(input, "ˆ", { altKey: true });
+    await sleep(SEARCH_DEBOUNCE_MS + 40);
+    const reqs2 = searchReqs(ws);
+    expect(reqs2).toHaveLength(3);
+    expect("respectIgnores" in reqs2[2]!).toBe(false);
+    expect(s.get(PALETTE_IGNORES_STORAGE_KEY)).toBe("on");
+  });
+
+  it('plain "i" is not the chord: not consumed, no flip, no write', async () => {
+    const s = useStorage();
+    const { input } = await filesSearchSent();
+    let prevented = false;
+    fireKey(input, "i", { preventDefault: () => void (prevented = true) });
+    expect(prevented).toBe(false);
+    expect(s.size).toBe(0);
+    expect(paletteAtom()!.respectIgnores).not.toBe(false);
+  });
+
+  it("the pref rides the NEXT open: off persists across palettes, cleared storage means on", async () => {
+    const s = useStorage();
+    s.set(PALETTE_IGNORES_STORAGE_KEY, "off");
+    const { ws } = await filesSearchSent();
+    expect(searchReqs(ws)[0]!.respectIgnores).toBe(false);
+    closePalette();
+    const second = await filesSearchSent();
+    expect(searchReqs(second.ws)[0]!.respectIgnores).toBe(false);
+    s.clear(); // absent = on
+    closePalette();
+    const third = await filesSearchSent();
+    expect("respectIgnores" in searchReqs(third.ws)[0]!).toBe(false);
+  });
+
+  it("the toggle re-searches under the stale-drop discipline", async () => {
+    const { ws, host } = await filesSearchSent();
+    const first = searchReqs(ws).at(-1)!.requestId;
+    togglePaletteIgnores();
+    await sleep(SEARCH_DEBOUNCE_MS + 40);
+    const second = searchReqs(ws).at(-1)!.requestId;
+    expect(second).not.toBe(first);
+    replySearch(ws, first, { matches: [{ root: "/rt", path: "STALE-FILE.txt" }] });
+    expect(rowTexts(host)).toEqual([]);
+    replySearch(ws, second, { matches: [{ root: "/rt", path: "gamma.ts" }] });
+    expect(rowTexts(host)).toEqual(["gamma.tsrt/gamma.ts"]);
+  });
+
+  it("commands mode: Alt+I flips the ONE key -- no request, no re-request; the list holds", async () => {
+    const s = useStorage();
+    const { ws } = makeChat();
+    const host = mountPalette();
+    openPalette();
+    await Promise.resolve();
+    replyNames(ws);
+    const input = host.querySelector("#command-palette-input")!;
+    let prevented = false;
+    fireKey(input, "i", { altKey: true, preventDefault: () => void (prevented = true) });
+    expect(prevented).toBe(true);
+    expect(searchReqs(ws)).toHaveLength(0);
+    expect(completeReqs(ws)).toHaveLength(1); // no extra names round either
+    expect(s.get(PALETTE_IGNORES_STORAGE_KEY)).toBe("off");
+    expect(paletteAtom()!.respectIgnores).toBe(false);
+    expect(rowTexts(host)).toEqual(NAMES);
+  });
+});
+
+// ── Focus trap ──────────────────────────────────────────────────────────────
+
+describe("palette focus trap", () => {
+  // The harness has no real Tab walk and fires no synthetic focus events,
+  // so the trap is pinned as its two halves: the keydown preventDefault and
+  // the focusin steering.
+
+  async function openTrapped(): Promise<{ host: Element; input: Element; outside: HTMLElement }> {
+    // Deterministic pre-open focus (no stale activeElement from earlier tests).
+    const outside = document.createElement("button") as unknown as HTMLElement;
+    document.body.appendChild(outside);
+    outside.focus();
+    makeChat();
+    const host = mountPalette();
+    openPalette();
+    await Promise.resolve(); // the open's queueMicrotask focuses the input
+    const input = host.querySelector("#command-palette-input")!;
+    return { host, input, outside };
+  }
+
+  it("opens focused on the palette input", async () => {
+    const { input } = await openTrapped();
+    expect(document.activeElement).toBe(input as unknown as globalThis.Element);
+  });
+
+  it("Tab and Shift+Tab are prevented and focus stays inside (on the input)", async () => {
+    const { input } = await openTrapped();
+    for (const over of [{}, { shiftKey: true }]) {
+      let prevented = false;
+      fireKey(input, "Tab", { ...over, preventDefault: () => void (prevented = true) });
+      expect(prevented).toBe(true);
+      expect(document.activeElement).toBe(input as unknown as globalThis.Element);
+    }
+  });
+
+  it("a stray focus outside the overlay is steered back to the input", async () => {
+    const { input, outside } = await openTrapped();
+    outside.focus();
+    expect(document.activeElement).toBe(outside as unknown as globalThis.Element);
+    document.dispatchEvent({ type: "focusin", target: outside } as unknown as Event);
+    expect(document.activeElement).toBe(input as unknown as globalThis.Element);
+  });
+
+  it("focus returns to the pre-open element on close, and to the composer when nothing held it", async () => {
+    const { ta } = attachComposerTextarea();
+    const { input, outside } = await openTrapped();
+    outside.focus();
+    closePalette();
+    expect(paletteAtom()).toBeNull();
+    expect(document.activeElement).toBe(outside as unknown as globalThis.Element);
+    document.body.focus();
+    openPalette();
+    await Promise.resolve();
+    fireKey(input, "Escape");
+    expect(document.activeElement).toBe(ta as unknown as globalThis.Element);
+  });
+
+  it("the steering is gone once the palette closes", async () => {
+    const { outside } = await openTrapped();
+    closePalette();
+    outside.focus();
+    document.dispatchEvent({ type: "focusin", target: outside } as unknown as Event);
+    expect(document.activeElement).toBe(outside as unknown as globalThis.Element);
+  });
+});
+
+// ── Box-level Alt+I: live whenever the overlay is open ─────────────────────
+
+describe("palette box-level Alt+I", () => {
+  const win = globalThis.window as unknown as { localStorage?: unknown };
+  let store: Map<string, string> | null = null;
+
+  function useStorage(): Map<string, string> {
+    store = new Map<string, string>();
+    win.localStorage = {
+      getItem: (k: string) => store!.get(k) ?? null,
+      setItem: (k: string, v: string) => void store!.set(k, v),
+      removeItem: (k: string) => void store!.delete(k),
+    };
+    return store;
+  }
+
+  afterEach(() => {
+    delete win.localStorage;
+    store = null;
+  });
+
+  const hintLines = (host: Element): string[] =>
+    Array.from(host.querySelectorAll(".combobox-empty")).map((el) => el.textContent ?? "");
+
+  /** Open the palette with the names answered and the query at a bare "@". */
+  async function openBareAt(): Promise<{ ws: FakeWebSocket; host: Element; input: Element }> {
+    const { ws } = makeChat();
+    const host = mountPalette();
+    openPalette();
+    await Promise.resolve();
+    replyNames(ws);
+    const input = host.querySelector("#command-palette-input")!;
+    fireInput(input, "@");
+    return { ws, host, input };
+  }
+
+  it('bare "@": Alt+I is consumed, flips the ONE key, and the empty pane answers with the flipped posture', async () => {
+    const s = useStorage();
+    const { ws, host, input } = await openBareAt();
+    expect(searchReqs(ws)).toHaveLength(0);
+    expect(hintLines(host)[0]).toContain("ignores hide noise folders; Alt+I searches everything");
+    let prevented = false;
+    fireKey(input, "i", { altKey: true, preventDefault: () => void (prevented = true) });
+    expect(prevented).toBe(true);
+    expect(s.get(PALETTE_IGNORES_STORAGE_KEY)).toBe("off");
+    expect([...s.keys()]).toEqual([PALETTE_IGNORES_STORAGE_KEY]);
+    expect(paletteAtom()!.respectIgnores).toBe(false);
+    expect(searchReqs(ws)).toHaveLength(0);
+    expect(hintLines(host)[0]).toContain("ignores off, every folder is searched; Alt+I filters again");
+    // mac Option+I ("ˆ") mirrors the chord.
+    fireKey(input, "ˆ", { altKey: true });
+    expect(s.get(PALETTE_IGNORES_STORAGE_KEY)).toBe("on");
+    expect(paletteAtom()!.respectIgnores).toBe(true);
+    expect(hintLines(host)[0]).toContain("ignores hide noise folders");
+  });
+
+  it('flip at bare "@", then type @term: the request carries respectIgnores false (false-only wire)', async () => {
+    useStorage();
+    const { ws, input } = await openBareAt();
+    fireKey(input, "i", { altKey: true });
+    fireInput(input, "@gam");
+    await sleep(SEARCH_DEBOUNCE_MS + 40);
+    const reqs = searchReqs(ws);
+    expect(reqs).toHaveLength(1);
+    expect(reqs[0]!.respectIgnores).toBe(false);
+  });
+
+  it("slash mode: the posture row rides the list before any chord; the flip persists and the commands hold", async () => {
+    const s = useStorage();
+    const { ws } = makeChat();
+    const host = mountPalette();
+    openPalette();
+    await Promise.resolve();
+    replyNames(ws);
+    const input = host.querySelector("#command-palette-input")!;
+    expect(
+      hintLines(host).some((h) => h.includes("@ file searches hide noise folders -- Alt+I searches everything")),
+    ).toBe(true);
+    let prevented = false;
+    fireKey(input, "i", { altKey: true, preventDefault: () => void (prevented = true) });
+    expect(prevented).toBe(true);
+    expect(s.get(PALETTE_IGNORES_STORAGE_KEY)).toBe("off");
+    expect(paletteAtom()!.respectIgnores).toBe(false);
+    expect(searchReqs(ws)).toHaveLength(0);
+    expect(completeReqs(ws)).toHaveLength(1); // no new command round either
+    expect(rowTexts(host)).toEqual(NAMES);
+    expect(
+      hintLines(host).some((h) => h.includes("@ file searches include every folder -- Alt+I filters again")),
+    ).toBe(true);
   });
 });

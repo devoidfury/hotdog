@@ -98,6 +98,8 @@ export async function handleComplete(ctx: RouteContext): Promise<void> {
   cursorPos = Math.max(0, Math.min(cursorPos, line.length));
 
   const compCtx = parseCompletionContext(line, cursorPos, agent);
+  // Only boolean false rides into the ctx; wire contract: C2S COMPLETE.
+  if (msg.respectIgnores === false) compCtx.respectIgnores = false;
   const options = await completion.request(compCtx, 200);
   SessionRegistry.sendSafe(ws, {
     type: S2C.COMPLETIONS,

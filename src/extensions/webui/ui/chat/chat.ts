@@ -5,6 +5,7 @@
 // chat-view-state.ts.
 
 import { reactiveState, Atom } from "../utils.ts";
+import { loadRespectIgnores } from "../ignores-pref.ts";
 import {
   appendOutbox,
   loadOutbox,
@@ -27,6 +28,7 @@ import {
   type ServerMessage,
 } from "./chat-messages.ts";
 import { ATTACHED_VIEW, MATCH_UNREACHABLE_NOTE, type SessionViewState } from "./chat-view-state.ts";
+import { questionHeld, questionAnswered } from "../notify.ts";
 import type {
   UploadFileWire,
   TaskInfoWire,
@@ -39,6 +41,7 @@ import type {
   SetConfigKeyResultWire,
   EditConfigListResultWire,
   ListDirResultWire,
+  SearchFilesResultWire,
   ReadFileResultWire,
   FileOpResultWire,
   LogListCursorWire,
@@ -227,6 +230,9 @@ interface ChatConfig {
   /** Reply to listDir (workbench file tree); the tree state drops stale ids
    *  by its own pending map (the settings-viewer precedent). */
   onListDir?: (requestId: number | undefined, result: ListDirResultWire) => void;
+  /** Reply to searchFiles (palette files mode); the palette drops stale ids
+   *  by its own sequence. */
+  onSearchFiles?: (requestId: number | undefined, result: SearchFilesResultWire) => void;
   /** Reply to readFile (workbench file viewer); same stale-drop doctrine. */
   onReadFile?: (requestId: number | undefined, result: ReadFileResultWire) => void;
   /** Reply to the write family (createFile/createDir/renamePath/deletePath/
@@ -333,6 +339,9 @@ export interface ChatController {
   ) => void;
   /** List a workspace dir (workbench tree); arrives via onListDir. No path = the roots. */
   listDir: (requestId: number, path?: string) => void;
+  /** Search files under the server's roots by path (palette files mode);
+   *  arrives via onSearchFiles. Empty-after-trim queries send nothing. */
+  searchFiles: (requestId: number, query: string, respectIgnores?: boolean) => void;
   /** Read a line-window page of a text file (workbench viewer); arrives via onReadFile. */
   readFile: (requestId: number, path: string, offset?: number, limit?: number) => void;
   /** Create an EMPTY file (no clobber, no invented parents); arrives via onFileOp. */
@@ -444,6 +453,7 @@ export function createChat({
   onSetConfigKey,
   onEditConfigList,
   onListDir,
+  onSearchFiles,
   onReadFile,
   onFileOp,
   onSessionDeleted,
@@ -1115,6 +1125,10 @@ export function createChat({
         // effects -- rejections ride the payload's error field, correlated.
         onListDir?.(data.requestId, data);
         return;
+      case "searchFilesResult":
+        // The palette's quick-open reply; same doctrine.
+        onSearchFiles?.(data.requestId, data);
+        return;
       case "readFileResult":
         // The workbench file viewer's page reply; same doctrine.
         onReadFile?.(data.requestId, data);
@@ -1319,10 +1333,15 @@ export function createChat({
         break;
       case "question":
         list.handleQuestion(data);
+        // Replays are silent: a burst re-delivers already-answered
+        // questions whose answer frame lands right behind, so a mid-burst
+        // notify would be a false edge.
+        if (!replayPending) questionHeld();
         break;
       case "questionAnswered":
         if (!data.sessionId || data.sessionId === sessionIdAtom()) {
           list.handleQuestionAnswered(data);
+          questionAnswered();
         }
         break;
       case "streamingChunk":
@@ -1807,13 +1826,14 @@ export function createChat({
     if (!sessionIdAtom()) return;
     completionReqId++;
     completionCallback = onResult;
-    send({
-      type: "complete",
-      sessionId: sessionIdAtom(),
-      requestId: completionReqId,
-      line,
-      cursorPos,
-    });
+    // The shared ignore pref (ignores-pref.ts; the palette's Alt+I writes
+    // the same key).
+    const respectIgnores = loadRespectIgnores();
+    send(
+      respectIgnores === false
+        ? { type: "complete", sessionId: sessionIdAtom(), requestId: completionReqId, line, cursorPos, respectIgnores: false }
+        : { type: "complete", sessionId: sessionIdAtom(), requestId: completionReqId, line, cursorPos },
+    );
   }
 
   /**
@@ -2120,6 +2140,22 @@ export function createChat({
     send(path !== undefined ? { type: "listDir", requestId, path } : { type: "listDir", requestId });
   }
 
+  /** Search files under the server's roots (palette files mode); the reply
+   *  rides onSearchFiles with the same id. The query matches root-relative
+   *  path text, never acts as a path. respectIgnores === false asks the
+   *  walk to include the ignore-matching dirs; any other value keeps the
+   *  frame byte-identical to the legacy one (the field rides ONLY when
+   *  false). */
+  function searchFiles(requestId: number, query: string, respectIgnores?: boolean): void {
+    const q = query.trim();
+    if (q === "") return;
+    send(
+      respectIgnores === false
+        ? { type: "searchFiles", query: q, requestId, respectIgnores: false }
+        : { type: "searchFiles", query: q, requestId },
+    );
+  }
+
   /** Read a line-window page of a text file (workbench file viewer). The
    *  reply rides onReadFile with the same id; offset is 0-based lines-to-skip. */
   function readFile(requestId: number, path: string, offset?: number, limit?: number): void {
@@ -2189,6 +2225,7 @@ export function createChat({
     setConfigKey,
     editConfigList,
     listDir,
+    searchFiles,
     readFile,
     createFile,
     createDir,

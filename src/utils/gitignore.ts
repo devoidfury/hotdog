@@ -2,6 +2,69 @@ import { posix } from "node:path";
 
 const DEFAULT_IMPLICIT_PATTERNS = [".git"];
 
+/** Compile budget for one classifier. Posture: unmatched rules (the shape
+ *  of ignore noise) cost ~0.12us each, so 128 of them over file-search's
+ *  20k maxScanned cap run ~0.3s per layer. Matching rules are bounded by
+ *  the per-rule cost and arity budgets below, and a nested walk charges
+ *  every compiled layer against one aggregate (MAX_IGNORE_WALK_COST in
+ *  file-search.ts), so the ruleset an entry pays is bounded across layers,
+ *  not just inside one. Retention floor: ordinary files compile whole
+ *  (hotdog's own .gitignore: 74 rules); past the cap the first N win. */
+export const MAX_GITIGNORE_RULES = 128;
+
+/** Per-rule COST budget for one classifier. The rule cap bounds rule COUNT
+ *  and file-search's 256 KiB read cap bounds BYTES, but neither bounds one
+ *  rule's DP cost: a body of 681 chained boundary-glob groups + `*.ts`
+ *  measured >50 s (20k-entry walk) because a chained dirGlob seeds DP rows
+ *  the dead-suffix bail cannot kill. Runs of dirGlob collapse first
+ *  (zero-or-more dirs twice == once), then tokens are priced: lit/star/any/
+ *  crossStar/dirGlob/deepInside cost 1 each, a class costs 1 + body,
+ *  because the matcher re-scans the whole class body for EVERY path char
+ *  (a member is one comparison, a range two). A rule of priced cost C
+ *  against a path of length L pays ~C x L cells (~2 ns each, measured);
+ *  pricing classes by body makes every token kind comparable -- a 60-member
+ *  `[!...]` class counted as ONE token before, and a ruleset of them
+ *  (63 tokens, in budget) measured 44 ms per entry, 14.9 min at the 20k
+ *  cap. Over-budget rules are DROPPED whole -- never truncated: cutting a
+ *  pattern's tail off can make it match strictly MORE -- and together with
+ *  MAX_GITIGNORE_RULE_ARITY below, a rule still consumes its
+ *  MAX_GITIGNORE_RULES slot: the first 128 rule lines in file order win;
+ *  among them the over-budget ones never ignore, and an over-budget
+ *  negation no longer reinstates (same posture as rules past the cap).
+ *  Ceiling for ONE whole layer at the 20k maxScanned cap with every rule
+ *  crafted DP-alive: 128 rules x 64 units x pathLen (~2 ns per cell, so
+ *  ~3 s per 10 chars of path length per 20k entries). searchWorkspace
+ *  drops any whole layer past MAX_IGNORE_WALK_COST and budgets the call's
+ *  total charged work separately (MAX_IGNORE_WALK_CELLS in file-search.ts).
+ *  A consumer without either (project-info's `_loadGitignoreFilter`) pays
+ *  the 128-rule ceiling per enumerated path: a max-budget fully-alive
+ *  crafted ruleset measured ~11 s per 10k paths at 64-char names and
+ *  ~183 s per 10k (~18 ms/path) at that consumer's legal ~1,279-char paths
+ *  (du depth 5 x 255-byte names) -- the ceiling is cost x pathLen; length
+ *  is priced nowhere. (Its recorded 63-token `*a`-chain exposure dies at
+ *  the arity cap: ~15 ms.) Ordinary files are nothing like the ceiling:
+ *  unmatched rules (the bulk of ignore noise) bail in ~2 passes
+ *  (~0.12 us/pair).
+ *  Retention floor: realistic bodies are short -- hotdog's own .gitignore
+ *  maxes at 50 cost units -- so 64 compiles ordinary files whole. */
+export const MAX_GITIGNORE_RULE_TOKENS = 64;
+
+/** Per-rule ALIVE-WILDCARD arity budget: the count of star/any/class/
+ *  crossStar tokens. These four re-arm the DP row on every path, so a rule
+ *  made of them pays its full cost on EVERY entry whatever the tree holds;
+ *  the cost budget alone still lets 63 units of `*a`-chain through (18.7 s
+ *  at the 20k cap, and 9.7 s per 10k for project-info, which has no walk
+ *  aggregate; that shape now prices to ~15 ms there). The arity cap kills
+ *  chain shapes at compile time instead.
+ *  Boundary tokens (dirGlob, deepInside) stay cost-priced only: they
+ *  demand segment structure and die off crafted paths (an alternating
+ *  41-token dirGlob chain measured ~1.2 s). Realistic bodies carry a
+ *  handful of wildcards (hotdog's own maxes at 4); the floor is the fuzz
+ *  suite's ReDoS-regression shape `*a`x12+`b` -- 12 compiles it whole and
+ *  still drops the 31-chain. An over-arity rule is dropped whole and
+ *  consumes its slot, same posture as over-cost. */
+export const MAX_GITIGNORE_RULE_ARITY = 12;
+
 /**
  * Pattern tokens. Matching is done by walking tokens against the path string
  * with a failure memo, never by building a RegExp: a regex with several
@@ -58,8 +121,11 @@ function tokenize(pattern: string): Token[] {
           i += 2;
           continue;
         }
-        // `**/`: zero or more whole directories; consume the trailing slash.
-        tokens.push({ kind: "dirGlob" });
+        // `**/`: zero or more whole directories; consume the trailing
+        // slash. A run of them means zero-or-more dirs twice == once (the
+        // DP row transform is idempotent), so collapse to one token:
+        // semantics-preserving, and it neutralizes `**/`-chain cost bombs.
+        if (tokens[tokens.length - 1]?.kind !== "dirGlob") tokens.push({ kind: "dirGlob" });
         i += 3;
         continue;
       }
@@ -110,6 +176,26 @@ function tokenize(pattern: string): Token[] {
   return tokens;
 }
 
+/** Priced cost of one compiled token: one DP pass over each path char. A
+ * class re-scans its whole body for every char, so the body is charged in
+ * (a member is one comparison, a range two). */
+function tokenCost(tok: Token): number {
+  return tok.kind === "class" ? 1 + tok.members.length + 2 * tok.ranges.length : 1;
+}
+
+/** True for tokens that re-arm the DP row on EVERY path (star, any, class,
+ * crossStar): a rule of them stays fully alive whatever the tree holds, so
+ * their COUNT is capped separately from cost (MAX_GITIGNORE_RULE_ARITY). */
+function tokenArmsRow(tok: Token): boolean {
+  return tok.kind === "star" || tok.kind === "any" || tok.kind === "class" || tok.kind === "crossStar";
+}
+
+// Reused DP rows: one matchTokens run is synchronous and writes every cell
+// it reads before reading it, so the rows survive across calls. Keeps the
+// per-rule x per-entry allocations out of the hot loop (H1 cost posture).
+let rowA = new Uint8Array(0);
+let rowB = new Uint8Array(0);
+
 /**
  * Match tokens against `path` (already normalized). Anchored patterns match
  * from position 0; unanchored ones may start at any segment boundary. A
@@ -124,8 +210,12 @@ function matchTokens(tokens: Token[], path: string, anchored: boolean): boolean 
   const n = path.length;
   // `cur[k]`: true when the already-processed token suffix matches from
   // position k such that the overall match ends at the end or at a `/`.
-  let cur = new Uint8Array(n + 1);
-  let next = new Uint8Array(n + 1);
+  if (rowA.length < n + 1) {
+    rowA = new Uint8Array(n + 1);
+    rowB = new Uint8Array(n + 1);
+  }
+  let cur = rowA;
+  let next = rowB;
   cur[n] = 1;
   for (let k = 0; k < n; k++) cur[k] = path.charCodeAt(k) === 47 /* / */ ? 1 : 0;
 
@@ -201,6 +291,17 @@ function matchTokens(tokens: Token[], path: string, anchored: boolean): boolean 
         break;
       }
     }
+    // Dead-suffix bail: an all-zero row cannot resurrect (every case derives
+    // its row from cur alone, and deepInside -- the only cur-free case --
+    // is always the first pass), so the rule matches nothing.
+    let alive = 0;
+    for (let k = 0; k <= n; k++) {
+      if (next[k]) {
+        alive = 1;
+        break;
+      }
+    }
+    if (!alive) return false;
     const tmp = cur;
     cur = next;
     next = tmp;
@@ -237,25 +338,49 @@ function patternToRule(pattern: string, isNegated: boolean): Rule {
 }
 
 /**
- * Compile `.gitignore` content into an include predicate for
- * POSIX-style relative paths (true = keep, false = ignored), usable as a
- * drop-in for `paths.filter(shouldInclude)`.
+ * Compile `.gitignore` content into a verdict classifier for POSIX-style
+ * relative paths: "ignore" when the last matching rule is plain, "reinclude"
+ * when it is `!`-negated, and null when no rule matched the path (the caller
+ * decides what no-verdict means). Rules are processed top-to-bottom; the last
+ * matching rule wins.
  *
- * Rules are processed top-to-bottom; the last matching rule wins, and
- * negation patterns (`!pattern`) re-include previously ignored paths.
- *
- * Note on directory-only rules (`build/`): this predicate has no filesystem
+ * Note on directory-only rules (`build/`): this classifier has no filesystem
  * knowledge, so it ignores the matched path and everything below it, whether
  * or not the matched path is actually a directory (git would consult the
  * index/fs).
  *
+ * The compiled rule count is capped at MAX_GITIGNORE_RULES: the first N
+ * rules of the merged content (implicit patterns included) compile and
+ * everything past N is dropped -- so on an oversized file the last-match-
+ * wins `!` negations past the cap no longer apply, and neither do plain
+ * ignores past it. Among those first N, a rule whose priced cost exceeds
+ * MAX_GITIGNORE_RULE_TOKENS or whose alive-wildcard arity exceeds
+ * MAX_GITIGNORE_RULE_ARITY is dropped too (it still consumes its slot):
+ * an over-budget rule never ignores, and an over-budget negation no
+ * longer reinstates -- the same posture as rules past the cap.
+ *
  * @param options.implicitPatterns - Patterns applied first (default: [".git"]).
  *   Set to `[]` to disable. User rules can override them via negation.
  */
-export function compileGitignore(
+export function classifyGitignore(
   content: string,
   options?: { implicitPatterns?: string[] },
-): (path: string) => boolean {
+): (path: string) => "ignore" | "reinclude" | null {
+  return compileIgnoreLayer(content, options).classify;
+}
+
+/**
+ * classifyGitignore plus the priced cost of what it compiled: the sum of
+ * tokenCost over the rules that survived the budgets (dropped rules cost
+ * nothing). file-search's nested walk shares ONE budget across the layers
+ * a single searchWorkspace compiles (MAX_IGNORE_WALK_COST there); nothing
+ * else needs the number, so it rides out through this second door instead
+ * of reshaping classifyGitignore's return.
+ */
+export function compileIgnoreLayer(
+  content: string,
+  options?: { implicitPatterns?: string[] },
+): { classify: (path: string) => "ignore" | "reinclude" | null; cost: number } {
   const implicitPatterns = options?.implicitPatterns ?? DEFAULT_IMPLICIT_PATTERNS;
 
   // Prepend so user rules can override the defaults with negation.
@@ -265,8 +390,11 @@ export function compileGitignore(
       : content;
 
   const rules: Rule[] = [];
+  let slots = 0;
+  let cost = 0;
 
   for (const rawLine of fullContent.split("\n")) {
+    if (slots >= MAX_GITIGNORE_RULES) break;
     // Trailing whitespace is stripped; leading whitespace is kept -- git
     // treats it literally.
     const line = rawLine.replace(/\s+$/, "");
@@ -278,21 +406,46 @@ export function compileGitignore(
 
     if (pattern === "") continue;
 
-    rules.push(patternToRule(pattern, negated));
+    const rule = patternToRule(pattern, negated);
+    slots++; // an over-budget rule still consumes its slot: first N lines win
+    let ruleCost = 0;
+    let ruleArity = 0;
+    for (const tok of rule.tokens) {
+      ruleCost += tokenCost(tok);
+      if (tokenArmsRow(tok)) ruleArity++;
+    }
+    if (ruleCost > MAX_GITIGNORE_RULE_TOKENS || ruleArity > MAX_GITIGNORE_RULE_ARITY) continue;
+    rules.push(rule);
+    cost += ruleCost;
   }
 
-  return (testPath: string) => {
+  const classify = (testPath: string) => {
     const normalized = posix.normalize(testPath).replace(/\/+$/, "");
 
-    let ignored = false;
+    let verdict: "ignore" | "reinclude" | null = null;
 
     for (const rule of rules) {
       if (rule.neverMatch) continue;
       if (matchTokens(rule.tokens, normalized, rule.anchored)) {
-        ignored = !rule.negated;
+        verdict = rule.negated ? "reinclude" : "ignore";
       }
     }
 
-    return !ignored;
+    return verdict;
   };
+  return { classify, cost };
+}
+
+/**
+ * Compile `.gitignore` content into an include predicate for
+ * POSIX-style relative paths (true = keep, false = ignored), usable as a
+ * drop-in for `paths.filter(shouldInclude)`: keep unless the final verdict
+ * is ignore (null and reinclude both keep).
+ */
+export function compileGitignore(
+  content: string,
+  options?: { implicitPatterns?: string[] },
+): (path: string) => boolean {
+  const classify = classifyGitignore(content, options);
+  return (testPath: string) => classify(testPath) !== "ignore";
 }

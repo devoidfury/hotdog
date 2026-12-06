@@ -47,6 +47,11 @@ export const C2S = {
   CANCEL: "cancel",
   QUESTION_ANSWER: "questionAnswer",
   COMMAND: "command",
+  // Completion request: { type, sessionId, requestId?, line, cursorPos,
+  // respectIgnores? }. respectIgnores: false (additive) rides into the
+  // CompletionContext: file completion also offers what the UX ignore
+  // layer hides. Absent or true = the respecting walk; clients that
+  // predate the field are unaffected. Replied with COMPLETIONS.
   COMPLETE: "complete",
   // Voice transcription (push-to-talk / dictation)
   TRANSCRIBE: "transcribe",
@@ -130,6 +135,17 @@ export const C2S = {
   // BEFORE any fs touch (see handlers-files.ts -- confinement is the whole
   // ballgame). Replied with LIST_DIR_RESULT, requesting socket only.
   LIST_DIR: "listDir",
+  // Quick-open file search (webui Ctrl+K files mode): { type, requestId,
+  // query, respectIgnores? }. The query matches root-relative path TEXT
+  // and never acts as one: zero path components come off the wire and the
+  // query never reaches the filesystem (matching semantics live in
+  // utils/file-search.ts, which the handler delegates to). Caps
+  // MAX_SEARCH_FILES_* -- any cap cutting the walk answers truncated.
+  // respectIgnores: false (additive) opts this walk out of the UX ignore
+  // layer; the deny SECURITY layer and the caps are not the toggle's to
+  // touch. Absent or true = the ignoring walk.
+  // Replied with SEARCH_FILES_RESULT, requesting socket only.
+  SEARCH_FILES: "searchFiles",
   // Read a TEXT file: { type, requestId, path, offset?, limit? }. offset is
   // lines to SKIP (0-based, the core read tool's grammar) and limit lines to
   // return; pages cut at line boundaries so consecutive slices concatenate
@@ -353,6 +369,11 @@ export const S2C = {
   // Rejections ride the error field (still requestId-correlated), so the
   // tree can render the honest one-liner IN the row it belongs to.
   LIST_DIR_RESULT: "listDirResult",
+  // Reply to C2S SEARCH_FILES (requesting socket only), correlated by
+  // requestId. Same error-field doctrine as LIST_DIR_RESULT; matches are
+  // { root, path } pairs (root = the configured root's absolute spelling,
+  // path = root-relative).
+  SEARCH_FILES_RESULT: "searchFilesResult",
   // Reply to C2S READ_FILE (requesting socket only), correlated by requestId.
   // Same error-field doctrine as LIST_DIR_RESULT.
   READ_FILE_RESULT: "readFileResult",
@@ -1170,6 +1191,17 @@ export type EditConfigListResultWire = {
  *  rows, set truncated when the cap cuts). 500 covers a real source dir at
  *  a glance without turning one socket frame into a phone book. */
 export const MAX_LIST_DIR_ENTRIES = 500;
+/** Ceiling on matches per searchFiles reply. 200 rows is past any real
+ *  quick-open intent. Hitting the cap attests truncated -- the client
+ *  narrows the query to see the rest. */
+export const MAX_SEARCH_FILES_RESULTS = 200;
+/** Ceiling on dirents EXAMINED per searchFiles request. Bounds one
+ *  keystroke's walk no matter how wide the roots are. */
+export const MAX_SEARCH_FILES_SCANNED = 20_000;
+/** Ceiling on directory depth descended below each root: deeper dirs attest
+ *  truncated and are not entered (also the cycle backstop alongside the
+ *  never-follow-symlinks rule). */
+export const MAX_SEARCH_FILES_DEPTH = 8;
 /** Ceiling on characters of file content per READ_FILE reply. 256 KiB of
  *  UTF-16 chars -- a 16th of MAX_WIRE_IMAGE_BASE64_BYTES (8 MiB), so a text
  *  page can never out-flood the image path that already has its own cap.
@@ -1260,6 +1292,38 @@ export type ListDirResultWire = {
   truncated?: boolean;
   /** Honest one-line rejection (outside roots, denied, not found, not a
    *  dir, ...). When set, roots/entries/truncated ride absent. */
+  error?: string;
+};
+
+/** One searchFiles match. Reply paths are ROOT-RELATIVE by construction:
+ *  the walk only joins readdir names onto configured roots, so no wire
+ *  input can bend one elsewhere. */
+export interface SearchFileMatchWire {
+  /** The owning configured root, absolute (the roots listing's spelling). */
+  root: string;
+  /** The file's path relative to that root (OS separators). Never absolute. */
+  path: string;
+}
+
+export type SearchFilesResultWire = {
+  type: "searchFilesResult";
+  /** Echo of the C2S searchFiles request id; stale replies drop client-side. */
+  requestId?: number;
+  /** Matched files in walk order (roots in configured order; per directory,
+   *  the dirs-first/name order the listing sorts by). A cap-cut search ships
+   *  the head of that order. Empty array = walked clean, nothing matched. */
+  matches?: SearchFileMatchWire[];
+  /** The walk did not see everything: a cap cut it, or a root could not be
+   *  read. Absent means the walk COVERED every non-denied entry within the
+   *  caps it could reach -- an honest all-clear. */
+  truncated?: boolean;
+  /** At least one ignore-matching subtree was actually SKIPPED for this
+   *  query (deliberate exclusion, not coverage loss). The
+   *  palette renders its "type a folder name" hint from it; a request
+   *  carrying respectIgnores: false never sees it. */
+  ignored?: boolean;
+  /** Honest one-line rejection (empty query). When set, matches/truncated
+   *  ride absent. */
   error?: string;
 };
 

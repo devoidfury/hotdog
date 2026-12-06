@@ -213,8 +213,17 @@ import {
   onCancelSession,
   viewedWorkerTask,
 } from "./composer/composer.ts";
-import { CommandPalette, closePalette, openPalette, paletteAtom } from "./composer/palette.tsx";
+import { CommandPalette, closePalette, onSearchFilesReply, openPalette, paletteAtom, setQuickFileOpener } from "./composer/palette.tsx";
 import { registerFileLinkClicks } from "./chat/file-links.ts";
+import {
+  announceBoundary,
+  handleVisibilityChange,
+  WORKING_EDGE,
+  REPLY_COMPLETE_EDGE,
+  RUN_FAILED_EDGE,
+  CONNECTION_LOST_EDGE,
+  WORK_STOPPED_EDGE,
+} from "./notify.ts";
 
 type Screen = "login" | "main";
 
@@ -508,6 +517,7 @@ function startChat(): void {
     onSetConfigKey,
     onEditConfigList,
     onListDir: onListDirReply,
+    onSearchFiles: onSearchFilesReply,
     onReadFile: onReadFileReply,
     onFileOp: (id, res) => onFileOpReply(id, res, ensureWorkbenchVisible),
     onAuthFailure: handleAuthFailure,
@@ -577,22 +587,24 @@ function startChat(): void {
   const stopLiveAnnounce = getChat()!.workingAtom.effect(() => {
     const w = getChat()?.workingAtom() ?? false;
     if (w) {
-      liveAnnounceAtom("Working");
+      liveAnnounceAtom(WORKING_EDGE);
+      announceBoundary(WORKING_EDGE);
       return;
     }
     const stopped = liveStopped;
     const failed = liveFailed;
     liveStopped = false;
     liveFailed = false;
-    liveAnnounceAtom(
-      stopped
-        ? "Work stopped"
-        : failed
-          ? "Run failed"
-          : (getChat()?.connectedAtom() ?? false)
-            ? "Reply complete"
-            : "Connection lost",
-    );
+    const edge = stopped
+      ? WORK_STOPPED_EDGE
+      : failed
+        ? RUN_FAILED_EDGE
+        : (getChat()?.connectedAtom() ?? false)
+          ? REPLY_COMPLETE_EDGE
+          : CONNECTION_LOST_EDGE;
+    liveAnnounceAtom(edge);
+    // The hidden-tab sinks consume this exact string (notify.ts).
+    announceBoundary(edge);
   });
   const prevStop = stopChatEffects;
   stopChatEffects = () => {
@@ -1511,6 +1523,8 @@ async function init(): Promise<void> {
     revealDir: (path: string) => revealTaskRunDir(path, ensureWorkbenchVisible),
     notice: showCopyToast,
   });
+  // The palette's files mode opens through this same funnel.
+  setQuickFileOpener((path: string) => onOpenFilePath(path, ensureWorkbenchVisible));
   effect(render, [
     screenAtom,
     ...loginAtoms,
@@ -1554,6 +1568,9 @@ async function init(): Promise<void> {
       }
     }
   });
+
+  // Returning to the tab clears notify.ts's badge/favicon sinks.
+  document.addEventListener("visibilitychange", handleVisibilityChange);
 
   const savedToken = consumeHandoffToken() ?? getStoredToken();
   if (savedToken) {

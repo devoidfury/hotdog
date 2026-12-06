@@ -14,6 +14,11 @@ export interface CompletionContext {
   command?: string;
   commandArg?: string;
   agent: AgentLike;
+  /** false = file completion also offers what the UX ignore layer hides
+   *  (layer composition and rules: @utils/file-search.ts). Absent/true =
+   *  respected. Per-request UI state, never config; the deny boundary is
+   *  never part of the toggle. */
+  respectIgnores?: boolean;
 }
 
 export interface CompletionOption {

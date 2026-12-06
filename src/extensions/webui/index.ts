@@ -49,7 +49,7 @@ const WEBUI_SURFACE_CHUNK = {
   name: "webui-surface",
   priority: 100,
   content:
-    "Assistant responses are rendered from markdown to html; surface URLs as markdown links ([label](url)) rather than bare text.",
+    "Assistant responses are rendered from markdown to html; surface URLs as markdown links ([label](url)) rather than bare text. When pointing at a file the user may want to open, link it as [label](file:///absolute/path) so it opens in the UI; paths must be absolute on this machine.",
 };
 
 /** WebUI surface chunk when serving, undefined otherwise (CLI sessions). */

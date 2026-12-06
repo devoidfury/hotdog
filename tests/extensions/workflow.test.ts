@@ -277,6 +277,121 @@ describe("parseWorkflow: judge rules", () => {
       ),
     ).toBe(true);
   });
+
+  it("rejects a cross-judge wait-for cycle between two gated producers", () => {
+    // Each judge waits on the other gated producer's settle, and each gated
+    // producer waits on its own judge's verdict: nobody can ever spawn.
+    const errors = expectErrors(`
+      version: 1
+      name: cross-judge-cycle
+      description: each judge waits on the sibling gated producer
+      nodes:
+        - id: p1
+          accept:
+            judge: j1
+        - id: p2
+          accept:
+            judge: j2
+        - id: j1
+          dependsOn: [p1, p2]
+        - id: j2
+          dependsOn: [p2, p1]
+    `);
+    expect(
+      errors.some(
+        (e) =>
+          e.startsWith("deadlock cycle:") &&
+          e.includes("p1 -> judge j1 -> p2 -> judge j2 -> p1"),
+      ),
+    ).toBe(true);
+  });
+
+  it("accepts one-way judge ordering across two gated producers", () => {
+    // j1 follows p2's settle (after j2 verdicts p2); j2 waits on nothing but
+    // its owner, so no wait chain closes.
+    const wf = parseOk(`
+      version: 1
+      name: one-way-judges
+      description: only one judge waits on the sibling producer
+      nodes:
+        - id: p1
+          accept:
+            judge: j1
+        - id: p2
+          accept:
+            judge: j2
+        - id: j1
+          dependsOn: [p1, p2]
+        - id: j2
+          dependsOn: [p2]
+    `);
+    expect(wf.nodes.map((n) => n.id)).toEqual(["p1", "p2", "j1", "j2"]);
+  });
+
+  it("rejects a wait-for cycle routed through a plain middle node", () => {
+    const errors = expectErrors(`
+      version: 1
+      name: middle-cycle
+      description: judge to middle node to sibling gate and back
+      nodes:
+        - id: p1
+          accept:
+            judge: j1
+        - id: j1
+          dependsOn: [p1, x]
+        - id: x
+          dependsOn: [p2]
+        - id: p2
+          accept:
+            judge: j2
+        - id: j2
+          dependsOn: [p2, p1]
+    `);
+    expect(
+      errors.some(
+        (e) =>
+          e.startsWith("deadlock cycle:") &&
+          e.includes("p1 -> judge j1 -> x -> p2 -> judge j2 -> p1"),
+      ),
+    ).toBe(true);
+  });
+
+  it("accepts sibling gated producers whose judges declare only the owner edge", () => {
+    const wf = parseOk(`
+      version: 1
+      name: twin-gates
+      description: independent producer and judge pairs
+      nodes:
+        - id: p1
+          accept:
+            judge: j1
+        - id: j1
+          dependsOn: [p1]
+        - id: p2
+          accept:
+            judge: j2
+        - id: j2
+          dependsOn: [p2]
+    `);
+    expect(topoOrder(wf)).toEqual(["p1", "j1", "p2", "j2"]);
+  });
+
+  it("accepts a finish node downstream of a judge", () => {
+    const wf = parseOk(`
+      version: 1
+      name: judge-then-finish
+      description: finish consumes the judge verdict
+      nodes:
+        - id: build
+          accept:
+            judge: gate
+        - id: gate
+          dependsOn: [build]
+        - id: finish
+          dependsOn: [gate]
+    `);
+    expect(topoOrder(wf)).toEqual(["build", "gate", "finish"]);
+  });
 });
 
 describe("parseWorkflow: accept + limits", () => {

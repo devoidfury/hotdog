@@ -694,9 +694,10 @@ export class WorkflowRun {
     // read a missing or mid-write output; block the producer rather than judge
     // on stale evidence. Mirrors the dependency handling in #runNode.
     //
-    // Deadlock note: validation guarantees the only path from the judge to the
-    // gated owner is the direct dependency edge (any other upstream that waits
-    // on the gated node is rejected), so every non-owner dep settled here is
+    // Deadlock note: validation rejects any wait-for cycle -- a gated node
+    // waits for its judge's verdict, a judge waits for its non-owner deps --
+    // so the only wait from a judge back toward its gated owner is the direct
+    // owner edge dropped here, and every non-owner dep settled above is
     // independent of this judge returning.
     const judgeDeps = jnr.deps.filter((d) => d !== owner.node.id);
     if (judgeDeps.length > 0) {

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **workflows - wait-for cycle rejection in validation.** Validation now models
+  the engine's real waits -- every node waits for its dependsOn and data refs, a
+  gated producer additionally waits for its judge's verdict, and a judge waits
+  for its deps minus the gated owner -- and rejects any cycle in that graph with
+  the chain spelled out node by node (`deadlock cycle: p1 -> judge j1 -> p2 ->
+  judge j2 -> p1`). Cross-judge shapes where each judge waits on the other's
+  gated producer used to pass validation and hang the run with zero judge
+  spawns; one-way judge ordering across gated producers stays legal.
+
 - **codemode script surface: shell-door supersession, exit codes,
   enumeration.** While codemode is enabled, every tool declaring a
   `shellCall` descriptor (and every `userGate.shellTools` overlay name)

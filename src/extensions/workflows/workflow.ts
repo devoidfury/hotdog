@@ -449,12 +449,17 @@ function parseWorkflowObject(
   // and no other upstream of the judge may itself wait on the gated node --
   // it would never finish while the gate is open (deadlock).
   const judgeOwners = new Map<string, string>(); // judge id -> gated node id
+  // Multi-gate and nested judges break the one-owner wait model below; they
+  // are rejected here, and the general wait-for cycle check skips them rather
+  // than inventing semantics for an already-invalid graph.
+  let ambiguousGates = false;
   for (const n of nodes) {
     const j = n.accept.judge;
     if (!j || !ids.has(j) || j === n.id) continue;
     const prev = judgeOwners.get(j);
     if (prev && prev !== n.id) {
       errors.push(`judge '${j}' gates multiple nodes ('${prev}' and '${n.id}'); a judge gates exactly one`);
+      ambiguousGates = true;
     } else {
       judgeOwners.set(j, n.id);
     }
@@ -479,6 +484,35 @@ function parseWorkflowObject(
     if (n.accept.judge) {
       errors.push(
         `node '${n.id}': a judge may not itself be gated (accept.judge '${n.accept.judge}')`,
+      );
+      ambiguousGates = true;
+    }
+  }
+
+  // General wait-for cycle check, mirroring the engine's real waits: every
+  // node waits for its deps (dependsOn + data refs, engine #runNode), a gated
+  // producer additionally waits for its judge's verdict (#runJudge is
+  // inline-awaited before settling), and a judge waits for its deps minus the
+  // gated owner (#runJudge's owner filter -- the owner settles only after the
+  // verdict lands, so that edge never waits back). A cycle in this graph can
+  // never resolve: each node holds up one of its own waits. The plain-cycle
+  // check above cannot see these (a judge's owner edge drops out of the
+  // wait-for graph, so cross-judge cycles leave no dependsOn cycle).
+  if (!ambiguousGates) {
+    const waitFor = new Map<string, Set<string>>();
+    for (const n of nodes) waitFor.set(n.id, new Set(upstream.get(n.id)));
+    for (const [judge, gated] of judgeOwners) {
+      waitFor.get(gated)!.add(judge);
+      waitFor.get(judge)!.delete(gated);
+    }
+    const gateCycle = findCycle(nodes.map((n) => n.id), waitFor);
+    if (gateCycle) {
+      // Judges are labeled so the message reads as the wait chain it is: a
+      // manager sees which declared dependsOn edge closes the loop.
+      const label = (id: string) => (judgeOwners.has(id) ? `judge ${id}` : id);
+      errors.push(
+        `deadlock cycle: ${gateCycle.map(label).join(" -> ")}; each node waits for the next ` +
+          `(a gated node also waits for its judge's verdict), so the run can never make progress`,
       );
     }
   }

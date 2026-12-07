@@ -993,6 +993,14 @@ body.sidebar-resizing {
     background: var(--accent-soft);
 }
 
+/* An active card whose section hangs off it is one shape with the strip
+   below: square the bottom-left corner and close the gutter so the wash
+   runs off the card's edge without a notch (deck.html option 2). */
+.session-item.joined {
+    margin-bottom: 0;
+    border-bottom-left-radius: 0;
+}
+
 /* Rows are keyboard-focusable (role=listitem tabindex=0); inset accent ring
    so focus stays visible on the accent-soft active background too. */
 .session-item:focus-visible {
@@ -5219,6 +5227,29 @@ body.workbench-resizing {
     margin: 2px 0 4px;
 }
 
+/* The hanging line (deck.html option 2): a 6px strip of the selected card's
+   own wash down the section's left gutter, closed by a 1px wash rule along
+   its bottom. The strip binds the section to the manager card above it --
+   the one thing the flat list never said; the rule is the delimiter that
+   says where the section ends. */
+.subagents-section.hung {
+    position: relative;
+    margin-top: 0;
+    border-bottom: 1px solid var(--accent-soft);
+}
+
+/* Painted above the rows (positioned over non-positioned siblings), so the
+   line stays continuous through row hover washes. */
+.subagents-section.hung::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 6px;
+    background: var(--accent-soft);
+}
+
 .subagents-header {
     display: flex;
     align-items: center;
@@ -5290,6 +5321,32 @@ body.workbench-resizing {
     background: var(--bg-hover);
     outline: 1px solid var(--accent);
     outline-offset: -1px;
+}
+
+/* Deck-card border grammar (deck.html option 2): the LIVE rows -- the deck's
+   cards -- wear a 2px LEFT border against 1px on the other three sides, the
+   left edge carrying the status (accent while moving, muted while parked).
+   Settled rows keep the flat treatment: the border vocabulary belongs to the
+   moving work. Placed BEFORE .subagent-row.active so the selection box
+   still wins the whole border; the 3-class parked rule keeps the left edge
+   on its own regardless of order. */
+.subagent-row.status-running,
+.subagent-row.status-queued {
+    border-color: var(--border);
+    border-left-width: 2px;
+    /* The wider left border would push the label 1px right of the settled
+       rows' text edge; shave the padding so both read on one line. */
+    padding-left: 9px;
+}
+
+.subagent-row.status-running {
+    border-left-color: var(--accent);
+}
+
+/* Parked (RUNNING, no turn in flight): the left edge rests at muted --
+   live, but not moving. */
+.subagent-row.status-running.waiting {
+    border-left-color: var(--text-muted);
 }
 
 .subagent-row.active {

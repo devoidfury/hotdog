@@ -213,6 +213,11 @@ interface SidebarRowProps {
    * row to scroll (see scrollHitIntoView). */
   sid: string;
   active: boolean;
+  /** The card's subagents section hangs off it (deck.html option 2; what
+   * the class paints lives in .session-item.joined in styles.css).
+   * Caller-owned -- only the active manager whose board is non-empty
+   * qualifies. */
+  joined?: boolean;
   model?: string | null;
   /** Line-1 profile tag, dot-joined ahead of the model; omitted when absent.
    *  (Title no longer rides here: it got its own middle line.) */
@@ -247,8 +252,8 @@ interface SidebarRowProps {
   onContextMenu?: (e: MouseEvent | KeyboardEvent, rowEl: HTMLElement) => void;
 }
 
-function rowClass(kindClass: string, active: boolean): string {
-  return active ? `${kindClass} active` : kindClass;
+function rowClass(kindClass: string, active: boolean, joined?: boolean): string {
+  return `${kindClass}${active ? " active" : ""}${joined ? " joined" : ""}`;
 }
 
 /** Status tokens with a custom glyph (see .row-glyph-* in styles.css); the
@@ -451,7 +456,7 @@ export function SidebarRow(p: SidebarRowProps) {
 
   return (
     <div
-      className={rowClass(p.kindClass, p.active)}
+      className={rowClass(p.kindClass, p.active, p.joined)}
       data-sid={p.sid}
       // Focusable list item (audit 1.2): the div carried click/contextmenu
       // listeners but no semantics, so rows were invisible to keyboards and
@@ -674,12 +679,18 @@ export function Sidebar(p: SidebarProps) {
             p.tasks.filter((t) => t.sessionId === s.id),
             s.subagents,
           );
+          // The deck join (deck.html option 2): the card and its section
+          // read as one shape only when THIS is the active manager and it
+          // actually has a board to hang -- same board the section's own
+          // render condition reads, so the two can never disagree.
+          const joined = s.id === p.activeSessionId && board.length > 0;
           return [
             <SidebarRow
               key={s.id}
               kindClass="session-item"
               sid={s.id}
               active={s.id === p.activeSessionId}
+              joined={joined}
               pinned={p.pinnedIds.has(s.id)}
               model={s.model}
               profile={s.profile}
@@ -725,6 +736,7 @@ export function Sidebar(p: SidebarProps) {
                 tasks={board}
                 now={p.now}
                 collapsed={p.subagentsCollapsed.has(s.id)}
+                hung={joined}
                 viewedSessionId={viewedSubjectId}
                 onToggle={() => p.onToggleSubagents(s.id)}
                 onOpenTask={p.onOpenTask}

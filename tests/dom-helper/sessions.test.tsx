@@ -1750,3 +1750,68 @@ describe("Subagents section follows the pane's subject", () => {
     expect(other.getAttribute("aria-current")).toBeNull();
   });
 });
+
+// ── Deck join (deck.html option 2) ─────────────────────────────────────────
+// The CSS that paints the join is pinned structurally in
+// tests/extensions/webui-sidebar-deck.test.ts; here the class wiring is the
+// contract -- who carries joined/hung, and only when the board is real.
+
+describe("deck join: the active card hangs its section", () => {
+  it("joined lands on the active card only when it has a non-empty board", () => {
+    const root = render({
+      sessions: [liveSession(), liveSession({ id: "s-other" })],
+      tasks: [subTask({ taskId: "a#1" }), subTask({ taskId: "b#2", sessionId: "s-other" })],
+      activeSessionId: FULL_ID,
+    });
+    const cards = root.querySelectorAll("#session-list .session-item");
+    // The active card WITH a board joins; the other card never does, even
+    // though its own section is populated.
+    expect(cards[0]!.getAttribute("class")).toContain("joined");
+    expect(cards[1]!.getAttribute("class")).not.toContain("joined");
+    // Its section hangs in step; the other section stays flat.
+    const sections = root.querySelectorAll("#session-list .subagents-section");
+    expect(sections[0]!.getAttribute("class")).toContain("hung");
+    expect(sections[1]!.getAttribute("class")).not.toContain("hung");
+  });
+
+  it("an active card with an EMPTY board gets no joined class and no section", () => {
+    const root = render({
+      sessions: [liveSession(), liveSession({ id: "s-other" })],
+      tasks: [subTask({ taskId: "b#2", sessionId: "s-other" })],
+      activeSessionId: FULL_ID,
+    });
+    // Nothing to hang: the card keeps its floating shape, and the only
+    // section on screen belongs to the inactive card (never hung).
+    expect(root.querySelector("#session-list .session-item")!.getAttribute("class")).not.toContain("joined");
+    const sections = root.querySelectorAll("#session-list .subagents-section");
+    expect(sections).toHaveLength(1);
+    expect(sections[0]!.getAttribute("class")).not.toContain("hung");
+  });
+
+  it("hung rides a collapsed section too: the join is the card's, not the fold's", () => {
+    const root = render({
+      sessions: [liveSession()],
+      tasks: [subTask({ taskId: "a#1" })],
+      activeSessionId: FULL_ID,
+      subagentsCollapsed: new Set([FULL_ID]),
+    });
+    const card = root.querySelector("#session-list .session-item")!;
+    const section = root.querySelector("#session-list .subagents-section")!;
+    expect(card.getAttribute("class")).toContain("active");
+    expect(card.getAttribute("class")).toContain("joined");
+    expect(section.getAttribute("class")).toContain("collapsed");
+    expect(section.getAttribute("class")).toContain("hung");
+  });
+
+  it("cold rows never join or hang (the mockup's join is the live card's)", () => {
+    // deck.html only ever joins the ACTIVE LIVE manager card; the cold list
+    // keeps the flat treatment even when its row is the pane's subject
+    // (activeLogId) -- the skip is deliberate, not an oversight.
+    const root = render({
+      logs: [coldLog({ id: "cold-mgr", subagents: [durableRow({ taskId: "run:one#1" })] })],
+      activeLogId: "cold-mgr",
+    });
+    expect(root.querySelector("#log-list .log-item")!.getAttribute("class")).not.toContain("joined");
+    expect(root.querySelector("#log-list .subagents-section")!.getAttribute("class")).not.toContain("hung");
+  });
+});

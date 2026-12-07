@@ -106,6 +106,10 @@ interface SectionProps {
   tasks: TaskInfoWire[];
   now: number;
   collapsed: boolean;
+  /** The manager card above is the active one and joined to this section
+   *  (deck.html option 2; what the class paints lives in
+   *  .subagents-section.hung in styles.css). */
+  hung?: boolean;
   /** The session on screen in the main view: a row highlights when its
    *  worker session IS the pane (the transcript is a session view). */
   viewedSessionId: string | null;
@@ -163,7 +167,10 @@ export function SubagentsSection(p: SectionProps) {
   // cards AND cold lineage rows), so a static toggle id would duplicate it.
   const toggleId = `subagents-toggle-${p.sid}`;
   return (
-    <div className={`subagents-section${p.collapsed ? " collapsed" : ""}`} role="listitem">
+    <div
+      className={`subagents-section${p.collapsed ? " collapsed" : ""}${p.hung ? " hung" : ""}`}
+      role="listitem"
+    >
       <div className="subagents-header">
         <span className="subagents-label">Subagents</span>
         {/* Chevron idiom, the .logs-toggle grammar: the flip rides a rotation

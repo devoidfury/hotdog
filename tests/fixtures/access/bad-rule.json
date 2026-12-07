@@ -1,0 +1,4 @@
+{
+  "mode": "ask",
+  "allow": ["bash.cmd="]
+}

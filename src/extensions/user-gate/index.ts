@@ -25,6 +25,7 @@
 
 import { HOOKS, type GateAction } from "@core/hooks.ts";
 import { canonEqual, registerConfigApplyHook } from "@core/config/apply-hooks.ts";
+import path from "node:path";
 import {
   CoreContext,
   ExtensionInstance,
@@ -35,13 +36,18 @@ import { unansweredReason, type QuestionDef, type QuestionSeam } from "@core/con
 import { formatError } from "@core/error.ts";
 import { logger } from "@utils/logger.ts";
 import {
-  compileApprovalRules,
   decide,
   type ApprovalCall,
   type ApprovalDecision,
   type ApprovalRules,
   type ResolvedUserGateConfig,
 } from "@utils/approvals/rules.ts";
+import {
+  ACCESS_SUBPATH,
+  resolveAccessRules,
+  type AccessFinding,
+  type AccessResolution,
+} from "@utils/approvals/access.ts";
 import { extractTargets, resolveShellCall, suggestRuleLine } from "@utils/approvals/index.ts";
 import type { ToolDisplaySpec } from "@core/extensions/tool-registry.ts";
 import { resolveCliDiff, renderCliDiff } from "@utils/cli/diff-render.ts";
@@ -520,6 +526,7 @@ function ruleFieldsMoved(previous: unknown, next: unknown): boolean {
       allow: b.allow ?? null,
       ask: b.ask ?? null,
       deny: b.deny ?? null,
+      accessRules: b.accessRules ?? null,
       tools: b.tools ?? null,
       shellTools: b.shellTools ?? null,
       execEnvVars: b.execEnvVars ?? null,
@@ -537,6 +544,21 @@ function describeRuleSwap(before: ApprovalRules, after: ApprovalRules): string {
   const b = shape(before);
   const a = shape(after);
   return b === a ? `same shape, rule contents changed (${a})` : `${b} -> ${a}`;
+}
+
+/** The loader's diagnostics, once per resolution: problems (a refused set, an
+ *  ignored field) are errors; the inline-replaced note is a warning. */
+function logAccessFindings(findings: AccessFinding[]): void {
+  for (const f of findings) {
+    const where = [f.file, f.field ? `(${f.field})` : undefined].filter(Boolean).join(" ");
+    const pos =
+      f.line !== undefined
+        ? ` [line ${f.line}${f.column !== undefined ? `, column ${f.column}` : ""}]`
+        : "";
+    const line = `[user-gate] ${f.severity === "problem" ? "access rule set problem" : "access rule set note"}${where ? ` ${where}` : ""}${pos}: ${f.message}`;
+    if (f.severity === "problem") logger.error(line);
+    else logger.warn(line);
+  }
 }
 
 /** Human window from a userGate block. Garbage (absent, non-finite, negative)
@@ -559,12 +581,50 @@ export function create(core: CoreContext): ExtensionInstance {
   // The boot fail-closed branch below is for a config that could never boot,
   // and a runtime write cannot reach it (the prepare hook refuses bad rules
   // before the store moves).
-  const gate: { rules: ApprovalRules; askTimeoutSecs: number } = {
+
+  // The access directory is fixed: <configDir>/access (the design names the
+  // directory, not a knob). The rule source resolves from the block + the
+  // BOOT profile: extension config does not follow runtime /profile switches
+  // anywhere in the repo (applyProfile moves agent-local fields only), so a
+  // per-call profile lookup here would be new machinery. A session that
+  // switches profiles keeps the boot profile's access rules until restart --
+  // disclosed, not silent.
+  const configDir =
+    typeof core.resolved?.configDir === "string" && core.resolved.configDir !== ""
+      ? core.resolved.configDir
+      : null;
+  const accessDir = configDir !== null ? path.join(configDir, ACCESS_SUBPATH) : null;
+  const bootProfile = core.resolved?.profileDef ?? null;
+
+  function resolveAccess(block: ResolvedUserGateConfig): AccessResolution {
+    return resolveAccessRules({
+      block,
+      accessDir,
+      profileSelection: bootProfile?.accessRules,
+      profileOverrides: {
+        allow: bootProfile?.accessAllow,
+        ask: bootProfile?.accessAsk,
+        deny: bootProfile?.accessDeny,
+      },
+    });
+  }
+
+  const gate: {
+    rules: ApprovalRules;
+    askTimeoutSecs: number;
+    /** The save offer is honest only while the inline block is exactly what
+     *  decides (see AccessResolution.pureInline). */
+    pureInline: boolean;
+  } = {
     rules: undefined as unknown as ApprovalRules,
     askTimeoutSecs: readAskTimeout(raw),
+    pureInline: true,
   };
   try {
-    gate.rules = compileApprovalRules(raw);
+    const resolution = resolveAccess(raw);
+    logAccessFindings(resolution.findings);
+    gate.rules = resolution.rules;
+    gate.pureInline = resolution.pureInline;
   } catch (e) {
     // Malformed rule with the gate ON: fail closed. Not silently dropped,
     // not fail-open -- every call blocks until the config is fixed.
@@ -706,12 +766,16 @@ export function create(core: CoreContext): ExtensionInstance {
       };
 
       // "Allow and save rule" is offered only when the host can persist
-      // (live store + bound config dir) and saveCandidates vetted the rule.
-      // Doubles without a store keep the plain options. The compound sniff
-      // applies ONLY to text-shape (an argv filename containing `;` is one arg,
-      // so it must not silently lose the save offer).
+      // (live store + bound config dir), saveCandidates vetted the rule, AND
+      // pureInline: the save writes userGate.allow, which a selected set or a
+      // profile override replaces -- a rule saved into a list nothing reads
+      // never applies, so the offer is withheld. Doubles without a store keep
+      // the plain options. The compound sniff applies ONLY to text-shape (an
+      // argv filename containing `;` is one arg, so it must not silently lose
+      // the save offer).
       const saveEntries =
         core.configStore &&
+        gate.pureInline &&
         typeof core.resolved?.configDir === "string" &&
         core.resolved.configDir !== ""
           ? saveCandidates(call, candidateBlock(undefined, core), persistCommandText())
@@ -864,8 +928,12 @@ export function create(core: CoreContext): ExtensionInstance {
     handle: (_ctx, previous, next) => {
       if (!ruleFieldsMoved(previous, next)) return;
       // Throws -> the swap is refused: the file keeps the write, the running
-      // rules keep gating, and the reply carries this error verbatim.
-      compileApprovalRules(candidateBlock(next, core));
+      // rules keep gating, and the reply carries this error verbatim. The
+      // resolve compiles the candidate block (its inline rules, any profile
+      // override entry), so a write whose rules do not compile is refused
+      // pre-swap. A broken SET FILE is not a refusal: boot and swap share one
+      // posture -- the set is refused and the fallback runs, loudly.
+      resolveAccess(candidateBlock(next, core));
     },
   });
 
@@ -879,10 +947,12 @@ export function create(core: CoreContext): ExtensionInstance {
       gate.askTimeoutSecs = readAskTimeout(block);
       if (!ruleFieldsMoved(previous, next)) return;
       const before = gate.rules;
-      const after = compileApprovalRules(block);
-      gate.rules = after;
+      const resolution = resolveAccess(block);
+      logAccessFindings(resolution.findings);
+      gate.rules = resolution.rules;
+      gate.pureInline = resolution.pureInline;
       ctx.notice(
-        `userGate: approval rules recompiled (${describeRuleSwap(before, after)})${ctx.actor ? ` (written by session ${ctx.actor})` : ""} -- in-memory session grants survive the swap, and a decision already in flight keeps the answer that was asked about it`,
+        `userGate: approval rules recompiled (${describeRuleSwap(before, resolution.rules)})${resolution.source !== "inline" ? ` via ${resolution.source}` : ""}${ctx.actor ? ` (written by session ${ctx.actor})` : ""} -- in-memory session grants survive the swap, and a decision already in flight keeps the answer that was asked about it`,
       );
     },
   });

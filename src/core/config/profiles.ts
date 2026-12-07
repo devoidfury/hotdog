@@ -38,6 +38,17 @@ export interface ProfileDef {
   group?: string | null;
   /** Reasoning effort this profile pins, winning over the model entry's own. */
   reasoningEffort?: string | null;
+  /** Name of the rule-set file in <configDir>/access/ that supplies this
+   *  profile's approval rule set (a stem; ".json" is appended). Wins over
+   *  userGate.accessRules when both are present. See
+   *  src/utils/approvals/access.ts. */
+  accessRules?: string | null;
+  /** Approval rule lists this profile overrides on top of the selected rule
+   *  set (each REPLACES the effective list -- a tweak need not fork the whole
+   *  set). Same grammar as userGate.allow/ask/deny. */
+  accessAllow?: string[];
+  accessAsk?: string[];
+  accessDeny?: string[];
   blacklistTools: string[];
   whitelistTools: string[] | null;
   /** Aspect file names this profile loads (consumed by the aspects extension). */

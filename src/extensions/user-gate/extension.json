@@ -53,6 +53,11 @@
           "minimum": 0,
           "description": "How long an approval prompt holds for a human answer before it expires into a deny (\"approval window expired (no human answer within Ns)\"; no session grant is written). 0 (default) holds forever, the pre-knob behavior. The gate timer runs on every surface and never expires toward an allow; on a websocket-hosted session it races websocket.questionStrategy/questionTimeoutSecs -- whichever timer fires first settles the hold, and both settle toward deny."
         },
+        "accessRules": {
+          "type": "string",
+          "default": null,
+          "description": "Name of a rule-set file in <configDir>/access/ (a stem; \".json\" is appended): the file holds { mode, allow[], ask[], deny[] } and supplies the mode and all three lists wholesale. The active profile's accessRules field wins over this key when both are present, and a profile may override individual lists (accessAllow/accessAsk/accessDeny) on top of the selected set. A cleanly loaded set REPLACES the inline userGate.allow/ask/deny lists (a boot warning names them); a selection that cannot be honored (missing or broken file) refuses the set and the gate runs on the most restrictive fallback -- mode \"deny\" over your inline lists, safe set still running, dangerous six still prompting -- with every finding logged at boot. Rule-set files are strict JSON: comments, trailing commas, unknown fields and duplicate keys are refused, never guessed."
+        },
         "allow": {
           "type": "array",
           "default": [],

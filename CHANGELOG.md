@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **userGate - named rule sets in `config/access/`.** `userGate.accessRules`
+  selects a rule-set file -- `<configDir>/access/<name>.json`, holding
+  `{ mode, allow[], ask[], deny[] }` -- which supplies the mode and all three
+  lists wholesale. The active profile's `accessRules` field wins over the key
+  when both are present, and a profile may override individual lists
+  (`accessAllow`/`accessAsk`/`accessDeny`) on top of the selected set; every
+  override REPLACES the effective list, so "deny mode plus one allow rule"
+  stays exactly one command whatever the set holds. A cleanly loaded set
+  replaces the inline `userGate.allow/ask/deny` lists (a boot warning names
+  them); "allow and save rule" is withheld while a set or an override decides,
+  because it writes a list nothing would read. Rule-set files are strict JSON
+  -- comments, trailing commas, unknown fields and duplicate keys are refused
+  with located findings, never guessed -- and a selection that cannot be
+  honored (missing or broken file) refuses the set and runs the most
+  restrictive fallback (mode `deny` over the inline lists, safe set still
+  running, dangerous six still prompting) rather than guessing permissive or
+  bricking the gate.
+
 - **utils/approvals - SHIPPED_DENY_RULES renamed BUILT_IN_DANGEROUS, no alias.**
   The shipped six left the user deny list for the builtin DANGEROUS tier
   (builtins never deny), and the constant followed the semantics. No deprecated

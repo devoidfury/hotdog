@@ -228,6 +228,11 @@ export interface UserGateConfig {
   /** Rules that escalate a call to a prompt regardless of mode. */
   ask?: string[];
   deny?: string[];
+  /** Name of a rule-set file in <configDir>/access/ (a stem; ".json" is
+   *  appended) supplying the mode and the three lists wholesale. The profile's
+   *  accessRules field wins over this key when both are present. See
+   *  src/utils/approvals/access.ts for the loader and the failure posture. */
+  accessRules?: string | null;
 }
 
 /** The RESOLVED userGate block: the config layer merges the schema-owned

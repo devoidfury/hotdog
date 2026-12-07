@@ -1,0 +1,4 @@
+{
+  "mode": "ask",
+  "allows": ["bash.cmd=git"]
+}

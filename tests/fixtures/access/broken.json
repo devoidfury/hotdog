@@ -1,0 +1,4 @@
+{
+  "mode": "deny",
+  "allow": ["bash.cmd=git",]
+}

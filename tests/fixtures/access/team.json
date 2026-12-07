@@ -1,0 +1,6 @@
+{
+  "mode": "ask",
+  "allow": ["bash.cmd=git"],
+  "ask": ["bash.cmd=make"],
+  "deny": ["bash.cmd=rm"]
+}

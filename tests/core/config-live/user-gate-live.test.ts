@@ -18,10 +18,11 @@
  *    beside it.
  *  - the APPLY hook swaps the rule holder the tool-call handler reads per call:
  *    a rewritten rule element flips the verdict of the very next gated call
- *    (both directions), a scalar rule field claims `live` in the reply,
- *    in-memory session grants survive a swap, and a write under the same root
- *    that moves none of the fields the compile reads recompiles nothing and logs
- *    nothing.
+ *    (both directions), a scalar rule field claims `live` in the reply, an
+ *    accessRules selection re-resolves through the rule-set loader on the
+ *    swap, in-memory session grants survive a swap, and a write under the same
+ *    root that moves none of the fields the compile reads recompiles nothing
+ *    and logs nothing.
  * The swap's audit line carries who wrote it and the shape of what changed.
  *
  * Sequential-run isolation: the enabled gate registers its rows in the
@@ -30,7 +31,7 @@
  * see its own rows.
  */
 import { describe, it, expect, beforeAll, afterAll } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HOOKS, type GateAction } from "@core/hooks.ts";
 import {
@@ -312,6 +313,50 @@ describe("user-gate live: the swap reaches the rules the next call is decided by
     const back = await write("userGate.ask[0]", { value: "bash.cmd=make" });
     expect(back.res.ok, back.res.ok ? "" : back.res.error).toBe(true);
     expect((await verdict(gitStatus())).blocked).toBe(false);
+  });
+
+  it("an accessRules write re-resolves the rule set: the apply hook reads the selected set", async () => {
+    // accessRules joined ruleFieldsMoved's projection and the apply hook's
+    // compile is now the access resolve: this row is the pin -- revert either
+    // and the write below recompiles nothing, so the verdict never moves.
+    // The hook runs through the real runner over the context shape the
+    // transaction builds (the prepare-hook row above is the same pattern); a
+    // full panel write of a brand-new scalar under userGate is the file
+    // gate's addressability domain -- stage 4's panel surface.
+    const apply = registeredHooks().find((h) => h.keyPath === "userGate" && h.phase === "apply");
+    expect(apply, "an enabled gate registers an apply row").toBeDefined();
+    // The rule-set file is not a target the transaction writes: seed the
+    // selected set into the harness's temp config dir (the committed fixture).
+    mkdirSync(join(env.dir, "access"), { recursive: true });
+    writeFileSync(
+      join(env.dir, "access", "open.json"),
+      readFileSync(join(import.meta.dir, "../../fixtures/access/open.json"), "utf-8"),
+    );
+
+    const live = (env.core.config as Record<string, unknown>).userGate as Record<string, unknown>;
+    const ctx: ConfigApplyContext = { store: env.store, notice: (text) => notices.push(text), core: env.core };
+    // The uncovered call: no rule matches it (not the boot ask rule's `make`,
+    // not safe, not dangerous), so it lives or dies by the selected set's
+    // mode, and there is nobody at the keyboard.
+    const uncovered = () => call("bash", { command: "uptime" });
+    expect((await verdict(uncovered())).blocked).toBe(true); // control: the boot ask mode
+
+    notices = [];
+    const report = await runConfigApplyHook(ctx, apply!, live, { ...live, accessRules: "open" });
+    expect(report.status).toBe("applied");
+
+    // The set decided the next call: open = allow mode with no lists, so the
+    // uncovered call runs on the mode default instead of blocking.
+    expect((await verdict(uncovered())).blocked).toBe(false);
+    const audit = userGateLines(notices)[0];
+    expect(audit, `the swap logged an audit line: ${JSON.stringify(notices)}`).toBeDefined();
+    expect(audit).toContain("via ruleset open");
+
+    // Restored for the rows that follow: the hook runs again with the boot
+    // block, and the flip is visible both ways.
+    const back = await runConfigApplyHook(ctx, apply!, { ...live, accessRules: "open" }, live);
+    expect(back.status).toBe("applied");
+    expect((await verdict(uncovered())).blocked).toBe(true);
   });
 
   it("a scalar rule field is attested live and reaches the gate on the next call", async () => {

@@ -1063,11 +1063,34 @@ export function createChat({
         {
           const peeking = peekTargetId === data.logId;
           peekTargetId = null;
+          // The pane's KIND follows the SUBJECT on screen, attested the way
+          // sessionCreated attests an attach's: a worker log's read names it
+          // (the readouts mount, the switchers unmount), and ANY other
+          // subject CLEARS it -- a peek away from a live worker view must
+          // not keep the worker's chrome naming a session that is no longer
+          // on screen. Deliberately NOT keyed on data.logId ===
+          // sessionIdAtom(): a position view of the ATTACHED session is
+          // still a windowed read, the view-state distinction stays.
+          const viewKind = data.kind === "subagent" ? "subagent" : null;
+          sessionKindAtom(viewKind);
+          sessionParentAtom(typeof data.parentSessionId === "string" ? data.parentSessionId : null);
+          // The readouts name the SUBJECT's own attested trio (the frame's
+          // cold-row attributes); a field the row does not attest reads
+          // unset, never the attached session's leftover. No source rung is
+          // durably attested on a cold read, so the pill's suffix has none.
+          if (viewKind === "subagent") {
+            currentProfileAtom(typeof data.profile === "string" ? data.profile : "");
+            currentModelAtom(typeof data.currentModel === "string" ? data.currentModel : "");
+            reasoningEffortAtom(
+              typeof data.effectiveReasoningEffort === "string" ? data.effectiveReasoningEffort : null,
+            );
+            reasoningSourceAtom(null);
+          }
           sessionViewAtom({
             mode: peeking ? "peeking" : "observing",
             attachedId: sessionIdAtom(),
             subjectId: data.logId,
-            workerView: sessionViewAtom().workerView,
+            workerView: viewKind === "subagent",
             note: null,
           });
         }

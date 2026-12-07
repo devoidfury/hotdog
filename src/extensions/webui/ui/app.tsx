@@ -1211,11 +1211,16 @@ function App() {
                     server-side (R4), so the switchers never render here (N2):
                     the three facts show as read-only readouts instead, fed by
                     the SAME atoms the comboboxes read -- the worker's own
-                    sessionCreated and its sessionState pushes, never the
-                    parent's. Searchable comboboxes replaced the native selects
-                    (long lists filter by typing); the ids ride the trigger
-                    button: same chips, CSS and test pins on the button
-                    semantics. */}
+                    sessionCreated (or, on the cold route, the logViewed
+                    frame's attestation) and its sessionState pushes, never
+                    the parent's. Searchable comboboxes replaced the native
+                    selects (long lists filter by typing); the ids ride the
+                    trigger button: same chips, CSS and test pins on the
+                    button semantics. The disabled lock is defense in depth:
+                    a picker's handlers address the ATTACHED session, never
+                    the pane's subject, so in any non-attached view the
+                    switchers must be inert even if some path left them
+                    mounted (the readouts replace them in the worker view). */}
                 {subagentView ? (
                   <SubagentReadout id="profile-readout" name="Profile" value={currentProfile} />
                 ) : (
@@ -1229,6 +1234,7 @@ function App() {
                       label="Profile"
                       value={currentProfile}
                       options={getChat() ? Object.keys(getChat()!.profilesAtom()) : []}
+                      disabled={view.mode !== "attached"}
                       onSelect={onProfileChange}
                     />
                   </label>
@@ -1249,6 +1255,7 @@ function App() {
                       label="Model"
                       value={currentModel}
                       options={getChat()?.modelsAtom() ?? []}
+                      disabled={view.mode !== "attached"}
                       onSelect={onModelChange}
                     />
                   </label>
@@ -1263,6 +1270,7 @@ function App() {
                       label="Reasoning"
                       value={reasoningEffort ?? "unset"}
                       options={REASONING_EFFORTS}
+                      disabled={view.mode !== "attached"}
                       onSelect={onReasoningChange}
                     />
                     {reasoningSourceInfo ? (

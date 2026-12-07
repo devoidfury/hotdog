@@ -340,6 +340,14 @@ export const S2C = {
   // `subSessions` (additive, both views, present only when the log has more
   // than one): [{ start, end }] FULL-LOG ranges, the eras a RESET or a
   // checkpoint compaction cut -- what the header's sub-session controls walk.
+  // The cold route's KIND attestation (additive, present ONLY on a
+  // worker-attested log -- the sidecar's promotion-aware joined set):
+  // `kind: "subagent"` with the delegating manager's id as `parentSessionId`
+  // (null for an engine spawn), the sessionCreated grammar, so the client's
+  // logViewed handler sets the pane's kind without a live attach. The
+  // worker's OWN session-row trio rides beside it when the index row
+  // attests it: `profile`, `currentModel`, `effectiveReasoningEffort`
+  // (absent = honest unset, never the attached session's value).
   LOG_VIEWED: "logViewed",
   // Notice that a cold log was deleted (and every client's row must prune):
   // the pre-existing targeted removal frame -- logRowRemoved carries rows

@@ -229,6 +229,19 @@ interface LogViewedMessage {
   epochToken?: number;
   /** The eras the log holds (additive; see sessionCreated's). */
   subSessions?: SubSessionWire[];
+  /** The cold route's KIND attestation (additive, sessionCreated's grammar):
+   *  "subagent" when the viewed log is worker-attested, with the delegating
+   *  manager's id beside it (null: engine spawn). The pane's kind follows the
+   *  SUBJECT on screen, the same way an attach attests its own -- an absent
+   *  kind CLEARS it (a peek away from a worker must not keep naming it). */
+  kind?: string;
+  parentSessionId?: string | null;
+  /** The worker's OWN attested trio (the session row's grammar), additive:
+   *  the readouts name the subject's values, and a field the row does not
+   *  attest reads unset -- never the attached session's leftover. */
+  profile?: string;
+  currentModel?: string;
+  effectiveReasoningEffort?: string | null;
 }
 
 /** One era of a session log, in FULL-LOG coordinates (the append-only space

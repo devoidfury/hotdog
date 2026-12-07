@@ -827,6 +827,9 @@ export interface SessionEnrichRow {
   state: SessionState;
   model: string | null;
   profile: string | null;
+  /** The session's attested reasoning effort (SessionRow's column, same
+   *  null-means-unattested rule); the cold row builders surface it. */
+  reasoning_effort: string | null;
   title: string | null;
   ctx_used: number | null;
   ctx_total: number | null;
@@ -836,7 +839,7 @@ export interface SessionEnrichRow {
 export function getSessionEnrichRow(sessionId: string): SessionEnrichRow | null {
   return withIndex((d) =>
     d.query<SessionEnrichRow, [string]>(
-      "SELECT state, model, profile, title, ctx_used, ctx_total FROM sessions WHERE session_id = ?",
+      "SELECT state, model, profile, reasoning_effort, title, ctx_used, ctx_total FROM sessions WHERE session_id = ?",
     ).get(sessionId),
   );
 }

@@ -469,7 +469,7 @@ function capViewedLogEntries(
 }
 
 export async function handleViewLog(ctx: RouteContext): Promise<void> {
-  const { ws, msg, core } = ctx;
+  const { ws, msg, core, registry } = ctx;
   if (!msg.logId) return;
   // Honest refusal for a log that does not exist (deleteLog's wording): a
   // settled worker row whose durable log vanished must never paint an empty
@@ -500,6 +500,32 @@ export async function handleViewLog(ctx: RouteContext): Promise<void> {
     });
     return;
   }
+  // The cold route's KIND attestation: a worker-attested log (the sidecar's
+  // joined set -- the SAME promotion-aware predicate the Recent Logs
+  // exclusion uses) names its birth here, the way sessionCreated names an
+  // attach's, so the client's logViewed handler can set the view kind
+  // without a live attach (the cold row surface: worker ids never ride the
+  // LIST -- "the list hides, the log stays addressable" -- so the frame IS
+  // the row the cold route sees). The worker's OWN session-row trio rides
+  // beside it (the enrich read): absent fields are honest non-claims, read
+  // as unset client-side, never the attached session's leftovers.
+  const logId = msg.logId as string;
+  const taskManager = registry.getTaskManager();
+  const birthWire: Record<string, unknown> = {};
+  if (taskManager) {
+    const joined = await taskManager.joinedAgentSessionIds();
+    if (joined.has(logId)) {
+      const birth = await taskManager.attestedWorkerLineage(logId);
+      const enrich = getSessionEnrichRow(logId);
+      Object.assign(birthWire, {
+        kind: "subagent",
+        parentSessionId: birth?.parentSessionId ?? null,
+        ...(enrich?.profile ? { profile: enrich.profile } : {}),
+        ...(enrich?.model ? { currentModel: enrich.model } : {}),
+        ...(enrich?.reasoning_effort ? { effectiveReasoningEffort: enrich.reasoning_effort } : {}),
+      });
+    }
+  }
   // Awaited so the caller sees LOG_VIEWED/ERROR on return (real log read).
   // FULL read + epoch slice: identical entries to the epoch-default read,
   // but it also yields the epochStartIndex that rides the attestation as
@@ -529,6 +555,7 @@ export async function handleViewLog(ctx: RouteContext): Promise<void> {
           oldestIndex: head,
           hasOlder: win.hasOlder,
           ...(subSessions ? { subSessions } : {}),
+          ...birthWire,
         });
         return;
       }
@@ -554,6 +581,7 @@ export async function handleViewLog(ctx: RouteContext): Promise<void> {
           ? { oldestIndex: win.start, hasOlder: true, epochToken: epochStart }
           : {}),
         ...(subSessions ? { subSessions } : {}),
+        ...birthWire,
       });
     })
     .catch((err: unknown) => {

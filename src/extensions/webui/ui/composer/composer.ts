@@ -155,11 +155,19 @@ function inSubagentView(): boolean {
   return (getChat()?.sessionKindAtom() ?? null) === "subagent";
 }
 
-/** The ticker row of the worker session on screen (the steer/Stop target
- *  and the header label). Evicted rows have nothing honest to steer -- the
- *  caller says so instead of dropping the text into silence. */
+/** The ticker row of the worker session ON SCREEN (the steer/Stop target
+ *  and the header label). The pane's SUBJECT, not the socket's attach: a
+ *  peek/observe of a worker's log names the row that is on screen, while
+ *  the steer/Stop callers only ever fire in the attached view (the composer
+ *  capability gates them), where subject === the attached session. Evicted
+ *  rows have nothing honest to steer -- the caller says so instead of
+ *  dropping the text into silence. */
 export function viewedWorkerTask(): TaskInfoWire | null {
-  const sid = getChat()?.sessionIdAtom() ?? null;
+  const view = getChat()?.sessionViewAtom() ?? null;
+  const sid =
+    view !== null && view.mode !== "attached"
+      ? view.subjectId
+      : (getChat()?.sessionIdAtom() ?? null);
   if (sid === null) return null;
   return (
     getChat()?.tasksAtom().find((t) => t.durable !== true && t.agentSessionId === sid) ?? null

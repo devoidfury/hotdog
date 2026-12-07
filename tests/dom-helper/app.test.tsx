@@ -2996,6 +2996,200 @@ describe("subagents sidebar and main-view transcript", () => {
     await backToManager();
   });
 
+  // ── Cold-route posture (the settled row's real click) ────────────────────
+  // The owner's symptom lived on the COLD route: a settled/durable row
+  // opens the worker's durable log through viewLog -- no attach ever lands,
+  // so sessionCreated never attests the kind. These tests pin the posture
+  // that follows: the readouts mount, the switchers unmount, and a subject
+  // that is NOT a worker CLEARS the kind (the peek-staleness reset).
+
+  /** The daemon's cold-route answer for a worker-attested log: the birth
+   *  pair plus the worker's OWN session-row trio (never the manager's). */
+  function settledWorkerLog(over: Record<string, unknown> = {}): void {
+    ws.fireMessage({
+      type: "logViewed",
+      logId: "wsess-1",
+      entries: [{ source: "prompt", content: "the delegated prompt" }],
+      kind: "subagent",
+      parentSessionId: SID,
+      profile: "coder",
+      currentModel: "w-model",
+      effectiveReasoningEffort: "high",
+      ...over,
+    });
+  }
+
+  /** Open the search panel and deliver results (the peek suite's idiom). */
+  async function searchWith(results: Array<Record<string, unknown>>): Promise<void> {
+    el("#search-btn").click();
+    await tick();
+    const input = el("#search-input");
+    (input as unknown as { value: string }).value = "needle";
+    input.dispatchEvent({ type: "input", currentTarget: input } as unknown as Event);
+    clearSent();
+    await sleep(300); // the search debounce
+    const [req] = sent<{ requestId: number }>("searchLogs");
+    ws.fireMessage({ type: "searchResults", requestId: req!.requestId, query: "needle", results });
+    await tick();
+  }
+
+  const assertSeatsAreReadouts = (): void => {
+    for (const id of ["profile", "model", "reasoning"]) {
+      // The switchers stay ABSENT (the readouts took their seats)...
+      expect(document.querySelector(`#${id}-select`)).toBeNull();
+      expect(document.querySelector(`#${id}-selector`)).toBeNull();
+      // ...and the seats are non-interactive spans, nothing mistakable for
+      // a control (the :2980 idiom, in the cold view).
+      const node = el(`#${id}-readout`);
+      expect(node.localName).toBe("span");
+      expect(
+        node.querySelector("button, input, select, textarea, a, [tabindex], [role=button], [role=combobox], [contenteditable]"),
+      ).toBeNull();
+    }
+  };
+
+  it("a settled subagent's log view carries no control surface", async () => {
+    await attach();
+    ws.fireMessage({
+      type: "taskList",
+      tasks: [task({ status: "completed", inRun: false, endedAt: Date.now() })],
+    });
+    await tick();
+    clearSent();
+    els(".subagent-row")[0]!.click();
+    await tick();
+    // The cold route: the durable log read, ZERO attach frames.
+    expect(sent<{ logId: string }>("viewLog").map((m) => m.logId)).toEqual(["wsess-1"]);
+    expect(sent("switchSession")).toHaveLength(0);
+    settledWorkerLog();
+    await tick();
+    assertSeatsAreReadouts();
+    // The readouts name the WORKER's attested trio, not this fixture's
+    // manager (profile "manager", model "m1").
+    expect(readout("profile-readout")).toBe("coder");
+    expect(readout("model-readout")).toBe("w-model");
+    expect(readout("reasoning-readout")).toBe("high");
+    // The header tells the truth about the pane's subject: the "Subagent:"
+    // prefix, and the step label of the task row whose worker IS on screen
+    // (viewedWorkerTask reads the pane's subject, not the socket's attach --
+    // the fallback would name the manager's id here).
+    expect(el("#session-label").textContent).toContain("Subagent:");
+    expect(el("#current-subagent-label").textContent).toBe("do the thing");
+    // A seat click puts ZERO frames on the socket (the :2990 idiom, run in
+    // the log view): read-only seats have no handler to fire.
+    clearSent();
+    el("#profile-readout").click();
+    el("#model-readout").click();
+    el("#reasoning-readout").click();
+    await tick();
+    expect(ws.sent).toHaveLength(0);
+    el("#close-log-view-btn").click();
+    await attach();
+    ws.fireMessage({ type: "taskList", tasks: [] });
+    await tick();
+  });
+
+  it("an unattested trio field on the cold read reads unset, never the manager's", async () => {
+    // The session row attests no model/effort for this worker: the frame
+    // omits the fields and the seats say "unset" -- the manager's m1 must
+    // not stand in for a value this session never attested.
+    await attach();
+    ws.fireMessage({ type: "taskList", tasks: [task({ status: "completed", inRun: false, endedAt: Date.now() })] });
+    await tick();
+    els(".subagent-row")[0]!.click();
+    await tick();
+    settledWorkerLog({ currentModel: undefined, effectiveReasoningEffort: undefined });
+    await tick();
+    assertSeatsAreReadouts();
+    expect(readout("model-readout")).toBe("unset");
+    expect(readout("reasoning-readout")).toBe("unset");
+    expect(el("#model-readout .subagent-readout-value").getAttribute("class")).toContain("unset");
+    expect(el("#reasoning-readout .subagent-readout-value").getAttribute("class")).toContain("unset");
+    el("#close-log-view-btn").click();
+    await attach();
+    ws.fireMessage({ type: "taskList", tasks: [] });
+    await tick();
+  });
+
+  it("a peek at a live worker session carries the same readout posture", async () => {
+    await attach();
+    await searchWith([
+      { logId: "wsess-1", lastActivityAt: 2, matchCount: 1, profile: "coder", live: true, snippets: ["a needle line"] },
+    ]);
+    el(".search-hit").click();
+    await tick();
+    // The peek rides the durable-log read; no attach frame.
+    expect(sent("switchSession")).toHaveLength(0);
+    expect(sent<{ logId: string }>("viewLog")[0]?.logId).toBe("wsess-1");
+    settledWorkerLog();
+    await tick();
+    assertSeatsAreReadouts();
+    expect(readout("profile-readout")).toBe("coder");
+    expect(readout("model-readout")).toBe("w-model");
+    expect(readout("reasoning-readout")).toBe("high");
+    // The peek banner names the state; the composer stays locked.
+    expect(el("#peek-view-label")).toBeTruthy();
+    expect(composerDisabled()).toBe(true);
+    clearSent();
+    el("#profile-readout").click();
+    await tick();
+    expect(ws.sent).toHaveLength(0);
+    el("#close-peek-view-btn").click();
+    await attach();
+  });
+
+  it("an anchored deep link into a worker log carries the same posture", async () => {
+    await attach();
+    clearSent();
+    ws.fireMessage({ type: "assistantMessage", sessionId: SID, content: "resume at #/session/wsess-1#2" });
+    await tick();
+    el(".message.assistant .md-content a").dispatchEvent({ type: "click" } as unknown as Event);
+    await tick();
+    expect(sent("switchSession")).toHaveLength(0);
+    expect(sent("viewLog")).toEqual([
+      { type: "viewLog", logId: "wsess-1", atIndex: 2 },
+    ]);
+    settledWorkerLog();
+    await tick();
+    assertSeatsAreReadouts();
+    expect(readout("profile-readout")).toBe("coder");
+    el("#close-log-view-btn").click();
+    await attach();
+  });
+
+  it("peeking away from a live worker view clears the kind (readouts never name an absent session)", async () => {
+    // The staleness twin: a peek opened FROM a live worker view used to
+    // keep the kind true while showing someone else's log.
+    await openSubagentWithSettings();
+    expect(readout("profile-readout")).toBe("coder");
+    await searchWith([
+      { logId: "s-plain-1", lastActivityAt: 2, matchCount: 1, profile: "manager", live: true, snippets: ["a needle line"] },
+    ]);
+    el(".search-hit").click();
+    await tick();
+    // The plain subject's frame attests NO kind: the pane's kind CLEARS.
+    ws.fireMessage({ type: "logViewed", logId: "s-plain-1", entries: [{ source: "prompt", content: "plain log" }] });
+    await tick();
+    expect(document.querySelector("#profile-readout")).toBeNull();
+    expect(document.querySelector("#model-readout")).toBeNull();
+    expect(document.querySelector("#reasoning-readout")).toBeNull();
+    // The switchers come back -- LOCKED: their handlers address the
+    // ATTACHED session, never the peeked subject, so a pick is inert.
+    expect(el("#profile-select").hasAttribute("disabled")).toBe(true);
+    expect(el("#model-select").hasAttribute("disabled")).toBe(true);
+    expect(el("#reasoning-select").hasAttribute("disabled")).toBe(true);
+    expect(el("#session-label").textContent).toContain("Session:");
+    clearSent();
+    el("#profile-select").click();
+    await tick();
+    expect(comboOpen()).toBeNull();
+    expect(ws.sent).toHaveLength(0);
+    el("#close-peek-view-btn").click();
+    await attach();
+    ws.fireMessage({ type: "taskList", tasks: [] });
+    await tick();
+  });
+
   it("the composer steers the viewed subagent (taskFollowup frame addressed to the task)", async () => {
     await openSubagent();
     // No staged attachments: steering is text-only on the wire, and the

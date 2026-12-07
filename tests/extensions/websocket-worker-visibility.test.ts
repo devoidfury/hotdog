@@ -27,7 +27,7 @@ import { hostname, tmpdir } from "node:os";
 import { TMP_PARENT } from "../mocks/io.ts";
 import { SpawnLog } from "@core/session/spawn-log.ts";
 import { TaskManager } from "@core/session/task-manager.ts";
-import { closeSessionIndex } from "@core/session/session-index.ts";
+import { closeSessionIndex, syncSessionFromLog } from "@core/session/session-index.ts";
 import {
   coldLogsPayload,
   handleListLogs,
@@ -1021,5 +1021,110 @@ describe("restart adoption: an attested worker returns honest, not top-level", (
     } finally {
       f.tm.stop();
     }
+  });
+});
+// ── The cold route's birth attestation (handleViewLog's kind fields) ───────
+// The settled row's click rides viewLog/LOG_VIEWED -- no attach ever lands --
+// so the FRAME is the cold row the client sees (worker-attested ids are
+// excluded from the LIST by design: "the list hides, the log stays
+// addressable"). The frame names the log's birth the way sessionCreated
+// names an attach's: kind/parent from the sidecar (the promotion-aware
+// joined set), the worker's OWN trio from the session row (the enrich read,
+// step 3's reasoning_effort included). A plain log claims nothing.
+
+describe("viewLog birth attestation: the cold route names the pane's kind", () => {
+  const MGR = "vis4-mgr";
+  const WORKER = "vis4-worker";
+  const WORKER2 = "vis4-worker2";
+  const PLAIN = "vis4-plain";
+  let tm: TaskManager;
+  let registry: SessionRegistry;
+
+  const logLine = (sessionId: string, over: Record<string, unknown>): string =>
+    JSON.stringify({ ts: new Date(SPAWN).toISOString(), session_id: sessionId, ...over });
+
+  beforeAll(async () => {
+    const path = sidecar("vis4-birth", [
+      spawnLine({ id: "run:v4", desc: "the job", session: MGR }),
+      { t: new Date(SPAWN + 1).toISOString(), ev: "agent", id: "run:v4", agent: WORKER },
+      { t: new Date(END).toISOString(), ev: "end", id: "run:v4", outcome: "completed" },
+      spawnLine({ id: "run:v4b", desc: "the second job", session: MGR, pid: 778, host: hostname() }),
+      { t: new Date(SPAWN + 2).toISOString(), ev: "agent", id: "run:v4b", agent: WORKER2 },
+      { t: new Date(END).toISOString(), ev: "end", id: "run:v4b", outcome: "completed" },
+    ]);
+    // The worker logs attest their own model/profile/effort in the session
+    // row's grammar (session_start + a CONFIRMED reasoning_change record).
+    writeFileSync(join(SESSIONS, `${WORKER}.jsonl`), [
+      logLine(WORKER, { source: "session_start", content: "", model: "w-model", profile: "coder" }),
+      logLine(WORKER, { source: "input", content: "the delegated prompt" }),
+      logLine(WORKER, { source: "reasoning_change", content: "", effort: "high" }),
+      logLine(WORKER, { source: "input", content: "u2" }),
+    ].join("\n") + "\n");
+    writeFileSync(join(SESSIONS, `${WORKER2}.jsonl`), [
+      logLine(WORKER2, { source: "session_start", content: "", model: "w2-model", profile: "default" }),
+      logLine(WORKER2, { source: "input", content: "hi" }),
+    ].join("\n") + "\n");
+    writeFileSync(join(SESSIONS, `${PLAIN}.jsonl`), [
+      logLine(PLAIN, { source: "session_start", content: "", model: "p-model", profile: "default" }),
+      logLine(PLAIN, { source: "input", content: "plain needle" }),
+      logLine(PLAIN, { source: "reasoning_change", content: "", effort: "medium" }),
+      logLine(PLAIN, { source: "input", content: "plain u2" }),
+    ].join("\n") + "\n");
+    mkLog(MGR);
+    tm = manager(path);
+    registry = registryFor(tm);
+    await syncSessionFromLog(WORKER);
+    await syncSessionFromLog(WORKER2);
+    await syncSessionFromLog(PLAIN);
+  });
+
+  afterAll(() => {
+    tm.stop();
+  });
+
+  it("a worker-attested log's LOG_VIEWED carries the birth pair and the worker's own trio", async () => {
+    const { ctx, ws } = ctxFor(registry, { type: C2S.VIEW_LOG, logId: WORKER });
+    await handleViewLog(ctx);
+    const viewed = frames(ws).find((m) => m.type === S2C.LOG_VIEWED)!;
+    expect(viewed.kind).toBe("subagent");
+    expect(viewed.parentSessionId).toBe(MGR);
+    expect(viewed.profile).toBe("coder");
+    expect(viewed.currentModel).toBe("w-model");
+    expect(viewed.effectiveReasoningEffort).toBe("high");
+  });
+
+  it("a POSITION view (the deep-link anchor) carries the same attestation", async () => {
+    const { ctx, ws } = ctxFor(registry, { type: C2S.VIEW_LOG, logId: WORKER, atIndex: 2 });
+    await handleViewLog(ctx);
+    const viewed = frames(ws).find((m) => m.type === S2C.LOG_VIEWED)!;
+    expect(viewed.kind).toBe("subagent");
+    expect(viewed.parentSessionId).toBe(MGR);
+    expect(viewed.effectiveReasoningEffort).toBe("high");
+  });
+
+  it("a plain log's frame carries NO birth fields (honest non-claim)", async () => {
+    const { ctx, ws } = ctxFor(registry, { type: C2S.VIEW_LOG, logId: PLAIN });
+    await handleViewLog(ctx);
+    const viewed = frames(ws).find((m) => m.type === S2C.LOG_VIEWED)!;
+    expect("kind" in viewed).toBe(false);
+    expect("parentSessionId" in viewed).toBe(false);
+    expect("profile" in viewed).toBe(false);
+  });
+
+  it("a PROMOTED worker's log reads plain again (the joined set subtracts)", async () => {
+    tm.promoteAgentSession(WORKER2);
+    const { ctx, ws } = ctxFor(registry, { type: C2S.VIEW_LOG, logId: WORKER2 });
+    await handleViewLog(ctx);
+    const viewed = frames(ws).find((m) => m.type === S2C.LOG_VIEWED)!;
+    expect("kind" in viewed).toBe(false);
+  });
+
+  it("the cold LIST row carries the session row's model (and never the worker's)", async () => {
+    const rows = (await coldLogsPayload(registry)).logs;
+    // The list still hides the worker (B5): its birth rides the FRAME, not
+    // the list -- there is no worker row to carry anything.
+    expect(rows.map((r) => r.id)).not.toContain(WORKER);
+    const plain = rows.find((r) => r.id === PLAIN)!;
+    expect(plain.model).toBe("p-model");
   });
 });

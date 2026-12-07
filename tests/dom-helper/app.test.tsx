@@ -8280,6 +8280,104 @@ describe("sub-session stepper (real app wiring)", () => {
     // Era 2 of 3 is [3, 9): the step aims at its last entry, on THIS session.
     expect(sent("viewLog")).toEqual([{ type: "viewLog", logId: SID, atIndex: 8 }]);
   });
+
+  it("the arrows wear the house ghost-glyph class, at rest and disabled", async () => {
+    await attach();
+    clearSent();
+    ws.fireMessage({ type: "sessionCreated", sessionId: SID, subSessions: ERAS });
+    await tick();
+    // .icon-btn is a MARKER with no rule anywhere; .subsession-step is the
+    // name the four house selector lists (base/hover/focus/disabled in
+    // styles.css) actually style -- pinned there by
+    // webui-subsession-stepper-css.test.ts.
+    for (const id of ["#subsession-prev", "#subsession-next"]) {
+      const b = el(id);
+      expect(b.classList.contains("icon-btn")).toBe(true);
+      expect(b.classList.contains("subsession-step")).toBe(true);
+    }
+    // The last era: Next stands down, and the disabled tell still rides the
+    // styled class (the house disabled grammar keys on the element).
+    const next = el("#subsession-next");
+    expect(next.hasAttribute("disabled")).toBe(true);
+    expect(next.classList.contains("subsession-step")).toBe(true);
+    expect(el("#subsession-prev").hasAttribute("disabled")).toBe(false);
+    // Walk to the FIRST era: the bounds trade sides, the classes never move.
+    // Each step's logViewed changes no atom the header's render subscribes
+    // to, so the sessions reply the real server sends to onLogViewed's
+    // listSessions refresh is what repaints the header (the fake server
+    // must answer it too, or the stepper shows a stale era).
+    const stepPrev = async (): Promise<void> => {
+      el("#subsession-prev").click();
+      await tick();
+      ws.fireMessage({
+        type: "logViewed",
+        logId: SID,
+        entries: [],
+        oldestIndex: 0,
+        hasOlder: false,
+        subSessions: ERAS,
+      });
+      ws.fireMessage({ type: "sessions", sessions: [sessionRow] });
+      await tick();
+    };
+    await stepPrev(); // era 2 -> 1: BOTH arrows live in the middle
+    expect(el(".subsession-count").textContent).toBe("2/3");
+    expect(el("#subsession-prev").hasAttribute("disabled")).toBe(false);
+    expect(el("#subsession-next").hasAttribute("disabled")).toBe(false);
+    await stepPrev(); // era 1 -> 0: prev now stands down
+    expect(el(".subsession-count").textContent).toBe("1/3");
+    expect(el("#subsession-prev").hasAttribute("disabled")).toBe(true);
+    expect(el("#subsession-next").hasAttribute("disabled")).toBe(false);
+    expect(el("#subsession-prev").classList.contains("subsession-step")).toBe(true);
+    expect(el("#subsession-next").classList.contains("subsession-step")).toBe(true);
+  });
+
+  it("stepping back to the live era lifts the read-only banner and unlocks the composer", async () => {
+    await attach();
+    clearSent();
+    ws.fireMessage({ type: "sessionCreated", sessionId: SID, subSessions: ERAS });
+    await tick();
+    // Step into an era: a position view of the attached session -- the
+    // banner names it and the composer locks.
+    el("#subsession-prev").click();
+    await tick();
+    ws.fireMessage({
+      type: "logViewed",
+      logId: SID,
+      entries: [],
+      oldestIndex: 0,
+      hasOlder: false,
+      subSessions: ERAS,
+    });
+    ws.fireMessage({ type: "sessions", sessions: [sessionRow] });
+    await tick();
+    expect(el("#log-view-label")).not.toBeNull();
+    expect(composerDisabled()).toBe(true);
+    // Step back to the live era: the CLOSE path (re-attach), never a second
+    // position view -- the old route stranded the pane read-only with the
+    // banner up and the composer dead, recoverable only by switching
+    // sessions and back.
+    clearSent();
+    el("#subsession-next").click();
+    await tick();
+    expect(sent("switchSession")).toEqual([{ type: "switchSession", sessionId: SID }]);
+    expect(sent("viewLog")).toEqual([]);
+    // The optimistic half renders (the sessions reply to switchSession's
+    // listSessions refresh is what repaints the header): banner gone,
+    // composer live, before the re-attach even lands.
+    ws.fireMessage({ type: "sessions", sessions: [sessionRow] });
+    await tick();
+    expect(document.querySelector("#log-view-label")).toBeNull();
+    expect(composerDisabled()).toBe(false);
+    // The server's re-attach settles it: live transcript posture, the era
+    // controls back at the tail.
+    ws.fireMessage({ type: "sessionCreated", sessionId: SID, subSessions: ERAS });
+    await tick();
+    expect(document.querySelector("#log-view-label")).toBeNull();
+    expect(composerDisabled()).toBe(false);
+    expect(el(".subsession-count").textContent).toBe("3/3");
+    expect(el("#subsession-next").hasAttribute("disabled")).toBe(true);
+  });
 });
 
 // ── Workbench file ops (row menu write family, real app wiring) ─────────────

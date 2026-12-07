@@ -424,7 +424,8 @@ body {
    mid-snapshot; .file-reload-glyph = identity hook) .theme-btn
    .tool-exec-status (fence-* tints) .settings-open-btn .thinking-toggle
    .workbench-toggle/.sidebar-toggle (mirrored columns; on phones the
-   sidebar one is the drawer's only opener) .editor-mode-toggle */
+   sidebar one is the drawer's only opener) .editor-mode-toggle
+   .subsession-step (text chevrons, not SVG; disables at the log's bounds) */
 .search-btn,
 .logs-toggle,
 .file-reload-btn,
@@ -434,7 +435,8 @@ body {
 .thinking-toggle,
 .workbench-toggle,
 .sidebar-toggle,
-.editor-mode-toggle {
+.editor-mode-toggle,
+.subsession-step {
     width: 28px;
     height: 28px;
     padding: 0;
@@ -459,7 +461,8 @@ body {
 .thinking-toggle:hover,
 .workbench-toggle:hover,
 .sidebar-toggle:hover,
-.editor-mode-toggle:hover {
+.editor-mode-toggle:hover,
+.subsession-step:hover:not(:disabled) {
     color: var(--accent);
     background: var(--accent-soft);
 }
@@ -473,7 +476,8 @@ body {
 .thinking-toggle:focus-visible,
 .workbench-toggle:focus-visible,
 .sidebar-toggle:focus-visible,
-.editor-mode-toggle:focus-visible {
+.editor-mode-toggle:focus-visible,
+.subsession-step:focus-visible {
     background: var(--accent-soft);
     outline: 1px solid var(--accent);
     outline-offset: -1px;
@@ -499,7 +503,8 @@ body {
 .attach-btn:disabled,
 .mic-btn:disabled,
 .file-reload-btn:disabled,
-.settings-btn:disabled {
+.settings-btn:disabled,
+.subsession-step:disabled {
     opacity: 0.5;
     cursor: not-allowed;
 }
@@ -1588,9 +1593,11 @@ body.logs-resizing .sidebar-header-resize {
     font-weight: 400;
 }
 
-/* Sub-session controls: the era stepper beside the id badge. Only the counter
-   is styled -- the arrows are the house .icon-btn -- and the whole group is
-   hidden whenever the log holds one era (the markup omits it). */
+/* Sub-session controls: the era stepper beside the id badge. The arrows are
+   .subsession-step, members of the house ghost-glyph standard (the four
+   selector lists at the top of this file); .subsession-count is the group's
+   only local rule, and the whole group is hidden whenever the log holds one
+   era (the markup omits it). */
 .subsession-nav {
     display: inline-flex;
     align-items: center;

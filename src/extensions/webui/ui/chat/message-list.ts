@@ -2180,6 +2180,25 @@ export function createMessageList(
     nearTopInside = container.scrollTop > TOP_TRIGGER_PX ? false : nearTopInside;
   }
 
+  /** The anchor write's shared tail: scroll the row into view, flash it, and
+   *  commit the follow state. A position view is by definition not a follow
+   *  view: the autoscroller must stay disarmed through the echo of this
+   *  write. The era-tail target clamps to the scroll bottom, and a re-derived
+   *  followBottom=true (the 150px rule reading the clamp) would win every
+   *  later append -- the sub-session stepper's bounce. restoreTarget is the
+   *  file's own "this write was ours" mark (see onScroll), so the echo never
+   *  re-evaluates; syncJumpButton offers the way back immediately. */
+  function landOnAnchor(row: HTMLElement): void {
+    row.scrollIntoView({ block: "center" });
+    followBottom = false;
+    restoreTarget = container.scrollTop;
+    syncJumpButton();
+    row.classList.add("search-flash");
+    // Transient: the flash marks WHERE the hit landed, then lets the row
+    // read like the rest of the transcript again.
+    setTimeout(() => row.classList.remove("search-flash"), 2500);
+  }
+
   /** See MessageListManager.revealMatch. The seek driver (chat.ts) calls
    *  this after every page lands; a miss means "page older", not "retry". */
   function revealMatch(needle: string): boolean {
@@ -2204,11 +2223,7 @@ export function createMessageList(
       // manager-scoped map silently left spliced rows clamped).
       const ctl = userPromptRowFor(row);
       if (ctl?.isFolded()) ctl.setFolded(false);
-      row.scrollIntoView({ block: "center" });
-      row.classList.add("search-flash");
-      // Transient: the flash marks WHERE the hit landed, then lets the row
-      // read like the rest of the transcript again.
-      setTimeout(() => row.classList.remove("search-flash"), 2500);
+      landOnAnchor(row);
       return true;
     }
     return false;
@@ -2218,22 +2233,32 @@ export function createMessageList(
    *  index each row was rendered from, so the walk is "the first row at or
    *  past the target" -- and a target OLDER than every rendered entry is a
    *  miss, not a landing on the oldest row: the driver answers that by paging
-   *  (or by the honest word once the seam closes), never by retrying. */
+   *  (or by the honest word once the seam closes), never by retrying. A
+   *  target PAST the last stamp is the other end: a position view's window
+   *  ENDS at the target, so a miss there means the target itself renders no
+   *  row -- the bookkeeping tail (an era's last durable entry can be a
+   *  token_usage line, which stamps nothing) -- and the newest stamped row
+   *  is the honest landing: the visible tail. Paging older could never reach
+   *  a newer target. */
   function revealEntryIndex(entryIndex: number): boolean {
     flushStreamingFrames();
     let belowSeen = false;
+    let newestBelow: HTMLElement | null = null;
     for (const row of rows()) {
       const stamp = row.dataset.entryIndex;
       if (stamp === undefined) continue;
       const at = Number(stamp);
       if (at < entryIndex) {
         belowSeen = true;
+        newestBelow = row;
         continue;
       }
       if (!belowSeen && at !== entryIndex) return false;
-      row.scrollIntoView({ block: "center" });
-      row.classList.add("search-flash");
-      setTimeout(() => row.classList.remove("search-flash"), 2500);
+      landOnAnchor(row);
+      return true;
+    }
+    if (belowSeen && newestBelow !== null) {
+      landOnAnchor(newestBelow);
       return true;
     }
     return false;

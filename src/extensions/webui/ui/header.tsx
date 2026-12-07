@@ -195,7 +195,7 @@ export function ChatHeader(p: ChatHeaderProps) {
             <button
               type="button"
               id="subsession-prev"
-              className="icon-btn"
+              className="icon-btn subsession-step"
               disabled={nav.index <= 0}
               title={`Sub-session ${nav.index} of ${nav.ranges.length}: go to the previous one`}
               aria-label="Previous sub-session"
@@ -209,7 +209,7 @@ export function ChatHeader(p: ChatHeaderProps) {
             <button
               type="button"
               id="subsession-next"
-              className="icon-btn"
+              className="icon-btn subsession-step"
               disabled={nav.index >= nav.ranges.length - 1}
               title={`Sub-session ${nav.index + 1} of ${nav.ranges.length}: go to the next one`}
               aria-label="Next sub-session"

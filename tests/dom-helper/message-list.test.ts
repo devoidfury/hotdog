@@ -3480,6 +3480,54 @@ describe("jump-to-bottom button", () => {
   });
 });
 
+describe("anchor landings disarm the autoscroller (the sub-session bounce)", () => {
+  type Geo = { scrollTop: number; scrollHeight: number; clientHeight: number };
+
+  it("a position-view anchor stays disarmed through the clamp echo and the next append", () => {
+    const host = document.createElement("div");
+    setup({ jumpHost: host });
+    const btn = host.querySelector(".jump-to-bottom") as HTMLElement;
+    const c = container as unknown as Geo;
+    c.clientHeight = 500;
+    // Recording scrollTop: every write the autoscroller makes is counted.
+    let writes = 0;
+    let top = 0;
+    Object.defineProperty(container, "scrollTop", {
+      configurable: true,
+      get: () => top,
+      set: (v: number) => {
+        writes++;
+        top = v;
+      },
+    });
+    (container as unknown as { _pinnedScrollHeight: number })._pinnedScrollHeight = 1000;
+    // A stamped window renders; its own follow write is the render's, not
+    // the subject here (counter reset after).
+    ml.renderLogEntries(
+      [
+        { source: "input", content: "q1" },
+        { source: "llm", content: "a1" },
+      ] as never,
+      0,
+    );
+    writes = 0;
+    // The anchor lands on the stamped row (a position view is by definition
+    // not a follow view).
+    expect(ml.revealEntryIndex(0)).toBe(true);
+    // The browser's echo of the anchor write, clamped to the bottom: the
+    // era-tail geometry, distFromBottom 0 -- inside the 150px rule that
+    // would re-derive followBottom=true.
+    container.dispatchEvent(new Event("scroll"));
+    // A live append lands while the position view is on screen, and the
+    // content grows.
+    (container as unknown as { _pinnedScrollHeight: number })._pinnedScrollHeight = 1200;
+    ml.handleUserMessage({ content: "live" });
+    expect(writes).toBe(0);
+    expect(c.scrollTop).toBe(1000);
+    expect(btn.hidden).toBe(false);
+  });
+});
+
 describe("long user prompt fold (owner ruling 2026-11-18)", () => {
   const fourLines = "one\ntwo\nthree\nfour";
   const longPrompt = "TASK header line\nbody b\nc\nd\ne\nthe tail needle";

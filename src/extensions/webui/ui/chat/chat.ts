@@ -680,13 +680,27 @@ export function createChat({
 
   /** Move the pane to another era of this log: the same position view a deep
    *  link opens, aimed at that era's LAST entry (opening a session shows its
-   *  tail; an era is no different). */
+   *  tail; an era is no different). One exception: the ATTACHED session's
+   *  own last era IS the live tail, and a position view of it would strand
+   *  the pane read-only -- logViewed flips the view to observing, and only
+   *  an attach flips it back (the close control's re-attach is the way out,
+   *  which is why the owner's recovery was "switch away and back"). So the
+   *  live era takes the close path instead: clearView's optimistic attach +
+   *  switchSession's re-attach, and sessionCreated honestly re-derives the
+   *  view, the seek, and the era nav. A cold log's last era is not live --
+   *  it stays a position view of that log. */
   function openSubSession(index: number): void {
     const nav = subSessionsAtom();
-    const range = nav?.ranges[index];
+    if (!nav) return;
+    const range = nav.ranges[index];
     if (!range || range.end <= range.start) return;
     const id = viewedLogId ?? sessionIdAtom();
     if (!id) return;
+    if (index === nav.ranges.length - 1 && id === sessionIdAtom() && sessionViewAtom().mode !== "attached") {
+      clearView();
+      switchSession(id);
+      return;
+    }
     viewLog(id, undefined, range.end - 1);
   }
 

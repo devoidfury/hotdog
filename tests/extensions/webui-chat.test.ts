@@ -1462,6 +1462,46 @@ describe("createChat position views (deep-link anchors)", () => {
     expect(chat!.subSessionsAtom()!.index).toBe(0);
   });
 
+  it("stepping back to the live era re-attaches instead of stranding the view read-only", () => {
+    const { ws } = makeAnchorChat();
+    ws.emit({ type: "sessionCreated", sessionId: "mgr-1", subSessions: RANGES });
+    expect(chat!.subSessionsAtom()!.index).toBe(2);
+    chat!.openSubSession(0);
+    ws.emit({ type: "logViewed", logId: "mgr-1", entries: [], oldestIndex: 0, hasOlder: false, subSessions: RANGES });
+    // The era step is a position view of the attached session: observing.
+    expect(chat!.sessionViewAtom().mode).toBe("observing");
+    ws.sent.length = 0;
+    // The live era (the last): the CLOSE path -- the banner close control's
+    // route -- not a second position view. The old path stranded the pane
+    // read-only: logViewed flipped the view to observing, and only an
+    // attach flipped it back (the owner's "switch away and back" recovery).
+    chat!.openSubSession(2);
+    expect(sentOfType(ws, "viewLog")).toEqual([]);
+    expect(sentOfType(ws, "switchSession")).toEqual([{ type: "switchSession", sessionId: "mgr-1" }]);
+    const v = chat!.sessionViewAtom();
+    expect(v.mode).toBe("attached");
+    expect(v.note).toBeNull();
+    expect(v.subjectId).toBeNull();
+    // The re-attach re-derives the nav: the stepper is back on the last era.
+    ws.emit({ type: "sessionCreated", sessionId: "mgr-1", subSessions: RANGES });
+    expect(chat!.subSessionsAtom()!.index).toBe(2);
+  });
+
+  it("a cold log's last era stays a position view: the live-era close path is the attached session's alone", () => {
+    const { ws } = makeAnchorChat();
+    ws.emit({ type: "sessionCreated", sessionId: "mgr-1", subSessions: RANGES });
+    // A position view of a DIFFERENT log (the stepper walks ITS eras).
+    chat!.viewLog("dead-1", undefined, 5);
+    ws.emit({ type: "logViewed", logId: "dead-1", entries: [], oldestIndex: 4, hasOlder: false, subSessions: RANGES });
+    expect(chat!.sessionViewAtom().mode).toBe("observing");
+    ws.sent.length = 0;
+    // The cold log's last era is not the live tail: stepping to it must NOT
+    // re-attach (that would move the socket onto a session nobody asked for).
+    chat!.openSubSession(2);
+    expect(sentOfType(ws, "viewLog")).toEqual([{ type: "viewLog", logId: "dead-1", atIndex: 19 }]);
+    expect(sentOfType(ws, "switchSession")).toEqual([]);
+  });
+
   it("a deleted log's eras die with it: the next click cannot aim them elsewhere", () => {
     const { ws } = makeAnchorChat();
     // A position view of a log that is NOT the attached session.

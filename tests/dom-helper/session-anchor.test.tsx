@@ -75,6 +75,32 @@ describe("revealEntryIndex (the deep-link landing)", () => {
     expect(container.querySelectorAll(".search-flash")).toHaveLength(0);
   });
 
+  it("a target past the last stamp lands the newest stamped row (the bookkeeping era-tail)", () => {
+    // The era-tail case: the window ENDS at the target, and the target is a
+    // bookkeeping entry that renders no row -- stamps end at 8, target is 9.
+    // The honest landing is the visible tail (row 8), not the unreachable
+    // note: paging older could never reach a newer target.
+    ml.renderLogEntries(
+      [entry("input", "q1"), entry("llm", "a1"), entry("token_usage", "")],
+      7,
+    );
+    expect(stamps()).toEqual(["7", "8"]); // the token_usage entry renders nothing
+    expect(ml.revealEntryIndex(9)).toBe(true);
+    const flashed = [...container.querySelectorAll(".search-flash")];
+    expect(flashed).toHaveLength(1);
+    expect((flashed[0] as HTMLElement).dataset.entryIndex).toBe("8");
+    expect(
+      (flashed[0] as unknown as { scrollIntoViewCalls: unknown[] }).scrollIntoViewCalls,
+    ).toEqual([{ block: "center" }]);
+  });
+
+  it("a past-the-tail target still misses when NOTHING renders (no row to land)", () => {
+    ml.renderLogEntries([entry("token_usage", ""), entry("token_usage", "")], 3);
+    expect(stamps()).toEqual([]);
+    expect(ml.revealEntryIndex(5)).toBe(false);
+    expect(container.querySelectorAll(".search-flash")).toHaveLength(0);
+  });
+
   it("an unstamped transcript never lands", () => {
     ml.handleUserMessage({ content: "live row" });
     expect(ml.revealEntryIndex(0)).toBe(false);

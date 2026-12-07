@@ -9,7 +9,7 @@ import {
   type FeedResult,
   type MdDocument,
 } from "@utils/md-parser.ts";
-import { renderFileLinkedMd } from "./file-links.ts";
+import { renderSessionLinkedMd } from "./session-links.ts";
 import { mdFenceLangs } from "./md-fences.ts";
 import { mdTailFor } from "./md-tail.tsx";
 import { kickLangs } from "../syntax-load.ts";
@@ -351,8 +351,11 @@ export interface MessageListManager {
   handleSystemMessage: (data: { content?: string; files?: Array<{ path: string; content: string }> }) => void;
   /** Detach the container's scroll listener. The #message-list div outlives the chat across logins, so the owner must call this before dropping the manager. */
   destroy: () => void;
-  /** Render a batch of session log entries (for viewing cold session logs). */
-  renderLogEntries: (entries: LogEntry[]) => void;
+  /** Render a batch of session log entries (for viewing cold session logs).
+   *  `entryBase` is the FULL-LOG index of entries[0]; rows are stamped with
+   *  it so a deep link can land on one (revealEntryIndex). Omitted for a view
+   *  with no position to stamp -- the transcript is identical either way. */
+  renderLogEntries: (entries: LogEntry[], entryBase?: number) => void;
   /** Lazy history: whether older entries exist above what is on screen.
    *  Drives the scroll-up trigger only -- never the render, never a count. */
   setHasOlder: (hasOlder: boolean) => void;
@@ -361,7 +364,7 @@ export interface MessageListManager {
    *  detached mirror, splice the finished nodes in above the current
    *  content, then restore `scrollTop += heightDelta` and mark the restore
    *  so the scroll listener never reads it as the user scrolling. */
-  renderOlderEntries: (entries: LogEntry[]) => void;
+  renderOlderEntries: (entries: LogEntry[], entryBase?: number) => void;
   /** Search peek seam: scroll the FIRST user/assistant row whose
    *  rendered text contains `needle` (case-insensitive -- the search
    *  corpus's own rule) into view and flash it (`.search-flash`, removed
@@ -369,6 +372,10 @@ export interface MessageListManager {
    *  -- the user/assistant lanes the server searches -- so a tool block or
    *  a thinking fold can never steal the landing. */
   revealMatch: (needle: string) => boolean;
+  /** Deep-link seam: scroll the FIRST row stamped at or above `entryIndex`
+   *  into view and flash it. False when nothing rendered reaches that far,
+   *  which the driver reads as "page older", never as "retry". */
+  revealEntryIndex: (entryIndex: number) => boolean;
 }
 
 // ── Lazy fence repaint (shared with the registry's lazy client posture) ────
@@ -386,7 +393,7 @@ const mdTrees = new WeakMap<HTMLElement, MdDocument>();
 function rerenderMdTree(div: HTMLElement): void {
   const tree = mdTrees.get(div);
   if (tree === undefined) return;
-  div.innerHTML = renderFileLinkedMd(tree);
+  div.innerHTML = renderSessionLinkedMd(tree);
   Array.from(div.children).forEach((el, i) => {
     (el as HTMLElement).dataset.blockIndex = String(i);
   });
@@ -1286,14 +1293,14 @@ export function createMessageList(
     }
     // Same shell as the streaming row, born committed (no `streaming`). The
     // body paints into the row's childless md host through the engine's own
-    // route (renderFileLinkedMd + kickFences, untouched). Order note: HEAD
+    // route (renderSessionLinkedMd + kickFences, untouched). Order note: HEAD
     // built the body detached and appended last; here the host appends
     // first and the paint lands after -- the append-time retry sweep reads
     // host classes only and the parse's ops attribute to this row either
     // way, so nothing observes the difference.
     const row = mountAssistantRow(rowMounts, false);
     const tree = parseMarkdown(content);
-    row.mdHost.innerHTML = renderFileLinkedMd(tree);
+    row.mdHost.innerHTML = renderSessionLinkedMd(tree);
     mdTailFor(row.mdHost).resetFullPaint(row.mdHost, tree);
     kickFences(tree, row.mdHost);
     // Replay frames carry the log's ts/duration/ctx and the per-call ms
@@ -1397,7 +1404,7 @@ export function createMessageList(
     if (!hideThinkingValue) noteVisibleOutput(false);
     const el = ensureThinkingEl();
     const tree = parseMarkdown(content);
-    el.innerHTML = renderFileLinkedMd(tree);
+    el.innerHTML = renderSessionLinkedMd(tree);
     // A full repaint strands any streaming tail on this div (bytes streamed
     // before this commit frame): hand the whole tree to the engine.
     mdTailFor(el).resetFullPaint(el, tree);
@@ -1961,11 +1968,31 @@ export function createMessageList(
     return "tool";
   }
 
+  /** The container's current child count (an opaque handle may not carry one;
+   *  the stamping and the row sweeps both read it defensively). */
+  function childCount(): number {
+    const kids = (container as unknown as { children?: ArrayLike<HTMLElement> }).children;
+    return kids ? kids.length : 0;
+  }
+
+  /** Stamp the FIRST row entry `i` produced with its FULL-LOG index, so a
+   *  deep link can land on it (revealEntryIndex). An entry that renders
+   *  nothing (bookkeeping) stamps nothing: the next stamped row is simply the
+   *  next one down, and the walk above it still resolves. */
+  function stampEntryRow(from: number, entryIndex: number): void {
+    const kids = (container as unknown as { children?: ArrayLike<HTMLElement> }).children;
+    if (!kids) return;
+    for (let i = from; i < kids.length; i++) {
+      kids[i]!.dataset.entryIndex = String(entryIndex);
+      return;
+    }
+  }
+
   /**
    * Render a batch of session log entries into the message list.
    * Used for viewing cold session logs in read-only mode.
    */
-  function renderLogEntries(entries: LogEntry[]): void {
+  function renderLogEntries(entries: LogEntry[], entryBase?: number): void {
     // Footer data for the replay path: each entry's own ts is its completion
     // time, the v2 turn markers give the turn's wall-clock total to the
     // response that CLOSED the turn and nothing to the rounds before it
@@ -1983,6 +2010,8 @@ export function createMessageList(
     const derivedCalls = deriveCallDurationsByIndex(entries);
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i]!;
+      const stampBase = entryBase === undefined ? null : entryBase + i;
+      const rowsBefore = stampBase === null ? -1 : childCount();
       // content may be raw parts (harness messages); flatten once per entry.
       const isTool = entry.source === "tool_result";
       const content =
@@ -2083,6 +2112,7 @@ export function createMessageList(
           handleCompacting({ message: content });
           break;
       }
+      if (stampBase !== null) stampEntryRow(rowsBefore, stampBase);
     }
     scrollBottom();
   }
@@ -2104,7 +2134,7 @@ export function createMessageList(
    * their destroy set is the mirror's). The mirror's scroll listener dies
    * with its detached scratch node.
    */
-  function renderOlderEntries(entries: LogEntry[]): void {
+  function renderOlderEntries(entries: LogEntry[], entryBase?: number): void {
     const prevScrollTop = container.scrollTop;
     const prevScrollHeight = container.scrollHeight;
     const scratch = document.createElement("div");
@@ -2116,7 +2146,7 @@ export function createMessageList(
       onQuestionAnswer,
       onFetchImage,
     });
-    mirror.renderLogEntries(entries);
+    mirror.renderLogEntries(entries, entryBase);
     const first = container.firstChild;
     for (const node of [...scratch.childNodes]) {
       // Chrome never splices into the live list: the mirror gets no jump
@@ -2178,6 +2208,31 @@ export function createMessageList(
       row.classList.add("search-flash");
       // Transient: the flash marks WHERE the hit landed, then lets the row
       // read like the rest of the transcript again.
+      setTimeout(() => row.classList.remove("search-flash"), 2500);
+      return true;
+    }
+    return false;
+  }
+
+  /** See MessageListManager.revealEntryIndex. The stamps are the FULL-LOG
+   *  index each row was rendered from, so the walk is "the first row at or
+   *  past the target" -- and a target OLDER than every rendered entry is a
+   *  miss, not a landing on the oldest row: the driver answers that by paging
+   *  (or by the honest word once the seam closes), never by retrying. */
+  function revealEntryIndex(entryIndex: number): boolean {
+    flushStreamingFrames();
+    let belowSeen = false;
+    for (const row of rows()) {
+      const stamp = row.dataset.entryIndex;
+      if (stamp === undefined) continue;
+      const at = Number(stamp);
+      if (at < entryIndex) {
+        belowSeen = true;
+        continue;
+      }
+      if (!belowSeen && at !== entryIndex) return false;
+      row.scrollIntoView({ block: "center" });
+      row.classList.add("search-flash");
       setTimeout(() => row.classList.remove("search-flash"), 2500);
       return true;
     }
@@ -2276,5 +2331,6 @@ export function createMessageList(
     renderOlderEntries,
     setHasOlder,
     revealMatch,
+    revealEntryIndex,
   };
 }

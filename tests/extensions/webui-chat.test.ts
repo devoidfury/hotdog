@@ -1348,3 +1348,145 @@ describe("createChat adopted-worker return navigation", () => {
     expect(composerForView(v).enabled).toBe(true);
   });
 });
+
+// ── Deep-link navigation: session routes, entry anchors, sub-sessions ─────
+// The route's landing half. A position view (viewLog's atIndex) is the FULL-LOG
+// coordinate space: its paging carries atIndex, its rows are stamped for the
+// reveal, and an unreachable entry says so instead of showing the head. The
+// header's era controls ride the same view.
+
+describe("createChat position views (deep-link anchors)", () => {
+  const RealWebSocket = globalThis.WebSocket;
+  let chat: ChatController | null = null;
+  let viewedBases: Array<number | undefined> = [];
+
+  afterEach(() => {
+    chat?.disconnect();
+    chat = null;
+    FakeWebSocket.instances = [];
+    globalThis.WebSocket = RealWebSocket;
+    viewedBases = [];
+  });
+
+  function makeAnchorChat(): { ws: FakeWebSocket } {
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+    const container = makeContainer();
+    chat = createChat({
+      token: null,
+      host: "localhost",
+      getMessageListContainer: () => container as unknown as HTMLElement,
+      onSessionCreated: (d) => chat!.setSession(d.sessionId, d.replayDelta === true),
+      onLogViewed: (_logId, _entries, entryBase) => {
+        viewedBases.push(entryBase);
+      },
+    });
+    const ws = FakeWebSocket.instances[FakeWebSocket.instances.length - 1]!;
+    ws.emit({ type: "sessionCreated", sessionId: "mgr-1" });
+    ws.sent.length = 0;
+    return { ws };
+  }
+
+  const sentOfType = (ws: FakeWebSocket, type: string): Array<Record<string, unknown>> =>
+    ws.sent.filter((m) => m.type === type);
+
+  const RANGES = [
+    { start: 0, end: 3 },
+    { start: 3, end: 9 },
+    { start: 9, end: 20 },
+  ];
+
+  it("a position open sends atIndex and hands the renderer the full-log base", () => {
+    const { ws } = makeAnchorChat();
+    chat!.viewLog("log-7", undefined, 42);
+    expect(sentOfType(ws, "viewLog")).toEqual([{ type: "viewLog", logId: "log-7", atIndex: 42 }]);
+    // A position view attests its base directly: no epoch addition.
+    ws.emit({ type: "logViewed", logId: "log-7", entries: [], oldestIndex: 40, hasOlder: false });
+    expect(viewedBases).toEqual([40]);
+  });
+
+  it("an epoch view still derives its base from the epoch pair", () => {
+    const { ws } = makeAnchorChat();
+    chat!.viewLog("log-7");
+    ws.emit({ type: "logViewed", logId: "log-7", entries: [], oldestIndex: 12, hasOlder: true, epochToken: 5 });
+    expect(viewedBases).toEqual([17]);
+  });
+
+  it("a position view pages in FULL-LOG space, never epoch-relative", () => {
+    const { ws } = makeAnchorChat();
+    chat!.viewLog("log-7", undefined, 42);
+    // The first page holds no rows to land on and says older history exists:
+    // the seek drives one page, by atIndex.
+    ws.emit({ type: "logViewed", logId: "log-7", entries: [], oldestIndex: 40, hasOlder: true });
+    expect(sentOfType(ws, "loadOlder")).toEqual([
+      { type: "loadOlder", requestId: 1, logId: "log-7", atIndex: 40 },
+    ]);
+  });
+
+  it("an epoch view keeps paging by olderThan (the two spaces never mix)", () => {
+    const { ws } = makeAnchorChat();
+    chat!.peekSession("live-2", "needle");
+    ws.emit({ type: "logViewed", logId: "live-2", entries: [], oldestIndex: 12, hasOlder: true, epochToken: 0 });
+    expect(sentOfType(ws, "loadOlder")).toEqual([
+      { type: "loadOlder", requestId: 1, logId: "live-2", olderThan: 12, epochToken: 0 },
+    ]);
+  });
+
+  it("an entry that never lands says so in the view's note", () => {
+    const { ws } = makeAnchorChat();
+    chat!.viewLog("log-7", undefined, 42);
+    // The headless container has no rows: the reveal misses, the seam is
+    // closed, so the honest word lands at once.
+    ws.emit({ type: "logViewed", logId: "log-7", entries: [], oldestIndex: 40, hasOlder: false });
+    expect(chat!.sessionViewAtom().note).toBe("entry 42 is not in reachable history");
+  });
+
+  it("an epoch view keeps the SEARCH wording (the two never mix)", () => {
+    const { ws } = makeAnchorChat();
+    chat!.peekSession("live-2", "ghost");
+    ws.emit({ type: "logViewed", logId: "live-2", entries: [] });
+    expect(chat!.sessionViewAtom().note).toBe(MATCH_UNREACHABLE_NOTE);
+  });
+
+  it("the header's era controls walk the attested ranges", () => {
+    const { ws } = makeAnchorChat();
+    ws.emit({ type: "sessionCreated", sessionId: "mgr-1", subSessions: RANGES });
+    const nav = chat!.subSessionsAtom();
+    expect(nav!.ranges).toHaveLength(3);
+    // An attach shows the log's tail: the LAST era.
+    expect(nav!.index).toBe(2);
+    ws.sent.length = 0;
+    chat!.openSubSession(0);
+    // The era's LAST entry: the view shows that era's tail, not its head.
+    expect(sentOfType(ws, "viewLog")).toEqual([{ type: "viewLog", logId: "mgr-1", atIndex: 2 }]);
+    ws.emit({ type: "logViewed", logId: "mgr-1", entries: [], oldestIndex: 0, hasOlder: false, subSessions: RANGES });
+    expect(chat!.subSessionsAtom()!.index).toBe(0);
+  });
+
+  it("a deleted log's eras die with it: the next click cannot aim them elsewhere", () => {
+    const { ws } = makeAnchorChat();
+    // A position view of a log that is NOT the attached session.
+    chat!.viewLog("dead-1", undefined, 5);
+    ws.emit({ type: "logViewed", logId: "dead-1", entries: [], oldestIndex: 4, hasOlder: false, subSessions: RANGES });
+    expect(chat!.subSessionsAtom()!.ranges).toHaveLength(3);
+    ws.sent.length = 0;
+    ws.emit({ type: "logDeleted", logId: "dead-1" });
+    // The stepper's id falls back to the ATTACHED session while the ranges
+    // would still be the dead log's: the click must have nothing to send.
+    chat!.openSubSession(0);
+    expect(sentOfType(ws, "viewLog")).toEqual([]);
+    expect(chat!.subSessionsAtom()).toBeNull();
+  });
+
+  it("a position open into an era marks THAT era current", () => {
+    const { ws } = makeAnchorChat();
+    chat!.viewLog("mgr-1", undefined, 4);
+    ws.emit({ type: "logViewed", logId: "mgr-1", entries: [], oldestIndex: 3, hasOlder: false, subSessions: RANGES });
+    expect(chat!.subSessionsAtom()!.index).toBe(1);
+  });
+
+  it("a single-era log attests no controls at all", () => {
+    const { ws } = makeAnchorChat();
+    ws.emit({ type: "sessionCreated", sessionId: "mgr-1" });
+    expect(chat!.subSessionsAtom()).toBeNull();
+  });
+});

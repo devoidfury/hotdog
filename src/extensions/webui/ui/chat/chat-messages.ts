@@ -48,6 +48,11 @@ interface SessionCreatedMessage {
   hasOlder?: boolean;
   oldestIndex?: number;
   epochToken?: number;
+  /** The eras this log holds (additive; absent when the log has one):
+   *  FULL-LOG [{ start, end }] ranges a RESET or a checkpoint compaction cut.
+   *  The header's sub-session controls walk them; the transcript marks
+   *  nothing. */
+  subSessions?: SubSessionWire[];
   /** View kind (additive): "subagent" on a worker-row attach; the
    *  delegating manager's id rides beside it. Drives the webui chrome. */
   kind?: string;
@@ -219,6 +224,15 @@ interface LogViewedMessage {
   hasOlder?: boolean;
   oldestIndex?: number;
   epochToken?: number;
+  /** The eras the log holds (additive; see sessionCreated's). */
+  subSessions?: SubSessionWire[];
+}
+
+/** One era of a session log, in FULL-LOG coordinates (the append-only space
+ *  the image stubs and the reconnect cursor live in): [start, end). */
+interface SubSessionWire {
+  start: number;
+  end: number;
 }
 
 /**
@@ -235,6 +249,8 @@ interface LoadOlderResultMessage {
   requestId?: number;
   logId?: string;
   entries?: LogEntry[];
+  /** Epoch-relative on an epoch view, FULL-LOG on a position view (the
+   *  client's own window flag decides which it is holding). */
   oldestIndex?: number;
   hasOlder?: boolean;
   epochToken?: number;

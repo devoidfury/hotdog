@@ -21,7 +21,7 @@ import { bumpListMembership } from "./list-gen.ts";
 import { sessionCreatedPayload } from "./session-created.ts";
 import { SessionRegistry } from "./session-registry.ts";
 import { replayLogSlice, replayPendingQuestion } from "./replay.ts";
-import { HISTORY_WINDOW_MESSAGES, windowOlderThan } from "./history-window.ts";
+import { HISTORY_WINDOW_MESSAGES, windowOlderThan, wireSubSessions } from "./history-window.ts";
 import {
   adoptSessionLog,
   createAndAttachSession,
@@ -139,10 +139,15 @@ export async function attachLiveSession(
   const win = replayDelta ? null : windowOlderThan(epoch, epoch.length, HISTORY_WINDOW_MESSAGES);
   const start = replayDelta ? c : epochStart + (win?.start ?? 0);
 
+  // The eras this log holds (additive; absent for a single-sub-session log):
+  // the header's controls walk them, and the transcript itself never marks a
+  // boundary. Read off the SAME full log the replay was cut from.
+  const subSessions = wireSubSessions(full);
   SessionRegistry.sendSafe(ws, {
     ...sessionCreatedPayload(registry, sessionId),
     ...(replayDelta ? { replayDelta: true } : {}),
     ...(win?.hasOlder ? { hasOlder: true, oldestIndex: win.start, epochToken: epochStart } : {}),
+    ...(subSessions ? { subSessions } : {}),
   });
 
   // Byte-honest history: the windowed FULL replay ships image STUBS,

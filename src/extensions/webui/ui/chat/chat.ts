@@ -27,7 +27,15 @@ import {
   type LoadOlderLogsPage,
   type ServerMessage,
 } from "./chat-messages.ts";
-import { ATTACHED_VIEW, MATCH_UNREACHABLE_NOTE, type SessionViewState } from "./chat-view-state.ts";
+import {
+  ATTACHED_VIEW,
+  MATCH_UNREACHABLE_NOTE,
+  entryUnreachableNote,
+  type SeekTarget,
+  type SessionViewState,
+  type SubSessionNav,
+  type SubSessionRange,
+} from "./chat-view-state.ts";
 import { questionHeld, questionAnswered } from "../notify.ts";
 import type {
   UploadFileWire,
@@ -179,6 +187,7 @@ const LOG_VIEW_SINK: MessageListManager = {
   renderOlderEntries: () => {},
   setHasOlder: () => {},
   revealMatch: () => false,
+  revealEntryIndex: () => false,
   showAttachUnavailable: () => {},
 };
 
@@ -213,7 +222,10 @@ interface ChatConfig {
   /** Complete pin-store attestation (logPins): the app replaces its pin
    *  marks wholesale (off-screen marks included -- the set is the truth). */
   onLogPins?: (pinnedIds: string[]) => void;
-  onLogViewed?: (logId: string, entries: LogEntry[]) => void;
+  /** Durable-log read landed. `entryBase` is the FULL-LOG index of
+   *  entries[0] (undefined when the frame attests no position): the app
+   *  stamps the rendered rows with it so a deep link can land on one. */
+  onLogViewed?: (logId: string, entries: LogEntry[], entryBase?: number) => void;
   onLogDeleted?: (logId: string) => void;
   /** Reply to searchLogs; the app drops it when the request id is stale. */
   onSearchResults?: (requestId: number | undefined, query: string, results: SearchHitWire[]) => void;
@@ -295,8 +307,11 @@ export interface ChatController {
   /** Read a durable log (cold OR live-by-id) into the pane: OBSERVING mode
    *  unless a peek is armed for this id. Optional seekText = land the view
    *  ON the first message containing that text (search-hit peeks), paging the
-   *  loadOlder seam until it renders or the history is exhausted. */
-  viewLog: (logId: string, seekText?: string) => void;
+   *  loadOlder seam until it renders or the history is exhausted.
+   *  `atIndex` is a FULL-LOG entry index: the read becomes a POSITION view of
+   *  the sub-session holding it, windowed to end at that entry (a deep link's
+   *  landing), and its paging walks that era instead of the epoch. */
+  viewLog: (logId: string, seekText?: string, atIndex?: number) => void;
   /** PEEK at another session's history read-only (a live search hit): the
    *  same durable-log read, but the pane opens in peeking mode -- nothing
    *  attaches, the composer stays locked, and "Take over" is the explicit
@@ -387,6 +402,11 @@ export interface ChatController {
   /** The one named session-view state (attached / peeking / observing);
    *  feed it to composerForView for the composer's posture. */
   sessionViewAtom: Atom<SessionViewState>;
+  /** The eras the current view's log holds and which one it is in; null when
+   *  the log has one (the header's sub-session controls stand down). */
+  subSessionsAtom: Atom<SubSessionNav | null>;
+  /** Move the pane to another era of this log (the header's controls). */
+  openSubSession: (index: number) => void;
   sessionTitleAtom: Atom<string | null>;
   currentModelAtom: Atom<string>;
   modelsAtom: Atom<string[]>;
@@ -615,12 +635,48 @@ export function createChat({
   // A take-over in flight (the claim stays one attach: the button may be
   // clicked twice before the server answers). Cleared by sessionCreated.
   let takeoverPending = false;
-  // Search seek: land the opened view ON the matched message by paging the
-  // loadOlder seam (requestOlderHistory) until the needle renders. Cleared
-  // on landing, on an open without a seek, and on any attach. Termination is
-  // structural: every hasOlder-true page strictly decreases the held
-  // oldestIndex, and an exhausted seam or a refusal ends the seek.
-  let seek: { id: string; needle: string } | null = null;
+  // Seek: land the opened view ON one message -- a search needle, or a deep
+  // link's FULL-LOG entry index -- by paging the loadOlder seam
+  // (requestOlderHistory) until it renders. Cleared on landing, on an open
+  // without a target, and on any attach. Termination is structural: every
+  // hasOlder-true page strictly decreases the held oldestIndex, and an
+  // exhausted seam or a refusal ends the seek.
+  let seek: { id: string; target: SeekTarget } | null = null;
+  // The coordinate space the pane's held lazy-history window is in: the
+  // epoch-relative one every view was always cut in, or the FULL-LOG one a
+  // position view (viewLog's atIndex) is cut in. One flag, because the two
+  // index spaces are never mixed on a pane: it picks which field the next
+  // loadOlder carries and which base a rendered page is stamped with.
+  let viewAtFullLog = false;
+
+  // The eras the view's log holds (FULL-LOG ranges), attested by the opener
+  // frame. The header's controls walk it; the transcript marks no boundary.
+  // Null = one era, or a frame that attested nothing.
+  const subSessionsAtom = reactiveState<SubSessionNav | null>(null);
+
+  /** Record the opener frame's eras. `atIndex` (a position open) names the era
+   *  the view landed in; every other open shows a log tail, which is the last
+   *  era. Absent frame = one era, so the controls stand down. */
+  function attestSubSessions(ranges: SubSessionRange[] | undefined, atIndex?: number): void {
+    if (!ranges || ranges.length < 2) {
+      subSessionsAtom(null);
+      return;
+    }
+    const found = atIndex === undefined ? -1 : ranges.findIndex((r) => atIndex >= r.start && atIndex < r.end);
+    subSessionsAtom({ ranges, index: found < 0 ? ranges.length - 1 : found });
+  }
+
+  /** Move the pane to another era of this log: the same position view a deep
+   *  link opens, aimed at that era's LAST entry (opening a session shows its
+   *  tail; an era is no different). */
+  function openSubSession(index: number): void {
+    const nav = subSessionsAtom();
+    const range = nav?.ranges[index];
+    if (!range || range.end <= range.start) return;
+    const id = viewedLogId ?? sessionIdAtom();
+    if (!id) return;
+    viewLog(id, undefined, range.end - 1);
+  }
 
   // Lazy history window (see websocket/history-window.ts): the id of the
   // transcript currently on screen whose head the server attested as
@@ -634,7 +690,13 @@ export function createChat({
   // window head honest) and dies with a page reload, where the next full
   // replay re-attests it from the fields on its own sessionCreated /
   // logViewed frames.
-  let historyWindow: { id: string; oldestIndex: number; epochToken: number | null } | null = null;
+  let historyWindow: {
+    id: string;
+    oldestIndex: number;
+    epochToken: number | null;
+    /** See viewAtFullLog: the space `oldestIndex` lives in. */
+    fullLog: boolean;
+  } | null = null;
   // One older page in flight per pane (the once-per-gap guard: scroll events
   // fire continuously; the server round-trip is the pacing). No retry loop:
   // a refusal frees the slot and the next scroll-up edge is the retry, and
@@ -813,6 +875,10 @@ export function createChat({
           workingAtom(sessionWorkingMap.get(createdSid) ?? false);
         }
         onSessionCreated?.({ sessionId: data.sessionId, replayDelta: data.replayDelta === true });
+        // An attach is always the epoch view: a position view's coordinate
+        // space dies with the view.
+        viewAtFullLog = false;
+        attestSubSessions(data.subSessions);
         // Lazy history: a windowed FULL replay says so on its own frame; a
         // delta for the SAME session keeps the window head the transcript
         // still holds (its oldest entry is unchanged); any other attach
@@ -826,6 +892,7 @@ export function createChat({
             id: createdSid,
             oldestIndex: data.oldestIndex,
             epochToken: typeof data.epochToken === "number" ? data.epochToken : null,
+            fullLog: false,
           };
         } else {
           historyWindow = null;
@@ -988,8 +1055,19 @@ export function createChat({
             note: null,
           });
         }
-        onLogViewed?.(data.logId, data.entries);
+        // The page's FULL-LOG base: a position view attests it directly, an
+        // epoch view derives it from the pair the window ships (absent = the
+        // page holds everything, so there is nothing to stamp and nothing to
+        // page). The app renders the entries against it.
+        const fullLogBase =
+          typeof data.oldestIndex === "number"
+            ? viewAtFullLog
+              ? data.oldestIndex
+              : data.oldestIndex + (typeof data.epochToken === "number" ? data.epochToken : 0)
+            : undefined;
+        onLogViewed?.(data.logId, data.entries, fullLogBase);
         refreshEditAffordances();
+        attestSubSessions(data.subSessions, seek?.target.kind === "entry" ? seek.target.entryIndex : undefined);
         // Lazy history (after the app clear+render, which resets the
         // manager's trigger state): the window head and its epoch token are
         // the server's, not a client guess.
@@ -999,6 +1077,7 @@ export function createChat({
                 id: data.logId,
                 oldestIndex: data.oldestIndex,
                 epochToken: typeof data.epochToken === "number" ? data.epochToken : null,
+                fullLog: viewAtFullLog,
               }
             : null;
         olderInFlight = null;
@@ -1039,13 +1118,22 @@ export function createChat({
           settleSeekUnreachable(held.id);
           return;
         }
-        if (data.entries.length > 0) messageList?.renderOlderEntries(data.entries);
+        // The page's base in the space this window holds: full-log for a
+        // position view, epoch-relative plus the epoch for every other.
+        const base =
+          typeof data.oldestIndex === "number"
+            ? held.fullLog
+              ? data.oldestIndex
+              : data.oldestIndex + (typeof data.epochToken === "number" ? data.epochToken : held.epochToken ?? 0)
+            : undefined;
+        if (data.entries.length > 0) messageList?.renderOlderEntries(data.entries, base);
         historyWindow =
           data.hasOlder === true && typeof data.oldestIndex === "number"
             ? {
                 id: held.id,
                 oldestIndex: data.oldestIndex,
                 epochToken: typeof data.epochToken === "number" ? data.epochToken : held.epochToken,
+                fullLog: held.fullLog,
               }
             : null;
         messageList?.setHasOlder(historyWindow !== null);
@@ -1070,6 +1158,9 @@ export function createChat({
       case "logDeleted":
         if (data.logId === viewedLogId) {
           viewedLogId = null;
+          // The eras belonged to the dead log. Left standing, the next stepper
+          // click aims their range at whichever session is attached instead.
+          subSessionsAtom(null);
           // The viewed subject died: the named state falls back to the
           // socket's attachment (the app re-attaches on this same event),
           // and a seek against the dead log ends honestly.
@@ -1981,12 +2072,15 @@ export function createChat({
     refreshEditAffordances();
   }
 
-  function viewLog(logId: string, seekText?: string): void {
+  function viewLog(logId: string, seekText?: string, atIndex?: number): void {
     // A view change ends any in-flight subagent-attach window too (a late
     // error frame must not card the log view).
     pendingSubagentAttach = null;
-    startSeek(logId, seekText);
-    send({ type: "viewLog", logId });
+    startSeek(logId, seekText, atIndex);
+    // A position turns the read into a FULL-LOG view: the reply's indexes are
+    // full-log and its paging walks that space (see viewAtFullLog).
+    viewAtFullLog = typeof atIndex === "number";
+    send({ type: "viewLog", logId, ...(typeof atIndex === "number" ? { atIndex } : {}) });
   }
 
   /**
@@ -2017,10 +2111,14 @@ export function createChat({
     switchSession(view.subjectId);
   }
 
-  /** Arm (or clear) a search seek for the view this open is about to show. */
-  function startSeek(logId: string, seekText?: string): void {
+  /** Arm (or clear) the seek for the view this open is about to show. A
+   *  position wins over a needle: only one is ever passed, and the entry
+   *  index is the deeper claim (it names a line, not a string). */
+  function startSeek(logId: string, seekText?: string, atIndex?: number): void {
     const needle = seekText?.trim().toLowerCase() ?? "";
-    seek = needle === "" ? null : { id: logId, needle };
+    const target: SeekTarget | null =
+      typeof atIndex === "number" ? { kind: "entry", entryIndex: atIndex } : needle === "" ? null : { kind: "text", needle };
+    seek = target === null ? null : { id: logId, target };
   }
 
   /**
@@ -2034,7 +2132,11 @@ export function createChat({
    */
   function advanceSeek(): void {
     if (seek === null) return;
-    if (messageList?.revealMatch(seek.needle) === true) {
+    const landed =
+      seek.target.kind === "entry"
+        ? messageList?.revealEntryIndex(seek.target.entryIndex) === true
+        : messageList?.revealMatch(seek.target.needle) === true;
+    if (landed) {
       seek = null;
       return;
     }
@@ -2042,15 +2144,23 @@ export function createChat({
       requestOlderHistory();
       return;
     }
+    const target = seek.target;
     seek = null;
-    sessionViewAtom({ ...sessionViewAtom(), note: MATCH_UNREACHABLE_NOTE });
+    sessionViewAtom({
+      ...sessionViewAtom(),
+      note: target.kind === "entry" ? entryUnreachableNote(target.entryIndex) : MATCH_UNREACHABLE_NOTE,
+    });
   }
 
   /** End a seek whose seam closed on a refusal for this exact view id. */
   function settleSeekUnreachable(id: string): void {
     if (seek === null || seek.id !== id) return;
+    const target = seek.target;
     seek = null;
-    sessionViewAtom({ ...sessionViewAtom(), note: MATCH_UNREACHABLE_NOTE });
+    sessionViewAtom({
+      ...sessionViewAtom(),
+      note: target.kind === "entry" ? entryUnreachableNote(target.entryIndex) : MATCH_UNREACHABLE_NOTE,
+    });
   }
 
   /**
@@ -2066,13 +2176,17 @@ export function createChat({
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     olderReqSeq++;
     olderInFlight = olderReqSeq;
-    send({
-      type: "loadOlder",
-      requestId: olderReqSeq,
-      logId: win.id,
-      olderThan: win.oldestIndex,
-      ...(win.epochToken !== null ? { epochToken: win.epochToken } : {}),
-    });
+    send(
+      win.fullLog
+        ? { type: "loadOlder", requestId: olderReqSeq, logId: win.id, atIndex: win.oldestIndex }
+        : {
+            type: "loadOlder",
+            requestId: olderReqSeq,
+            logId: win.id,
+            olderThan: win.oldestIndex,
+            ...(win.epochToken !== null ? { epochToken: win.epochToken } : {}),
+          },
+    );
   }
 
   function deleteLog(logId: string): void {
@@ -2243,6 +2357,8 @@ export function createChat({
     ws,
     sessionIdAtom,
     sessionViewAtom,
+    subSessionsAtom,
+    openSubSession,
     sessionTitleAtom,
     currentModelAtom,
     modelsAtom,

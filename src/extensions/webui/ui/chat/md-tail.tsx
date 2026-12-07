@@ -33,7 +33,7 @@ import { isSafeUrl } from "@utils/html.ts";
 import { spoofSafe } from "@utils/spoof.ts";
 import type { FeedResult, MdBlock, MdDocument, MdInline } from "@utils/md-parser.ts";
 import { getTokenizer } from "@utils/syntax/index.ts";
-import { renderFileLinkedBlocks } from "./file-links.ts";
+import { renderSessionLinkedBlocks } from "./session-links.ts";
 import { mdFenceLang } from "./md-fences.ts";
 
 // Scheme mirrors for the tail gate (policy lives at the call site; html.ts
@@ -89,10 +89,11 @@ function inlinesJsxSafe(nodes: readonly MdInline[]): boolean {
   for (const n of nodes) {
     switch (n.type) {
       case "text":
-        // linkifyFileUrls may rewrite bare file URLs in prose (engine-only);
-        // conservative substring reject -- "file:" in streaming text is rare
-        // and the fallback path costs nothing it did not already pay at HEAD.
-        if (n.content.includes("file:")) return false;
+        // The engine linkifies bare file URLs and session routes in prose
+        // (JSX cannot); conservative substring reject -- both are rare in
+        // streaming text and the fallback path costs nothing it did not
+        // already pay at HEAD.
+        if (n.content.includes("file:") || n.content.includes("#/session/")) return false;
         break;
       case "bold":
       case "italic":
@@ -298,7 +299,7 @@ export class MdTail {
    *  append; every caller here has already killTailed, the insert is the
    *  invariant kept cheap). */
   engineAppend(div: HTMLElement, tree: MdDocument, from: number, to: number): void {
-    const html = renderFileLinkedBlocks(tree, from, to);
+    const html = renderSessionLinkedBlocks(tree, from, to);
     const fragment = document.createDocumentFragment();
     const parser = document.createElement("div");
     parser.innerHTML = html;

@@ -13,7 +13,7 @@
 
 import { mount, type DomNode, type Mounted, type JsxChild } from "@utils/jsx";
 import { parseMarkdown } from "@utils/md-parser.ts";
-import { renderFileLinkedMd } from "./file-links.ts";
+import { renderSessionLinkedMd } from "./session-links.ts";
 import { getTokenizer } from "@utils/syntax";
 import { collectMdLangs } from "@utils/syntax/markdown.ts";
 import { kickLangs } from "../syntax-load.ts";
@@ -325,7 +325,7 @@ export function codeRuns(text: string, lang?: string): CodeRun[] | null {
 /** Prose bytes through the house sanitizer-backed markdown route (the
  *  file-linked one: prose paths get the same routing as the transcript). */
 export function proseHtml(text: string): string {
-  return renderFileLinkedMd(parseMarkdown(text));
+  return renderSessionLinkedMd(parseMarkdown(text));
 }
 
 /**

@@ -4,6 +4,7 @@
 
 import type { Ref } from "@utils/jsx";
 import { reactiveState } from "./utils.ts";
+import { currentHash, hashWithoutToken, readWebuiHash } from "./session-route.ts";
 
 const TOKEN_STORAGE_KEY = "hotdog-webui-token";
 
@@ -33,32 +34,33 @@ export function clearStoredToken(): void {
 }
 
 /** The desktop launcher opens the app at `/#tok=<session token>`; parse it
- *  out of a location hash (pure part, testable without a live location). */
+ *  out of a location hash (pure part, testable without a live location). The
+ *  session route lives in the SAME fragment, so the split is session-route's:
+ *  a route riding behind the token never becomes part of its value. */
 export function parseHandoffHash(hash: string): string | null {
-  if (!hash || !hash.startsWith("#")) return null;
-  const tok = new URLSearchParams(hash.slice(1)).get("tok");
-  return tok ? tok : null;
+  return readWebuiHash(hash).token;
 }
 
 /**
  * Desktop handoff, consumed once at boot: the fragment never reaches the
  * server (browsers keep it out of requests and logs), so it is the one
- * URL-borne way to hand the window a token without a route. Scrub it from
- * history so it stops existing in the address bar and (in app-mode browsers)
- * the profile's history entry, persist it like a login submit so an in-app
- * reload survives, and return it for the boot path to verify. A storage
- * throw downgrades to memory-only for this boot; the token itself stays
- * usable either way.
+ * URL-borne way to hand the window a token. Scrub the TOKEN from history so
+ * it stops existing in the address bar and (in app-mode browsers) the
+ * profile's history entry, keep any session route riding beside it (a deep
+ * link is not a secret), persist the token like a login submit so an in-app
+ * reload survives, and return it for the boot path to verify. A storage throw
+ * downgrades to memory-only for this boot; the token itself stays usable
+ * either way.
  */
 export function consumeHandoffToken(): string | null {
-  // `typeof` guard: browsers always have location; non-browser hosts (bun
-  // tests import this module's boot path) do not, and a bare reference there
-  // would throw before the login screen ever renders.
-  const hash = typeof location === "undefined" ? "" : location.hash;
+  const hash = currentHash();
   const tok = parseHandoffHash(hash);
   if (!tok) return null;
   try {
-    history.replaceState(null, "", location.pathname + location.search);
+    // The scrub spends the TOKEN and keeps the rest of the fragment: a deep
+    // link riding beside it must survive the handoff (app.tsx re-stamps it
+    // when it navigates).
+    history.replaceState(null, "", location.pathname + location.search + hashWithoutToken(hash));
     localStorage.setItem(TOKEN_STORAGE_KEY, tok);
   } catch {
     // localStorage can throw (quota, blocked storage); in-memory token stands.

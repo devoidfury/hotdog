@@ -24,6 +24,8 @@ import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from
 import { join } from "node:path";
 import { TMP_PARENT } from "../mocks/io.ts";
 import { routeMessage } from "@extensions/websocket/message-routing.ts";
+import { attachResumedSession } from "@extensions/websocket/attach.ts";
+import { SessionRegistry } from "@extensions/websocket/session-registry.ts";
 import { C2S, S2C } from "@extensions/websocket/protocol.ts";
 import {
   HISTORY_WINDOW_MESSAGES,
@@ -33,7 +35,7 @@ import {
 import { LOG_SOURCE, type LogEntry } from "@core/session/session-log.ts";
 import type { WebSocketQuestionBridge } from "@extensions/websocket/question-input.ts";
 import type { CoreContext } from "@core/extensions/types.ts";
-import { createWsMockWs } from "../mocks/websocket.ts";
+import { createWsMockWs, makeWsMockAgent } from "../mocks/websocket.ts";
 
 // ── pure windowOlderThan: the message table ─────────────────────────────────
 
@@ -655,5 +657,180 @@ describe("epoch token guards stale indexes", () => {
     const res = await send({ type: C2S.LOAD_OLDER, requestId: 31, logId: "tok-none", olderThan: viewed!.oldestIndex });
     expect(res[0]!.error).toBeUndefined();
     expect(res[0]!.entries).toBeDefined();
+  });
+});
+// ── Sub-sessions: a view addressed by FULL-LOG index ────────────────────────
+// A session is not one flat conversation: RESET entries and compaction
+// checkpoints cut it into sub-sessions, and the default read hides every one
+// but the last. `viewLog`'s additive `atIndex` addresses a FULL-LOG entry --
+// the coordinate the image stubs and the replay cursor already use -- so a
+// link can name a message inside a PRIOR sub-session, and the page it gets is
+// that sub-session's window ENDING at the named entry. `loadOlder`'s additive
+// `atIndex` pages the same space; the epoch-relative `olderThan` path above is
+// untouched for every view that did not ask for a position.
+
+/** The owner's fixture, with countable messages so the window seam has work:
+ *  [session_start, a-0, b-0, CHECKPOINT, audit-compaction, a-1, b-1, RESET,
+ *  a-2, b-2]. Sub-sessions start at 0, 3 and 8 (full-log). */
+function writeSubSessionLog(logId: string): void {
+  const lines: string[] = [];
+  let t = 0;
+  const ts = () => new Date(Date.parse("2024-01-01T00:00:00Z") + t++ * 1000).toISOString();
+  const row = (source: string, content: string, extra: Record<string, unknown> = {}) =>
+    lines.push(JSON.stringify({ ts: ts(), session_id: logId, source, content, ...extra }));
+  row(LOG_SOURCE.SESSION_START, ""); // 0
+  row(LOG_SOURCE.INPUT, "a-0"); // 1
+  row(LOG_SOURCE.LLM, "b-0"); // 2
+  row(LOG_SOURCE.COMPACTION, "", { checkpoint: true }); // 3  boundary
+  row(LOG_SOURCE.COMPACTION, "audit only", {}); // 4  NOT a boundary
+  row(LOG_SOURCE.INPUT, "a-1"); // 5
+  row(LOG_SOURCE.LLM, "b-1"); // 6
+  row(LOG_SOURCE.RESET, ""); // 7  boundary
+  row(LOG_SOURCE.INPUT, "a-2"); // 8
+  row(LOG_SOURCE.LLM, "b-2"); // 9
+  writeFileSync(join(SESSIONS_DIR, `${logId}.jsonl`), lines.join("\n") + "\n");
+}
+
+const contents = (entries: Array<Record<string, unknown>>): unknown[] => entries.map((e) => e.content);
+
+describe("viewLog atIndex: a sub-session view", () => {
+  it("the default view still hides every prior sub-session (no regression)", async () => {
+    writeSubSessionLog("sub-default");
+    const [viewed] = await send({ type: C2S.VIEW_LOG, logId: "sub-default" });
+    // The epoch view: everything AFTER the RESET (the marker delimits).
+    expect(contents(viewed!.entries as Array<Record<string, unknown>>)).toEqual(["a-2", "b-2"]);
+  });
+
+  it("a link into the middle sub-session resolves to THAT sub-session's entries", async () => {
+    writeSubSessionLog("sub-mid");
+    // Entry 6 lives in the sub-session that starts at the checkpoint (3).
+    const [viewed] = await send({ type: C2S.VIEW_LOG, logId: "sub-mid", atIndex: 6 });
+    const entries = viewed!.entries as Array<Record<string, unknown>>;
+    // The checkpoint marker leads its sub-session; the audit-only compaction
+    // below it is NOT a boundary, so it rides with its neighbours.
+    expect(contents(entries)).toEqual(["", "audit only", "a-1", "b-1"]);
+    // Full-log coordinate: the page's oldest entry is line 3 of the file.
+    expect(viewed!.oldestIndex).toBe(3);
+    // The anchored entry is ON the page (the page ENDS at it).
+    expect(entries[entries.length - 1]!.content).toBe("b-1");
+    expect(viewed!.hasOlder).toBe(false); // attested either way; nothing older here
+  });
+
+  it("a link into the FIRST sub-session works, and the last one still does", async () => {
+    writeSubSessionLog("sub-ends");
+    const [first] = await send({ type: C2S.VIEW_LOG, logId: "sub-ends", atIndex: 2 });
+    expect(contents(first!.entries as Array<Record<string, unknown>>)).toEqual(["", "a-0", "b-0"]);
+    expect(first!.oldestIndex).toBe(0);
+    const [last] = await send({ type: C2S.VIEW_LOG, logId: "sub-ends", atIndex: 9 });
+    expect(contents(last!.entries as Array<Record<string, unknown>>)).toEqual(["a-2", "b-2"]);
+    expect(last!.oldestIndex).toBe(8);
+  });
+
+  it("a view never crosses a boundary: paging older stops at the sub-session head", async () => {
+    writeSubSessionLog("sub-paging");
+    const [viewed] = await send({ type: C2S.VIEW_LOG, logId: "sub-paging", atIndex: 6 });
+    const [page] = await send({ type: C2S.LOAD_OLDER, requestId: 1, logId: "sub-paging", atIndex: viewed!.oldestIndex as number });
+    expect(page!.type).toBe(S2C.LOAD_OLDER_RESULT);
+    expect(typeof page!.error).toBe("string"); // nothing older inside this sub-session
+  });
+
+  it("a big sub-session pages backwards in FULL-LOG space, entry for entry", async () => {
+    const logId = "sub-deep";
+    const lines: string[] = [];
+    const ts = (i: number) => new Date(Date.parse("2024-01-01T00:00:00Z") + i * 1000).toISOString();
+    lines.push(JSON.stringify({ ts: ts(0), session_id: logId, source: LOG_SOURCE.RESET, content: "" }));
+    for (let i = 0; i < 12; i++) {
+      lines.push(JSON.stringify({ ts: ts(i + 1), session_id: logId, source: LOG_SOURCE.INPUT, content: `q${i}` }));
+      lines.push(JSON.stringify({ ts: ts(i + 1), session_id: logId, source: LOG_SOURCE.LLM, content: `a${i}` }));
+    }
+    // A second era on top, so the deep sub-session is a PRIOR one.
+    lines.push(JSON.stringify({ ts: ts(40), session_id: logId, source: LOG_SOURCE.RESET, content: "" }));
+    lines.push(JSON.stringify({ ts: ts(41), session_id: logId, source: LOG_SOURCE.INPUT, content: "now" }));
+    writeFileSync(join(SESSIONS_DIR, `${logId}.jsonl`), lines.join("\n") + "\n");
+
+    const [viewed] = await send({ type: C2S.VIEW_LOG, logId, atIndex: 25 });
+    const collected = [...(viewed!.entries as Array<Record<string, unknown>>)];
+    let cursor = viewed!.oldestIndex as number;
+    let hasOlder = viewed!.hasOlder === true;
+    let guard = 0;
+    while (hasOlder && guard++ < 20) {
+      const [page] = await send({ type: C2S.LOAD_OLDER, requestId: 100 + guard, logId, atIndex: cursor });
+      expect(page!.error).toBeUndefined();
+      expect(page!.oldestIndex as number).toBeLessThan(cursor);
+      collected.unshift(...(page!.entries as Array<Record<string, unknown>>));
+      cursor = page!.oldestIndex as number;
+      hasOlder = page!.hasOlder === true;
+    }
+    expect(hasOlder).toBe(false);
+    // The walk landed exactly on the sub-session's own entries: it starts at
+    // line 1 (below the leading RESET) and never reaches the RESET at line 25.
+    expect((collected[0]!.content as string)).toBe("q0");
+    expect(collected.filter((e) => e.source === "input").map((e) => e.content)).toContain("q0");
+    expect(collected.some((e) => e.content === "now")).toBe(false);
+  });
+
+  it("a hostile or stale index refuses honestly, and the log still opens", async () => {
+    writeSubSessionLog("sub-bad");
+    const beyond = await send({ type: C2S.VIEW_LOG, logId: "sub-bad", atIndex: 99 });
+    expect(beyond[0]!.type).toBe(S2C.ERROR);
+    expect(typeof beyond[0]!.message).toBe("string");
+    const negative = await send({ type: C2S.VIEW_LOG, logId: "sub-bad", atIndex: -1 });
+    expect(negative[0]!.type).toBe(S2C.ERROR);
+    const fractional = await send({ type: C2S.VIEW_LOG, logId: "sub-bad", atIndex: 1.5 });
+    expect(fractional[0]!.type).toBe(S2C.ERROR);
+    // Garbage costs the request, not the log.
+    const ok = await send({ type: C2S.VIEW_LOG, logId: "sub-bad" });
+    expect(ok[0]!.type).toBe(S2C.LOG_VIEWED);
+  });
+
+  it("loadOlder atIndex refuses what olderThan would (an untrusted number)", async () => {
+    writeSubSessionLog("sub-bad2");
+    const beyond = await send({ type: C2S.LOAD_OLDER, requestId: 3, logId: "sub-bad2", atIndex: 99 });
+    expect(beyond[0]!.error).toBeDefined();
+    const zero = await send({ type: C2S.LOAD_OLDER, requestId: 4, logId: "sub-bad2", atIndex: 0 });
+    expect(zero[0]!.error).toBeDefined();
+    const text = await send({ type: C2S.LOAD_OLDER, requestId: 5, logId: "sub-bad2", atIndex: "6" });
+    expect(text[0]!.error).toBeDefined();
+  });
+});
+
+describe("sub-session attestation", () => {
+  it("logViewed names the sub-sessions when there is more than one", async () => {
+    writeSubSessionLog("sub-attest");
+    const [viewed] = await send({ type: C2S.VIEW_LOG, logId: "sub-attest" });
+    expect(viewed!.subSessions).toEqual([
+      { start: 0, end: 3 },
+      { start: 3, end: 8 },
+      { start: 8, end: 10 },
+    ]);
+  });
+
+  it("a single-sub-session log attests nothing (the wire stays byte-identical)", async () => {
+    writeTurnLog("sub-flat", 2);
+    const [viewed] = await send({ type: C2S.VIEW_LOG, logId: "sub-flat" });
+    expect(viewed!.subSessions).toBeUndefined();
+  });
+
+  // The client-side suites EMIT `subSessions` by hand, so they pin the
+  // handling and never the producer. This drives the real attach path and
+  // reads the frame a live session actually puts on the wire.
+  it("the live attach's sessionCreated carries the eras", async () => {
+    writeSubSessionLog("sub-live");
+    const registry = new SessionRegistry({
+      buildAgent: async (config: { sessionId?: string }) =>
+        makeWsMockAgent({ sessionId: config.sessionId || "sub-live" }),
+      toolExecResolved: { toolExec: "inline", execFence: "probe" },
+    });
+    const ws = createWsMockWs();
+    await attachResumedSession(ws, registry, bridgeStub, "sub-live", 0, false);
+    const frames = ws.messages.map((m) => JSON.parse(m) as Record<string, unknown>);
+    const created = frames.find((f) => f.type === S2C.SESSION_CREATED)!;
+    expect(created.sessionId).toBe("sub-live");
+    // The same FULL-LOG ranges viewLog attests for this log.
+    expect(created.subSessions).toEqual([
+      { start: 0, end: 3 },
+      { start: 3, end: 8 },
+      { start: 8, end: 10 },
+    ]);
   });
 });

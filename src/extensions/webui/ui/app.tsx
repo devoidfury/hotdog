@@ -216,6 +216,14 @@ import {
 import { CommandPalette, closePalette, onSearchFilesReply, openPalette, paletteAtom, setQuickFileOpener } from "./composer/palette.tsx";
 import { registerFileLinkClicks } from "./chat/file-links.ts";
 import {
+  buildSessionHash,
+  currentHash,
+  readWebuiHash,
+  writeSessionHash,
+  type SessionRoute,
+} from "./session-route.ts";
+import { isSafeSessionId } from "@core/session/session-id.ts";
+import {
   announceBoundary,
   handleVisibilityChange,
   WORKING_EDGE,
@@ -288,6 +296,8 @@ function syncTaskTick(): void {
 
 let mounted: Mounted | null = null;
 let stopChatEffects: (() => void) | null = null;
+// The boot deep link, held until the socket is past AUTH (see startChat).
+let bootRoute: SessionRoute | null = null;
 
 // The workbench tab strip persists to sessionStorage, so after a reload the
 // strip LOOKS restored while every unsaved editor buffer evaporated with zero
@@ -400,6 +410,37 @@ function activateToken(newToken: string): void {
   screenAtom("main");
 }
 
+// ── Session routes ──────────────────────────────────────────────────────────
+// The one funnel for every `#/session/...` the pane follows: a link in a
+// message body, a boot deep link, the header's sub-session controls. The id is
+// gated by core's own rule BEFORE it can reach a path (the server re-runs the
+// same gate on the frame), and a refusal is a line in the transcript -- the
+// honest error any other bad open shows -- never a silent no-op.
+
+function refuseRoute(reason: string): void {
+  const list = getChat()?.messageListAtom();
+  if (list) list.addSystemMessage(reason);
+  else showCopyToast(reason);
+}
+
+function openSessionRoute(route: SessionRoute): void {
+  const chat = getChat();
+  if (!chat) return;
+  if (!isSafeSessionId(route.sessionId)) {
+    refuseRoute(`Not a session link: ${JSON.stringify(route.sessionId.slice(0, 80))} is not a session id.`);
+    return;
+  }
+  // The bar tells the truth about what is on screen (replaceState: no history
+  // entry, so Back never lands somewhere the view cannot re-open).
+  writeSessionHash(buildSessionHash(route.sessionId, route.entryIndex));
+  // No entry: "go to this session" -- the attach the sidebar's live row
+  // performs (a cold id answers the server's own honest "Session not found").
+  // An entry: the durable read positioned at it, the only path that can
+  // address a message inside a sub-session.
+  if (route.entryIndex === null) chat.switchSession(route.sessionId);
+  else chat.viewLog(route.sessionId, undefined, route.entryIndex);
+}
+
 // ── Chat wiring ─────────────────────────────────────────────────────────────
 
 function startChat(): void {
@@ -477,7 +518,7 @@ function startChat(): void {
       pinnedIdsAtom(new Set(pinnedIds));
     },
     onOlderLogs: onOlderLogsPage,
-    onLogViewed: (logId, entries) => {
+    onLogViewed: (logId, entries, entryBase) => {
       activeLogIdAtom(logId);
       // Re-render both lists so the active log is highlighted.
       getChat()?.listLogs(heldLogsCursor());
@@ -485,7 +526,7 @@ function startChat(): void {
       const messageList = getChat()?.messageListAtom();
       if (messageList) {
         messageList.clear();
-        messageList.renderLogEntries(entries);
+        messageList.renderLogEntries(entries, entryBase);
       }
       // A PEEK just landed: hand focus to the Take over claim, the one
       // decision the pane offers (it rides the atom flipped BEFORE this
@@ -562,6 +603,14 @@ function startChat(): void {
   const stopProfilesRefresh = getChat()!.connectedAtom.effect(() => {
     if (getChat()?.connectedAtom()) getChat()!.listProfiles();
   });
+  // The boot deep link, applied once on the first connected frame: nothing may
+  // ride the socket before AUTH, and the pane must exist to receive it.
+  const stopBootRoute = getChat()!.connectedAtom.effect(() => {
+    if (!getChat()?.connectedAtom() || bootRoute === null) return;
+    const route = bootRoute;
+    bootRoute = null;
+    openSessionRoute(route);
+  });
   // Elapsed-time tick only while a task is live (idle sessions burn nothing).
   const stopTaskTick = getChat()!.tasksAtom.effect(syncTaskTick);
   // The nested boards ride the SESSIONS/log payloads, not the task feed:
@@ -611,6 +660,7 @@ function startChat(): void {
     prevStop();
     stopModelRefresh();
     stopProfilesRefresh();
+    stopBootRoute();
     stopTaskTick();
     stopTaskTickRows();
     stopTaskTickLogs();
@@ -1523,6 +1573,7 @@ async function init(): Promise<void> {
     openPath: (path: string) => onOpenFilePath(path, ensureWorkbenchVisible),
     revealDir: (path: string) => revealTaskRunDir(path, ensureWorkbenchVisible),
     notice: showCopyToast,
+    openSession: (route: SessionRoute) => openSessionRoute(route),
   });
   // The palette's files mode opens through this same funnel.
   setQuickFileOpener((path: string) => onOpenFilePath(path, ensureWorkbenchVisible));
@@ -1572,6 +1623,13 @@ async function init(): Promise<void> {
 
   // Returning to the tab clears notify.ts's badge/favicon sinks.
   document.addEventListener("visibilitychange", handleVisibilityChange);
+
+  // The deep link is read BEFORE the handoff scrub: consumeHandoffToken spends
+  // the fragment (its token must not outlive the address bar), and a route
+  // riding beside it would be spent with it.
+  const hash = readWebuiHash(currentHash());
+  if (hash.routeError !== null) refuseRoute(hash.routeError);
+  bootRoute = hash.route;
 
   const savedToken = consumeHandoffToken() ?? getStoredToken();
   if (savedToken) {

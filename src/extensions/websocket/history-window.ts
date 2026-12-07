@@ -27,7 +27,7 @@
 // instead of serving a page from the wrong epoch -- the client then closes
 // the seam until its next attach/navigation re-attests.
 
-import { isCountedLogEntry, type LogEntry } from "@core/session/session-log.ts";
+import { isCountedLogEntry, subSessionStarts, type LogEntry } from "@core/session/session-log.ts";
 
 /** Trailing window size in conversation messages (a user input/prompt entry
  *  or a model response entry each count 1; see the module header). A module
@@ -92,4 +92,43 @@ export function windowOlderThan(entries: LogEntry[], upper: number, k: number): 
   // fires at least one countable message exists below start: hasOlder true.
   const start = messages[messages.length - kSafe]!;
   return { start, hasOlder: start > 0 };
+}
+
+// ── Sub-sessions (the FULL-LOG coordinate) ──────────────────────────────────
+// Everything above indexes the EPOCH view; a sub-session view indexes the FULL
+// log instead, because the coordinate a link names has to survive the RESETs
+// that cut the log into sub-sessions (the same append-only space the image
+// stubs and the reconnect cursor live in). One boundary rule for both, from
+// core: a RESET delimits, a `checkpoint: true` compaction marker leads.
+
+export interface SubSessionWire {
+  /** Inclusive FULL-LOG start index. */
+  start: number;
+  /** Exclusive FULL-LOG end index. */
+  end: number;
+}
+
+/** The FULL-LOG start of the sub-session holding `index` (the last boundary at
+ *  or below it): 0 for anything at or before the first cut, and for a
+ *  boundary-less log. Clamped, so an index at or past the log's end names the
+ *  last sub-session rather than running off the end. */
+export function subSessionStartAt(entries: LogEntry[], index: number): number {
+  let start = 0;
+  for (const candidate of subSessionStarts(entries)) {
+    if (candidate > index) break;
+    start = candidate;
+  }
+  return start;
+}
+
+/** The sub-session list an opener frame attests, in FULL-LOG ranges. UNDEFINED
+ *  for a log with a single sub-session: the additive-field rule the rest of
+ *  this wire follows, so a flat session's frames stay byte-identical. */
+export function wireSubSessions(entries: LogEntry[]): SubSessionWire[] | undefined {
+  const starts = subSessionStarts(entries);
+  if (starts.length < 2) return undefined;
+  return starts.map((start, i) => ({
+    start,
+    end: i + 1 < starts.length ? starts[i + 1]! : entries.length,
+  }));
 }

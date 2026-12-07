@@ -11,6 +11,7 @@ import { HOOKS } from "../hooks.ts";
 import { parseJsonLines } from "@utils/json-lines.ts";
 import { logger } from "@utils/logger.ts";
 import { spoofSafe } from "@utils/spoof.ts";
+import { isSafeSessionId } from "./session-id.ts";
 // The cycle with session-index (it imports this module too) is call-time
 // only -- neither side touches the other's bindings during module evaluation.
 import { listSessionLogsFromIndex } from "./session-index.ts";
@@ -171,13 +172,10 @@ export function sessionsDir(): string {
   return joinDataDir("sessions");
 }
 
-// Allows hand-supplied IDs (e.g. CLI --session) while rejecting path separators and `..` traversal.
-const SESSION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
-
-/** True when the id can be safely embedded in a sessions-dir file name. */
-export function isSafeSessionId(sessionId: string | null | undefined): boolean {
-  return typeof sessionId === "string" && SESSION_ID_RE.test(sessionId);
-}
+// The gate lives in its own leaf so the browser bundle can run the SAME check
+// (session-id.ts); re-exported here for the server-side callers and every
+// importer that has always read it from this module.
+export { isSafeSessionId } from "./session-id.ts";
 
 export function sessionPath(sessionId: string): string {
   if (!isSafeSessionId(sessionId)) {
@@ -327,6 +325,33 @@ export function epochStartIndex(entries: LogEntry[]): number {
 /** The epoch view of a full-log read: entries after the last RESET. */
 export function epochEntries(entries: LogEntry[]): LogEntry[] {
   return entries.slice(epochStartIndex(entries));
+}
+
+/**
+ * The FULL-LOG start index of every sub-session. A RESET DELIMITS (the marker
+ * belongs to neither side, so the next run starts at i + 1); a compaction
+ * marker WITH `checkpoint: true` LEADS the context it replaced
+ * (replayEntriesIntoContext slices AT it); a marker without that flag is an
+ * inline audit row and cuts nothing. Every checkpoint counts, not only the
+ * last: only the last truncates the replay VIEW, but each one cut the context
+ * when it was written.
+ *
+ * Full-log space is append-only, so a start survives appends and a RESET
+ * appended later cannot re-point one. Always at least one entry, strictly
+ * increasing, and never an empty trailing run (a RESET as the last line opens
+ * nothing).
+ */
+export function subSessionStarts(entries: LogEntry[]): number[] {
+  const starts = [0];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    let start = -1;
+    if (entry.source === LOG_SOURCE.RESET) start = i + 1;
+    else if (entry.source === LOG_SOURCE.COMPACTION && entry.checkpoint === true) start = i;
+    // A RESET straight above a checkpoint would name the same start twice.
+    if (start > 0 && start < entries.length && starts[starts.length - 1] !== start) starts.push(start);
+  }
+  return starts;
 }
 
 export async function sessionExists(sessionId: string): Promise<boolean> {

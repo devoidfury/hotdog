@@ -11,7 +11,7 @@ import { normalizeConfigKeys } from "./index.ts";
  *
  * Profile names come from multiple sources: the CLI flag, the config file, the LLM via the delegate_task `profile` argument;
  * sanitize the name to prevent escaping the profiles directory (e.g. `../../etc/passwd`).
- * Allowlist mirrors SESSION_ID_RE in session-log.ts: starts alphanumeric, then alphanumerics, dots, underscores, and hyphens only.
+ * Allowlist mirrors SESSION_ID_RE in session-id.ts: starts alphanumeric, then alphanumerics, dots, underscores, and hyphens only.
  */
 const PROFILE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 const PROFILE_NAME_MAX_LEN = 64;

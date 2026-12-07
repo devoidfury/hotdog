@@ -39,6 +39,7 @@ import {
   validateRemoteUrl,
 } from "@experimental/desktop/index.ts";
 import { parseHandoffHash, consumeHandoffToken } from "@extensions/webui/ui/login.tsx";
+import { readWebuiHash } from "@extensions/webui/ui/session-route.ts";
 import { HOOKS } from "@core/hooks.ts";
 import { ServiceRegistry } from "@core/extensions/service-registry.ts";
 import { createMockRegistry } from "../test-helpers.ts";
@@ -484,6 +485,74 @@ describe("parseHandoffHash / consumeHandoffToken", () => {
       if (v === undefined) delete g[k];
       else g[k] = v;
     }
+  });
+
+  // The login token and the session route live in the SAME fragment, so the
+  // two must coexist: each alone, both together, and the handoff scrub spending
+  // the token while the deep link survives it.
+  describe("handoff token x session route (one fragment, two owners)", () => {
+    function withHash(hash: string): { urls: string[]; restore: () => void } {
+      const g = globalThis as Record<string, unknown>;
+      const saved = { location: g.location, history: g.history, localStorage: g.localStorage };
+      const urls: string[] = [];
+      g.location = { hash, pathname: "/", search: "" };
+      g.history = { replaceState: (_s: unknown, _t: string, url: string) => { urls.push(url); } };
+      g.localStorage = {
+        setItem: () => {},
+        getItem: () => null,
+        removeItem: () => {},
+      };
+      return {
+        urls,
+        restore: () => {
+          for (const [k, v] of Object.entries(saved)) {
+            if (v === undefined) delete g[k];
+            else g[k] = v;
+          }
+        },
+      };
+    }
+
+    it("the route alone is not a token", () => {
+      const env = withHash("#/session/abc-1#3");
+      try {
+        expect(parseHandoffHash("#/session/abc-1#3")).toBeNull();
+        expect(consumeHandoffToken()).toBeNull();
+      } finally {
+        env.restore();
+      }
+    });
+
+    it("both halves in one hash: the token is the part before the route", () => {
+      const env = withHash("#tok=SECRET#/session/abc-1#3");
+      try {
+        expect(parseHandoffHash("#tok=SECRET#/session/abc-1#3")).toBe("SECRET");
+        expect(readWebuiHash("#tok=SECRET#/session/abc-1#3").route).toEqual({ sessionId: "abc-1", entryIndex: 3 });
+      } finally {
+        env.restore();
+      }
+    });
+
+    it("a token value never swallows a route, and a scrub keeps the route", () => {
+      const env = withHash("#tok=SECRET#/session/abc-1#3");
+      try {
+        expect(consumeHandoffToken()).toBe("SECRET");
+        // The token is spent from the bar; the deep link is not.
+        expect(env.urls).toEqual(["/#/session/abc-1#3"]);
+      } finally {
+        env.restore();
+      }
+    });
+
+    it("the token alone scrubs the fragment away (unchanged)", () => {
+      const env = withHash("#tok=SECRET");
+      try {
+        expect(consumeHandoffToken()).toBe("SECRET");
+        expect(env.urls).toEqual(["/"]);
+      } finally {
+        env.restore();
+      }
+    });
   });
 });
 

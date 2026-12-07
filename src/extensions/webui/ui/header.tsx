@@ -114,6 +114,7 @@ export function ChatHeader(p: ChatHeaderProps) {
   // The named view state (chat.ts) -- the banner copy, the identity dim
   // and the fence gate derive from it. The shell reads the same atoms.
   const view = getChat()?.sessionViewAtom() ?? ATTACHED_VIEW;
+  const nav = getChat()?.subSessionsAtom() ?? null;
   const subagentView = (getChat()?.sessionKindAtom() ?? null) === "subagent";
   const sessionId = getChat()?.sessionIdAtom() ?? null;
   const browseView = view.mode !== "attached" || view.workerView;
@@ -187,6 +188,37 @@ export function ChatHeader(p: ChatHeaderProps) {
             <IconCheck className="session-copy-check" />
           </button>
         </span>
+        {/* Sub-session controls: the eras a RESET or a checkpoint cut, walked
+            one at a time. Each step is a position view (chat.openSubSession). */}
+        {nav !== null && nav.ranges.length > 1 ? (
+          <span id="subsession-nav" className="subsession-nav">
+            <button
+              type="button"
+              id="subsession-prev"
+              className="icon-btn"
+              disabled={nav.index <= 0}
+              title={`Sub-session ${nav.index} of ${nav.ranges.length}: go to the previous one`}
+              aria-label="Previous sub-session"
+              onClick={() => getChat()?.openSubSession(nav.index - 1)}
+            >
+              ‹
+            </button>
+            <span className="subsession-count" title="Sub-sessions in this session log">
+              {nav.index + 1}/{nav.ranges.length}
+            </span>
+            <button
+              type="button"
+              id="subsession-next"
+              className="icon-btn"
+              disabled={nav.index >= nav.ranges.length - 1}
+              title={`Sub-session ${nav.index + 1} of ${nav.ranges.length}: go to the next one`}
+              aria-label="Next sub-session"
+              onClick={() => getChat()?.openSubSession(nav.index + 1)}
+            >
+              ›
+            </button>
+          </span>
+        ) : null}
         {/* The read-only banners, one per named view (the honest state
             NAME is the copy); the peek adds the Take over claim beside
             its close control. An unlanded seek says so in view.note

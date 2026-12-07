@@ -4,21 +4,17 @@
 // here: every open rides the opener seam whose server-side Workspace
 // .resolveSafe gate (denylist, symlink escape) answers for it, and a refused
 // or missing path lands on the SAME honest error a tree-open shows, never a
-// silent no-op. linkifyFileUrls walks the PARSED tree (inline code, code
-// blocks and existing links stay untouched by construction); the
-// renderFileLinked* route widens the accepted link schemes with "file"
-// (escaping and the scheme gate unchanged); registerFileLinkClicks is the
-// one delegated sink (file: anchors, [data-open-path], [data-reveal-dir]).
+// silent no-op. The tree walk itself is prose-links' (shared with the session
+// route's own pass); the renderFileLinked* route widens the accepted link
+// schemes with "file" (escaping and the scheme gate unchanged);
+// registerFileLinkClicks is the one delegated sink for everything openable in
+// a body -- file: anchors, [data-open-path], [data-reveal-dir], and the
+// webui's own #/session/ route anchors (session-links.ts owns that grammar).
 
-import {
-  mdTreeToHtml,
-  renderBlocksToHtml,
-  type MdBlock,
-  type MdDocument,
-  type MdInline,
-  type MdTableRow,
-} from "@utils/md-parser.ts";
+import { mdTreeToHtml, renderBlocksToHtml, type MdDocument } from "@utils/md-parser.ts";
+import { linkifyBareUrls, type BareUrlPass } from "./prose-links.ts";
 import { registryFenceHtml } from "./md-fences.ts";
+import { sessionHrefToRoute } from "../session-route.ts";
 
 // http/https/mailto are the shared default; "file" joins only here, behind
 // the click routing below.
@@ -55,102 +51,20 @@ function trimUrlTail(url: string): string {
   return s;
 }
 
-/** The url pieces of one text node, or null when it holds no bare file URL
- *  (null keeps the original node -- and the streaming diff's block
- *  equality -- untouched). */
-function splitFileUrls(content: string): MdInline[] | null {
-  BARE_FILE_URL.lastIndex = 0;
-  if (!BARE_FILE_URL.test(content)) return null;
-  BARE_FILE_URL.lastIndex = 0;
-  const out: MdInline[] = [];
-  let last = 0;
-  for (let m = BARE_FILE_URL.exec(content); m !== null; m = BARE_FILE_URL.exec(content)) {
-    const url = trimUrlTail(m[0]);
-    if (url.length <= FILE_URL_PREFIX.length) continue; // "file://" alone is not a path
-    if (m.index > last) out.push({ type: "text", content: content.slice(last, m.index) });
-    out.push({ type: "link", url, children: [{ type: "text", content: url }] });
-    last = m.index + url.length;
-  }
-  if (out.length === 0) return null;
-  if (last < content.length) out.push({ type: "text", content: content.slice(last) });
-  return out;
-}
-
-/** Same-reference return means "nothing changed here" all the way up, so a
- *  document without file URLs costs no copy and no re-render churn. */
-function mapInlines(inlines: MdInline[]): MdInline[] {
-  let out: MdInline[] | null = null;
-  for (let i = 0; i < inlines.length; i++) {
-    const node = inlines[i]!;
-    let mapped: MdInline[] | null = null;
-    if (node.type === "text") {
-      mapped = splitFileUrls(node.content);
-    } else if (node.type === "bold" || node.type === "italic" || node.type === "strikethrough") {
-      const children = mapInlines(node.children);
-      if (children !== node.children) mapped = [{ ...node, children }];
-    }
-    // link (already routed by its href -- never nest), image and inline
-    // code pass through: code is never prose.
-    if (mapped !== null) {
-      if (out === null) out = inlines.slice(0, i);
-      out.push(...mapped);
-    } else if (out !== null) {
-      out.push(node);
-    }
-  }
-  return out ?? inlines;
-}
-
-function mapBlock(block: MdBlock): MdBlock {
-  switch (block.type) {
-    case "heading":
-    case "paragraph": {
-      const children = mapInlines(block.children);
-      return children === block.children ? block : { ...block, children };
-    }
-    case "list": {
-      let changed = false;
-      const items = block.items.map((item) => {
-        const children = mapInlines(item.children);
-        if (children === item.children) return item;
-        changed = true;
-        return { ...item, children };
-      });
-      return changed ? { ...block, items } : block;
-    }
-    case "blockquote": {
-      const children = block.children.map(mapBlock);
-      return children.every((b, i) => b === block.children[i]) ? block : { ...block, children };
-    }
-    case "table": {
-      const mapRow = (row: MdTableRow): MdTableRow => {
-        let changed = false;
-        const cells = row.cells.map((cell) => {
-          const children = mapInlines(cell.children);
-          if (children === cell.children) return cell;
-          changed = true;
-          return { ...cell, children };
-        });
-        return changed ? { ...row, cells } : row;
-      };
-      const header = mapRow(block.header);
-      const rows = block.rows.map(mapRow);
-      return header === block.header && rows.every((r, i) => r === block.rows[i])
-        ? block
-        : { ...block, header, rows };
-    }
-    default:
-      // code_block / horizontal_rule: a path in code is bytes, not a link.
-      return block;
-  }
-}
+const FILE_PASS: BareUrlPass = {
+  pattern: BARE_FILE_URL,
+  href: (raw) => {
+    const url = trimUrlTail(raw);
+    // "file://" alone is not a path.
+    return url.length <= FILE_URL_PREFIX.length ? null : url;
+  },
+};
 
 /** Pure copy-on-change pass; the streaming parser's own prevTree stays raw
  *  (the transform is deterministic per block content, so the stable-prefix
  *  diff is unaffected). */
 export function linkifyFileUrls(tree: MdDocument): MdDocument {
-  const children = tree.children.map(mapBlock);
-  return children.every((b, i) => b === tree.children[i]) ? tree : { ...tree, children };
+  return linkifyBareUrls(tree, FILE_PASS);
 }
 
 export function renderFileLinkedMd(tree: MdDocument): string {
@@ -188,6 +102,10 @@ export interface FileLinkSeams {
   revealDir: (path: string) => void;
   /** Honest one-liner for hrefs that map to no openable path. */
   notice: (text: string) => void;
+  /** Follow a #/session/ route anchor. Optional so a sink with no chat pane
+   *  (a test host, a bare tool block) stays a file sink; the route grammar is
+   *  session-route.ts's and the id gate inside it is not this file's to skip. */
+  openSession?: (route: { sessionId: string; entryIndex: number | null }) => void;
 }
 
 /** The one click sink for everything openable in the transcript and the tool
@@ -201,7 +119,19 @@ export function registerFileLinkClicks(root: Element, seams: FileLinkSeams): () 
     for (let node = e.target as Element | null; node && node !== root; node = node.parentElement) {
       if (node.tagName === "A") {
         const href = node.getAttribute("href");
-        if (href === null || !/^file:/i.test(href)) return; // an http link stays an http link
+        if (href === null) return;
+        // A fragment anchor is ours only when it names the session route: a
+        // malformed one is refused HERE (the browser would just sit on the
+        // same page), and any other fragment stays the browser's.
+        if (href.startsWith("#")) {
+          const route = sessionHrefToRoute(href);
+          if (route === null) return;
+          e.preventDefault(); // the page never moves on its own for this route
+          if (!route.ok) seams.notice(route.reason);
+          else seams.openSession?.(route.route);
+          return;
+        }
+        if (!/^file:/i.test(href)) return; // an http link stays an http link
         e.preventDefault(); // the top-level page never navigates to file:
         const path = fileHrefToPath(href);
         if (path === null) seams.notice(`Not a local file path: ${href}`);

@@ -54,7 +54,12 @@ const prev = {
   prompt: g.prompt,
   FileReader: g.FileReader,
   MediaRecorder: g.MediaRecorder,
+  location: g.location,
 };
+
+// The fragment the page loads AT: read once at boot, spent on the first
+// connected frame, so it has to be in the bar before app.tsx is imported.
+const BOOT_HASH = "#/session/boot-1#7";
 
 // Three lines on purpose: the boot pin asserts the composer autoExpands a
 // restored multi-line draft WITHOUT any key event (the draft-restore seam
@@ -209,6 +214,17 @@ afterAll(() => {
   }
   delete (g as { navigator?: unknown }).navigator;
 });
+
+// A boot deep link cannot be typed after the fact (the single-booter doctrine
+// forbids a second booting file), and no `history` here: the bar write is a
+// no-op off a browser, which is the posture under test anyway.
+g.location = {
+  hash: BOOT_HASH,
+  host: "localhost:0",
+  pathname: "/",
+  search: "",
+  href: `http://localhost:0/${BOOT_HASH}`,
+};
 
 const wsBase = FakeWebSocket.instances.length;
 // Single-booter doctrine: this file IS the app's importer (boot side
@@ -410,6 +426,12 @@ describe("app boot (stored token)", () => {
     await tick();
     expect(els(".session-item")).toHaveLength(1);
     expect(els(".log-item")).toHaveLength(1);
+  });
+
+  it("the boot deep link was spent on the first connected frame", () => {
+    // Read at boot, applied once AUTH is up (nothing may ride the socket
+    // before it), and spent: one position view, no second navigation.
+    expect(sent("viewLog")).toEqual([{ type: "viewLog", logId: "boot-1", atIndex: 7 }]);
   });
 });
 
@@ -7673,6 +7695,65 @@ describe("file links in the transcript (real app wiring)", () => {
     await tick();
     const dirReq = sent<{ path: string }>("listDir").pop()!;
     expect(dirReq.path).toBe("/runs/r1");
+  });
+});
+
+// ── Session routes in the transcript (real app wiring) ─────────────────────
+// app.tsx's funnel is the only thing between a route anchor and the socket,
+// and the two halves it picks between are the whole feature: an anchored route
+// is a POSITION view (viewLog with atIndex, the read that can name a message
+// inside a sub-session) and a bare one is the sidebar's attach. Sending
+// switchSession for both would land every deep link on the session tail.
+
+describe("session route links in the transcript (real app wiring)", () => {
+  const openRoute = async (content: string): Promise<boolean> => {
+    await attach();
+    clearSent();
+    ws.fireMessage({ type: "assistantMessage", sessionId: SID, content });
+    await tick();
+    const a = el(".message.assistant .md-content a");
+    const intercepted = a.dispatchEvent({ type: "click" } as unknown as Event);
+    await tick();
+    return intercepted === false;
+  };
+
+  it("an anchored route opens a POSITION view: the frame carries the entry", async () => {
+    expect(await openRoute("pick the run up at #/session/deep-1#3")).toBe(true);
+    expect(sent("viewLog")).toEqual([{ type: "viewLog", logId: "deep-1", atIndex: 3 }]);
+    expect(sentTypes()).not.toContain("switchSession");
+  });
+
+  it("a route with no anchor attaches the session instead", async () => {
+    expect(await openRoute("open #/session/live-9 in the sidebar sense")).toBe(true);
+    expect(sent("switchSession")).toEqual([{ type: "switchSession", sessionId: "live-9" }]);
+    expect(sent("viewLog")).toHaveLength(0);
+  });
+});
+
+// ── The sub-session stepper (real app wiring) ──────────────────────────────
+// The header is the only reader of subSessionsAtom outside chat.ts and the
+// only affordance that walks a multi-era log; the controller suite drives
+// openSubSession directly, so nothing else presses these buttons.
+
+describe("sub-session stepper (real app wiring)", () => {
+  const ERAS = [
+    { start: 0, end: 3 },
+    { start: 3, end: 9 },
+    { start: 9, end: 20 },
+  ];
+
+  it("the controls appear for a multi-era log and step to an era's tail", async () => {
+    await attach();
+    clearSent();
+    ws.fireMessage({ type: "sessionCreated", sessionId: SID, subSessions: ERAS });
+    await tick();
+    // An attach shows the log's tail: the LAST era, so Next stands down.
+    expect(el(".subsession-count").textContent).toBe("3/3");
+    expect(el("#subsession-next").hasAttribute("disabled")).toBe(true);
+    el("#subsession-prev").click();
+    await tick();
+    // Era 2 of 3 is [3, 9): the step aims at its last entry, on THIS session.
+    expect(sent("viewLog")).toEqual([{ type: "viewLog", logId: SID, atIndex: 8 }]);
   });
 });
 

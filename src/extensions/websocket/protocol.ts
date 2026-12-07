@@ -67,6 +67,13 @@ export const C2S = {
   // merge would lie about covering the gap).
   LIST_LOGS: "listLogs",
   LOAD_LOG: "loadLog",
+  // { type, logId, atIndex? }. Without `atIndex` the reply is the EPOCH view
+  // (the entries after the last RESET) windowed to its last messages. With
+  // `atIndex` -- a FULL-LOG entry index (the append-only space the image
+  // stubs and the reconnect cursor live in) -- the reply is the SUB-SESSION
+  // holding that entry, windowed to END at it, so a deep link lands ON its
+  // message with no paging. A non-negative integer or the request refuses;
+  // an index past the log refuses with the log's own length in the words.
   VIEW_LOG: "viewLog",
   DELETE_LOG: "deleteLog",
   // Older RECENT LOGS rows (the cold sidebar list, not the transcript):
@@ -97,6 +104,10 @@ export const C2S = {
   // moved the epoch under the window; the client closes its seam on that
   // class). An absent token skips the check (pre-token clients). The id may
   // name a cold log OR a live session (both read the durable epoch view).
+  // `atIndex` (a positive FULL-LOG index) REPLACES `olderThan` for a view
+  // opened at a position: the page is cut in FULL-LOG space and BOUNDED by
+  // the sub-session holding it, so scrolling back walks the era the view was
+  // opened in and never crosses a boundary. Its replies carry no epochToken.
   // Correlated back with LOAD_OLDER_RESULT by requestId (the searchLogs
   // precedent); refusals (bad index, unknown log) ride the reply's `error`
   // field, still correlated -- never an uncorrelated guess.
@@ -311,7 +322,13 @@ export const S2C = {
   // a mid-socket RESET changes it and the server refuses the stale page with
   // code "epoch_moved"). A session that fits the window ships everything with
   // NONE of these fields; text fields are byte-identical to the
-  // pre-windowing wire (image entries ship as stubs).
+  // pre-windowing wire (image entries ship as stubs). A position view (C2S
+  // viewLog's `atIndex`) instead always carries `oldestIndex` (the FULL-LOG
+  // index of its oldest entry -- the base its rows are stamped with) and
+  // `hasOlder` for the sub-session walk, and no epochToken.
+  // `subSessions` (additive, both views, present only when the log has more
+  // than one): [{ start, end }] FULL-LOG ranges, the eras a RESET or a
+  // checkpoint compaction cut -- what the header's sub-session controls walk.
   LOG_VIEWED: "logViewed",
   // Notice that a cold log was deleted (and every client's row must prune):
   // the pre-existing targeted removal frame -- logRowRemoved carries rows

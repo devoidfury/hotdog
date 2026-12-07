@@ -1562,6 +1562,24 @@ body.logs-resizing .sidebar-header-resize {
     font-weight: 400;
 }
 
+/* Sub-session controls: the era stepper beside the id badge. Only the counter
+   is styled -- the arrows are the house .icon-btn -- and the whole group is
+   hidden whenever the log holds one era (the markup omits it). */
+.subsession-nav {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: 6px;
+}
+
+.subsession-count {
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+    min-width: 2.2em;
+    text-align: center;
+}
+
 /* The peek's explicit claim: the ONE action that turns the read-only view
    into an attach. Accent-styled so it reads as the decision it is. */
 .peek-takeover-btn {

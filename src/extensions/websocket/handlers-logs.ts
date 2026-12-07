@@ -24,6 +24,8 @@ import {
   LOG_LIST_WINDOW,
   MAX_LOG_LIST_PAGE,
   windowOlderThan,
+  subSessionStartAt,
+  wireSubSessions,
 } from "./history-window.ts";
 import { SessionRegistry } from "./session-registry.ts";
 import { registryArgDisplay, registryDisplay, registryHeaderKeys } from "./replay.ts";
@@ -486,12 +488,50 @@ export async function handleViewLog(ctx: RouteContext): Promise<void> {
     SessionRegistry.sendSafe(ws, { type: S2C.ERROR, message: `Log ${msg.logId} not found` });
     return;
   }
+  // Additive FULL-LOG position: the view becomes the SUB-SESSION holding that
+  // entry, windowed to END at it. Absent = today's epoch view, byte for byte.
+  // A full-log view attests no epochToken, so its client cannot page it
+  // epoch-relative -- the two spaces never mix.
+  const at = msg.atIndex;
+  if (at !== undefined && (typeof at !== "number" || !Number.isSafeInteger(at) || at < 0)) {
+    SessionRegistry.sendSafe(ws, {
+      type: S2C.ERROR,
+      message: `viewLog atIndex must be a non-negative integer index, got ${JSON.stringify(at)}.`,
+    });
+    return;
+  }
   // Awaited so the caller sees LOG_VIEWED/ERROR on return (real log read).
   // FULL read + epoch slice: identical entries to the epoch-default read,
   // but it also yields the epochStartIndex that rides the attestation as
   // epochToken (see history-window.ts -- loadOlder refuses a mismatch).
   await readSessionEntries(msg.logId as string, { full: true })
     .then((full) => {
+      const subSessions = wireSubSessions(full);
+      if (at !== undefined) {
+        if (at >= full.length) {
+          SessionRegistry.sendSafe(ws, {
+            type: S2C.ERROR,
+            message: `Entry ${at} is beyond log ${JSON.stringify(msg.logId)} (${full.length} entries).`,
+          });
+          return;
+        }
+        const start = subSessionStartAt(full, at);
+        const win = windowOlderThan(full.slice(start), at + 1 - start, HISTORY_WINDOW_MESSAGES);
+        const head = start + win.start;
+        SessionRegistry.sendSafe(ws, {
+          type: S2C.LOG_VIEWED,
+          logId: msg.logId,
+          entries: capViewedLogEntries(full.slice(head, at + 1), core?.toolRegistry, head),
+          // ALWAYS attested here (unlike the epoch view, where the pair rides
+          // only while older history exists): a position view's oldestIndex is
+          // the FULL-LOG base its rows are stamped with, whether or not the
+          // page happens to have anything older.
+          oldestIndex: head,
+          hasOlder: win.hasOlder,
+          ...(subSessions ? { subSessions } : {}),
+        });
+        return;
+      }
       const epochStart = epochStartIndex(full);
       const entries = full.slice(epochStart);
       // Lazy history: ship the TRAILING window of conversation messages,
@@ -513,11 +553,17 @@ export async function handleViewLog(ctx: RouteContext): Promise<void> {
         ...(win.hasOlder
           ? { oldestIndex: win.start, hasOlder: true, epochToken: epochStart }
           : {}),
+        ...(subSessions ? { subSessions } : {}),
       });
     })
     .catch((err: unknown) => {
       SessionRegistry.sendSafe(ws, errorFrame(err));
     });
+}
+
+/** An untrusted index field as a safe integer, or null when it is not one. */
+function safeIndex(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) ? value : null;
 }
 
 /**
@@ -553,10 +599,23 @@ export async function handleLoadOlder(ctx: RouteContext): Promise<void> {
     });
   };
   if (id === "") return refuse("loadOlder requires a logId or sessionId");
-  const olderThan = msg.olderThan;
-  if (typeof olderThan !== "number" || !Number.isFinite(olderThan) || !Number.isInteger(olderThan)) {
-    return refuse(`loadOlder olderThan must be an integer index, got ${JSON.stringify(olderThan)}.`);
+  // Two coordinate spaces, one seam. `atIndex` (a FULL-LOG position, see
+  // handleViewLog) REPLACES `olderThan` (epoch-relative) outright: a pane is
+  // in exactly one space, and a full-log page carries no epochToken to echo
+  // (an append-only coordinate needs no staleness guard).
+  const rawAt = msg.atIndex;
+  // -1 stands for "present but not an index": the guard below refuses it.
+  const atFull = rawAt === undefined ? undefined : safeIndex(rawAt) ?? -1;
+  if (atFull !== undefined && atFull <= 0) {
+    return refuse(`loadOlder atIndex must be a positive integer full-log index, got ${JSON.stringify(rawAt)}.`);
   }
+  const rawOlder = msg.olderThan;
+  const olderThan = rawOlder === undefined ? undefined : safeIndex(rawOlder);
+  if (rawAt === undefined && olderThan === null) {
+    return refuse(`loadOlder olderThan must be an integer index, got ${JSON.stringify(rawOlder)}.`);
+  }
+  // Only the epoch path reads it, and that path validated it above.
+  const upper = olderThan ?? 0;
   // Untrusted page size: sanitized here, again inside windowOlderThan.
   const pageSize =
     typeof msg.pageSize === "number" && Number.isInteger(msg.pageSize) && msg.pageSize > 0
@@ -571,6 +630,32 @@ export async function handleLoadOlder(ctx: RouteContext): Promise<void> {
   await readSessionEntries(id, { full: true })
     .then((full) => {
       if (full.length === 0) return refuse(`No readable log for ${JSON.stringify(id)}.`);
+      if (atFull !== undefined) {
+        if (atFull > full.length) {
+          return refuse(`atIndex ${atFull} is beyond log ${JSON.stringify(id)} (${full.length} entries).`);
+        }
+        // Bounded by the SUB-SESSION, not the log: paging older than the
+        // window head walks back inside the era the view was opened in and
+        // stops at its first entry, so a boundary is never crossed by scroll.
+        const start = subSessionStartAt(full, atFull);
+        if (atFull <= start) return refuse(`Nothing is older than index ${atFull} in this sub-session.`);
+        const page = windowOlderThan(full.slice(start), atFull - start, pageSize);
+        SessionRegistry.sendSafe(ws, {
+          type: S2C.LOAD_OLDER_RESULT,
+          requestId,
+          logId: id,
+          entries: capViewedLogEntries(
+            full.slice(start + page.start, atFull),
+            core?.toolRegistry,
+            start + page.start,
+          ),
+          // FULL-LOG index of the page's oldest entry: hand it back as the
+          // next request's atIndex.
+          oldestIndex: start + page.start,
+          hasOlder: page.hasOlder,
+        });
+        return;
+      }
       const epochStart = epochStartIndex(full);
       const entries = full.slice(epochStart);
       if (epochToken !== undefined && epochToken !== epochStart) {
@@ -582,13 +667,13 @@ export async function handleLoadOlder(ctx: RouteContext): Promise<void> {
           "epoch_moved",
         );
       }
-      if (olderThan <= 0) return refuse(`Nothing is older than index ${olderThan}.`);
-      if (olderThan > entries.length) {
-        return refuse(`olderThan ${olderThan} is beyond log ${JSON.stringify(id)} (${entries.length} entries).`);
+      if (upper <= 0) return refuse(`Nothing is older than index ${upper}.`);
+      if (upper > entries.length) {
+        return refuse(`olderThan ${upper} is beyond log ${JSON.stringify(id)} (${entries.length} entries).`);
       }
-      const page = windowOlderThan(entries, olderThan, pageSize);
+      const page = windowOlderThan(entries, upper, pageSize);
       const capped = capViewedLogEntries(
-        entries.slice(page.start, olderThan),
+        entries.slice(page.start, upper),
         core?.toolRegistry,
         // Stub coordinates count the FULL log (the cursor's space).
         epochStart + page.start,

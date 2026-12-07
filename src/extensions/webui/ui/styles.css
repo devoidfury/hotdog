@@ -3441,6 +3441,108 @@ body.logs-resizing .sidebar-header-resize {
     z-index: 20;
 }
 
+/* Queued-messages box: same anchor as the completion popup, one layer
+   below it (the popup owns the keystrokes while open; the box must not
+   fight it for the same space). */
+.queue-box {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 0;
+    right: 0;
+    max-height: 180px;
+    overflow-y: auto;
+    background: var(--bg-surface-4);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-lg);
+    z-index: 15;
+    padding: 6px 0;
+}
+
+.queue-box-title {
+    padding: 2px 12px 4px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+}
+
+.queue-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 3px 12px;
+    font-size: 0.9rem;
+}
+
+.queue-mode {
+    flex-shrink: 0;
+    font-size: 0.68rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    padding: 1px 6px;
+    border-radius: var(--radius-full);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+}
+
+.queue-mode-steer {
+    color: var(--accent);
+    border-color: var(--accent);
+}
+
+.queue-preview {
+    flex: 1;
+    min-width: 0;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.queue-row button {
+    flex-shrink: 0;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 0.85rem;
+    padding: 1px 4px;
+    border-radius: var(--radius);
+}
+
+.queue-row button:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.queue-row-editing {
+    gap: 6px;
+}
+
+.queue-edit-input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    border-bottom: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 0.9rem;
+    font-family: var(--font-sans);
+    outline: none;
+    padding: 2px 4px;
+}
+
+.queue-edit-input:focus {
+    border-bottom-color: var(--accent);
+}
+
+.queue-edit-save {
+    color: var(--accent) !important;
+}
+
 .completion-item {
     padding: 4px 12px;
     font-family: var(--font-mono);

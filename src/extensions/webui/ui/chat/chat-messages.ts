@@ -20,6 +20,7 @@ import type {
   ReadFileResultWire,
   FileOpResultWire,
   WorkspaceStatusRepoWire,
+  QueuedItemWire,
 } from "@extensions/websocket/protocol.ts";
 
 interface SessionCreatedMessage {
@@ -405,6 +406,26 @@ interface EditResendResultMessage {
   clientMessageId?: string;
 }
 
+/** Live queue view push (the composer queue box): the bus's addressable
+ *  items. `pending`/`preview` keep the CLI chip's steer-only meaning. */
+interface QueueUpdateMessage {
+  type: "queueUpdate";
+  sessionId?: string;
+  pending?: number;
+  preview?: string;
+  items?: QueuedItemWire[];
+}
+
+/** Correlated queueCancel/queueEdit reply: `ok`, or the honest `error`
+ *  (the item is no longer queued). */
+interface QueueOpResultMessage {
+  type: "queueOpResult";
+  sessionId?: string;
+  requestId?: number | string | null;
+  ok?: boolean;
+  error?: string;
+}
+
 interface QuestionMessage {
   type: "question";
   questions: {
@@ -588,6 +609,8 @@ export type ServerMessage =
   | CompactingMessage
   | CommandResultMessage
   | EditResendResultMessage
+  | QueueUpdateMessage
+  | QueueOpResultMessage
   | QuestionMessage
   | QuestionAnsweredMessage
   | TaskListMessage

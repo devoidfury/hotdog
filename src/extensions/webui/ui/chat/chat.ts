@@ -37,6 +37,7 @@ import {
   type SubSessionRange,
 } from "./chat-view-state.ts";
 import { questionHeld, questionAnswered } from "../notify.ts";
+import { ingestQueue } from "../composer/queue-box.tsx";
 import type {
   UploadFileWire,
   TaskInfoWire,
@@ -286,6 +287,12 @@ export interface ChatController {
    * click refuses visibly (an honest system row) and sends nothing.
    */
   editResend: (clientMessageId: string, content: string) => boolean;
+  /** Cancel ONE queued item (queue box): C2S queueCancel, correlated by
+   *  requestId; the pushed queueUpdate frames re-attest the view. */
+  queueCancel: (id: string) => void;
+  /** Replace ONE queued item's content in place (queue box): C2S queueEdit,
+   *  same correlation and re-attestation. */
+  queueEdit: (id: string, content: string) => void;
   cancel: () => void;
   /** Flip the attached session's exec-fence policy (header strip toggle). */
   setExecFencePolicy: (policy: "off" | "probe") => void;
@@ -1366,6 +1373,26 @@ export function createChat({
         messageList?.setRequestPending(true);
         return;
       }
+      case "queueUpdate": {
+        // The composer queue box's live view. Session-scoped -- a leaked
+        // orphan channel must not paint another session's queue -- except
+        // before the atom is set (the attach's own re-attestation must
+        // land; channel scoping already limits frames to one session).
+        const sid = (data as { sessionId?: string }).sessionId;
+        const current = sessionIdAtom();
+        if (current !== null && sid !== current) return;
+        ingestQueue(data.items);
+        return;
+      }
+      case "queueOpResult": {
+        // Cancel/edit verdict: an ok needs no row (the next queueUpdate
+        // re-attests the view); a refusal lands as the honest system line.
+        if (data.ok) return;
+        messageList?.handleSystemMessage({
+          content: typeof data.error === "string" ? data.error : "The queue action was refused.",
+        });
+        return;
+      }
     }
 
     // The echo is the outbox ack. Settle it keyed by the frame's session,
@@ -1853,6 +1880,21 @@ export function createChat({
     messageList?.setRequestPending(false);
   }
 
+  // Queue ops (the composer queue box): fire-and-forget C2S frames, the
+  // verdict and the re-attested view both ride the server's pushes
+  // (queueOpResult refusal / queueUpdate). No optimistic row mutation.
+  let queueReqSeq = 0;
+  function queueCancel(id: string): void {
+    const sid = sessionIdAtom();
+    if (!sid || !id) return;
+    send({ type: "queueCancel", sessionId: sid, id, requestId: ++queueReqSeq });
+  }
+  function queueEdit(id: string, content: string): void {
+    const sid = sessionIdAtom();
+    if (!sid || !id) return;
+    send({ type: "queueEdit", sessionId: sid, id, content, requestId: ++queueReqSeq });
+  }
+
   /**
    * Flip the ATTACHED session's runtime exec-fence policy (the header strip's
    * toggle). Deliberately NOT optimistic like cancel(): the strip repaints
@@ -1875,6 +1917,9 @@ export function createChat({
     sessionIdAtom(sessionId);
     // Per-session truth: the new session's frames re-attest the cost line.
     sessionCostAtom(null);
+    // The queue box shows ONE session's queue: the new session's first
+    // queueUpdate re-attests it (an empty queue simply never pushes).
+    ingestQueue([]);
     messageList?.clear();
     workingAtom(sessionWorkingMap.get(sessionId) ?? false);
     listSessions(); // Refresh sidebar highlight
@@ -1987,6 +2032,7 @@ export function createChat({
     refreshEditAffordances();
     sessionIdAtom(sessionId);
     sessionCostAtom(null); // same per-session rule as switchSession
+    ingestQueue([]); // same per-session rule as switchSession
     // A delta replay only sends the tail the transcript does not already
     // hold (it ends exactly at the attach cursor): clearing would lose the
     // prefix. Full replays always clear first.
@@ -2329,6 +2375,8 @@ export function createChat({
     sendMessage,
     sendSlashCommand,
     editResend,
+    queueCancel,
+    queueEdit,
     cancel,
     setExecFencePolicy,
     createSession,

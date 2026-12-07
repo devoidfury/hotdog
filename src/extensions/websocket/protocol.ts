@@ -44,6 +44,17 @@ export const C2S = {
   // refusal cuts nothing and sends nothing, carrying the resolver's honest
   // text verbatim (correlated back with EDIT_RESEND_RESULT by requestId).
   EDIT_RESEND: "editResend",
+  // Queue cancel/edit (the webui queue box, but the capability is core:
+  // MessageBus.cancelQueued/editQueued address items by their queue-view id).
+  // { type, sessionId, id, requestId }; QUEUE_EDIT additionally carries
+  // `content`, the replacement text (empty-after-trim refuses, nothing
+  // replaced). The id must still name a QUEUED item
+  // (a pending steer or an unstarted turn); once an item is dequeued into a
+  // running turn or delivered to the model, both refuse with the honest
+  // "no longer queued" text -- Stop/interrupt covers in-flight turns.
+  // Correlated back with QUEUE_OP_RESULT by requestId.
+  QUEUE_CANCEL: "queueCancel",
+  QUEUE_EDIT: "queueEdit",
   CANCEL: "cancel",
   QUESTION_ANSWER: "questionAnswer",
   COMMAND: "command",
@@ -469,6 +480,17 @@ export const S2C = {
   // moved on the server.
   EDIT_RESEND_RESULT: "editResendResult",
 
+  // Queue view push (per attached session; the bus's QUEUE_UPDATE event):
+  // { type, sessionId, pending, preview, items }. `pending`/`preview` keep
+  // the CLI chip's steer-only meaning; `items` is the full addressable view
+  // the queue box renders. Live-only: never persisted, never replayed.
+  QUEUE_UPDATE: "queueUpdate",
+  // Queue cancel/edit reply (requesting socket only; see C2S.QUEUE_CANCEL /
+  // C2S.QUEUE_EDIT): { type, sessionId, requestId, ok, error? }. The pushed
+  // queueUpdate frames re-attest the view either way; the reply only carries
+  // the honest refusal text.
+  QUEUE_OP_RESULT: "queueOpResult",
+
   // Connection management
   ERROR: "error",
 } as const;
@@ -676,6 +698,18 @@ export interface UploadFileWire {
   mimeType?: string;
   /** Base64 payload (raw bytes, no data: prefix). */
   data: string;
+}
+
+// ── Queue view (S2C QUEUE_UPDATE / C2S QUEUE_CANCEL / C2S QUEUE_EDIT) ──────
+
+/** One queued item in the queueUpdate frame: the bus's addressable view
+ *  (mirrors core QueuedItemView). `mode` tells the user WHERE the item goes
+ *  next -- "steer": injected into the running turn; "turn": waits for a
+ *  run-loop slot. */
+export interface QueuedItemWire {
+  id: string;
+  mode: "steer" | "turn";
+  text: string;
 }
 
 // ── Voice transcription on C2S TRANSCRIBE ───────────────────────────────────

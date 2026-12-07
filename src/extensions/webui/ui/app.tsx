@@ -216,6 +216,7 @@ import {
   viewedWorkerTask,
 } from "./composer/composer.ts";
 import { CommandPalette, closePalette, onSearchFilesReply, openPalette, paletteAtom, setQuickFileOpener } from "./composer/palette.tsx";
+import { QueuedBox, queueAtom } from "./composer/queue-box.tsx";
 import { registerFileLinkClicks } from "./chat/file-links.ts";
 import {
   buildSessionHash,
@@ -1075,6 +1076,7 @@ function App() {
               {/* Ctrl+K palette (composer/palette.tsx). Never on login: a
                   mounted-while-inert overlay would steal the form's focus. */}
               {screen === "login" ? null : <CommandPalette />}
+              {screen === "login" ? null : <QueuedBox />}
               <div id="attachment-chips" className="attachment-chips">
                 {attachments.map((a) => (
                   <span key={a.id} className="attachment-chip" title={a.name}>
@@ -1607,6 +1609,7 @@ async function init(): Promise<void> {
     ...searchAtoms,
     ...layoutAtoms,
     ...composerAtoms,
+    queueAtom,
     sessionCostAtom,
     nowAtom,
     copyFlashAtom,

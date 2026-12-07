@@ -198,6 +198,21 @@ export async function attachLiveSession(
     ? registry.getTaskManager()?.taskWorkingForAgentSession(sessionId) ?? false
     : registry.getSessionManager().isSessionRunning(sessionId);
   SessionRegistry.sendSafe(ws, { type: S2C.SESSION_STATE, sessionId, key: "working", value: isRunning });
+  // The queue view re-attests with it: a socket attaching mid-run must not
+  // show an empty queue box until the NEXT queue change lands. Worker rows
+  // have no bus (nothing to re-attest).
+  const attachBus = workerRow ? undefined : registry.getSessionManager().getBus(sessionId);
+  if (attachBus) {
+    const view = attachBus.queueView();
+    const firstSteer = view.find((i) => i.mode === "steer");
+    SessionRegistry.sendSafe(ws, {
+      type: S2C.QUEUE_UPDATE,
+      sessionId,
+      pending: view.filter((i) => i.mode === "steer").length,
+      preview: firstSteer?.text ?? "",
+      items: view,
+    });
+  }
   replayPendingQuestion(bridge, sessionId, ws);
   // Awaited: the rebuilt-lineage read is I/O (once-cached), and the snapshot
   // is the last frame of the attach burst.

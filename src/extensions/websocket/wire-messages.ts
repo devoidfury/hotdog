@@ -617,11 +617,20 @@ export function toS2CMessage(
       };
     case OUTPUT_EVENT.SESSION_STATE:
       return { type: S2C.SESSION_STATE, sessionId, key: event.key, value: event.value };
+    case OUTPUT_EVENT.QUEUE_UPDATE:
+      // Live-only queue view: never persisted, never replayed.
+      return {
+        type: S2C.QUEUE_UPDATE,
+        sessionId,
+        pending: event.pending,
+        preview: event.preview,
+        items: event.items,
+      };
     default:
       // Frame-only events stay off the wire; write() drops what maps to null.
-      // queue_update (the live chip) and approval (the verdict journal, which
-      // rides the session log instead) are the frame-only pair; the tool-call
-      // delta does ride now, as the live-only `streamingToolCall` frame above.
+      // approval (the verdict journal, which rides the session log instead)
+      // is the remaining frame-only event; the tool-call delta and the queue
+      // view ride as live-only frames above.
       return null;
   }
 }

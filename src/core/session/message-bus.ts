@@ -1,5 +1,5 @@
 import { formatError, isExpectedError, LlmError } from "../error.ts";
-import { OUTPUT_EVENT, OutputEvent } from "../context/output.ts";
+import { OUTPUT_EVENT, OutputEvent, type QueuedItemView } from "../context/output.ts";
 import { contentToText, type ImageAttachment, type Message, type MessageSource } from "../context/message.ts";
 import { repairToolCalls } from "../context/repair.ts";
 import { HOOKS } from "../hooks.ts";
@@ -42,8 +42,17 @@ export interface MessageBusAgent {
   steer?(
     content: string | Array<Record<string, unknown>>,
     onDelivered?: () => void,
-    opts?: { source?: MessageSource; clientMessageId?: string },
+    opts?: { source?: MessageSource; clientMessageId?: string; id?: string },
   ): void;
+  /**
+   * Addressed steering removal (queue cancel): takes ONE item out of the
+   * agent's steering queue by its bus-assigned id. False when the item is
+   * not there (not handed off yet, or already drained into context).
+   */
+  removeSteering?(id: string): boolean;
+  /** Addressed steering edit (queue edit): replaces ONE item's content in
+   * place, position kept. False under the same conditions as removeSteering. */
+  editSteering?(id: string, content: string | Array<Record<string, unknown>>): boolean;
   /**
    * Take steering items the agent's run never drained (present on the real
    * Agent). The bus re-queues them as normal turns after every run so a
@@ -77,6 +86,9 @@ export interface MessageBusAgent {
  * (webui uploads; INPUT-transform images override them).
  */
 export interface BusQueueItem {
+  /** Bus-assigned identity (cancel/edit address); absent only on items
+   *  injected through the `queue` setter, which are therefore unaddressable. */
+  id?: string;
   content: string | Array<Record<string, unknown>>;
   source?: MessageSource;
   images?: ImageAttachment[];
@@ -97,6 +109,15 @@ export interface BusQueueItem {
 
 export interface Sink {
   emit(event: OutputEvent): void;
+}
+
+/** One pending steering item: addressable by `id`; `text` is the full
+ *  text (structured content flattened). */
+interface SteerEntry {
+  id: string;
+  text: string;
+  canceled?: boolean;
+  edited?: string;
 }
 
 /**
@@ -157,8 +178,10 @@ export class MessageBus {
   // idle steer() hands straight to the queue, or immediately when the input
   // pipeline handles/drops it. Removal is by entry handle, not FIFO shift:
   // pipeline-handled items never reach steer(), so settle order can differ
-  // from push order.
-  #pendingSteers: Array<{ preview: string }> = [];
+  // from push order. `canceled`/`edited` carry a cancel/edit that landed
+  // while the item's INPUT pipeline was in flight: the delivery boundary
+  // checks them before handing off (see #deliverSteering).
+  #pendingSteers: SteerEntry[] = [];
   readonly #lanes: TurnLanes | null;
   // Active lane wait (null when not waiting). cancel()/interrupt() abort it so
   // a lane-blocked turn unwinds without leaking the slot it might land on.
@@ -179,6 +202,13 @@ export class MessageBus {
     this.#waiter = null;
   }
 
+  /** Monotonic per-bus queue-item id (cancel/edit addressing; in-memory only,
+   *  never persisted -- a replayed log re-mints its own ids). */
+  #queueSeq = 0;
+  #nextQueueId(): string {
+    return `q${++this.#queueSeq}`;
+  }
+
   enqueue(
     content: string | Array<Record<string, unknown>>,
     opts?: { source?: MessageSource; steering?: boolean; images?: ImageAttachment[]; continuation?: boolean; piped?: boolean; clientMessageId?: string },
@@ -196,7 +226,8 @@ export class MessageBus {
     // normal turn WITHOUT re-running the pipeline; a second pass would
     // double-transform (file-attachment expands twice, etc.).
     if (opts?.piped) {
-      this.#queue.push({ content: clean, source: opts?.source, piped: true, ...(opts?.clientMessageId !== undefined ? { clientMessageId: opts.clientMessageId } : {}) });
+      this.#queue.push({ id: this.#nextQueueId(), content: clean, source: opts?.source, piped: true, ...(opts?.clientMessageId !== undefined ? { clientMessageId: opts.clientMessageId } : {}) });
+      this.#emitQueueUpdate();
       this._wakeWaiter();
       return;
     }
@@ -207,7 +238,8 @@ export class MessageBus {
       // The chain preserves submission order across async pipelines.
       // Items carrying images never take this path: steering has no images
       // seam, so they queue and ride the next Agent.run instead of being dropped.
-      const entry = { preview: typeof clean === "string" ? clean : "" };
+      const text = typeof clean === "string" ? clean : contentToText(clean);
+      const entry: SteerEntry = { id: this.#nextQueueId(), text };
       this.#pendingSteers.push(entry);
       this.#emitQueueUpdate();
       this.#steerChain = this.#steerChain.then(() =>
@@ -215,7 +247,8 @@ export class MessageBus {
       );
       return;
     }
-    this.#queue.push({ content: clean, source: opts?.source, images: opts?.images, ...(opts?.clientMessageId !== undefined ? { clientMessageId: opts.clientMessageId } : {}) });
+    this.#queue.push({ id: this.#nextQueueId(), content: clean, source: opts?.source, images: opts?.images, ...(opts?.clientMessageId !== undefined ? { clientMessageId: opts.clientMessageId } : {}) });
+    this.#emitQueueUpdate();
     this._wakeWaiter();
   }
 
@@ -238,6 +271,7 @@ export class MessageBus {
     // (the queue is cleared), but the run loop stays alive.
     this.#laneWaitAbort?.abort();
     this.#queue = [];
+    this.#emitQueueUpdate();
     this._wakeWaiter();
   }
 
@@ -276,6 +310,72 @@ export class MessageBus {
   /** @internal Raw queue items (parts + provenance), for testing. */
   get queueItems(): BusQueueItem[] {
     return this.#queue;
+  }
+
+  /**
+   * The visible queue: pending steers (soonest to reach the model) then
+   * queued turns, each addressable by id. Continuations are excluded --
+   * they carry no user message and nothing to cancel or edit.
+   */
+  queueView(): QueuedItemView[] {
+    const steers: QueuedItemView[] = this.#pendingSteers.map((e) => ({ id: e.id, mode: "steer", text: e.text }));
+    const turns: QueuedItemView[] = [];
+    for (const item of this.#queue) {
+      if (item.continuation === true || item.id === undefined) continue;
+      turns.push({ id: item.id, mode: "turn", text: contentToText(item.content) });
+    }
+    return [...steers, ...turns];
+  }
+
+  /**
+   * Remove ONE queued item (turn or pending steer) by its queue-view id.
+   * False when the id addresses nothing still queued: already dequeued into
+   * a running turn, delivered to the model, or never existed -- the caller
+   * reports that honestly rather than guessing. A steer whose INPUT pipeline
+   * is in flight is suppressed at the delivery boundary (see #deliverSteering);
+   * one already handed to the agent leaves the agent's steering queue too,
+   * so a "true" never means "removed from the chip but still coming".
+   */
+  cancelQueued(id: string): boolean {
+    const qi = this.#queue.findIndex((item) => item.id === id);
+    if (qi >= 0) {
+      this.#queue.splice(qi, 1);
+      this.#emitQueueUpdate();
+      return true;
+    }
+    const entry = this.#pendingSteers.find((e) => e.id === id);
+    if (!entry) return false;
+    entry.canceled = true;
+    this.agent?.removeSteering?.(id);
+    this.#settleSteer(entry);
+    return true;
+  }
+
+  /**
+   * Replace ONE queued item's content in place (position kept): a steer still
+   * in the delivery chain takes the new text through its INPUT pipeline (or
+   * verbatim if the pipeline is already in flight -- see #deliverSteering);
+   * one already in the agent's steering queue is edited in the agent; a queued
+   * turn has its content swapped where it sits. False under cancelQueued's
+   * "addresses nothing still queued" rule. Images on the item ride along:
+   * the edit replaces the TEXT, not the attachments.
+   */
+  editQueued(id: string, content: string): boolean {
+    const item = this.#queue.find((i) => i.id === id);
+    if (item) {
+      item.content = content;
+      this.#emitQueueUpdate();
+      return true;
+    }
+    const entry = this.#pendingSteers.find((e) => e.id === id);
+    if (!entry) return false;
+    if (!this.agent?.editSteering?.(id, content)) {
+      // Not (yet) in the agent's steering queue: the chain applies it.
+      entry.edited = content;
+    }
+    entry.text = content;
+    this.#emitQueueUpdate();
+    return true;
   }
   set queue(v: Array<string | BusQueueItem>) {
     this.#queue = v.map((item) => (typeof item === "string" ? { content: item } : item));
@@ -356,7 +456,11 @@ export class MessageBus {
     while (true) {
       while (this.#queue.length > 0) {
         if (signal.aborted && !drain) break;
-        yield this.#queue.shift()!;
+        const item = this.#queue.shift()!;
+        // The dequeued item left the visible queue here, before its turn runs:
+        // the view (and the wire's box) must re-attest at the same moment.
+        this.#emitQueueUpdate();
+        yield item;
       }
 
       if (signal.aborted) {
@@ -470,24 +574,45 @@ export class MessageBus {
   async #deliverSteering(
     agent: MessageBusAgent,
     content: string | Array<Record<string, unknown>>,
-    entry: { preview: string },
+    entry: SteerEntry,
     source: MessageSource | undefined,
     clientMessageId?: string,
   ): Promise<void> {
     try {
-      const piped = await this.#runInputPipeline(agent, content, source);
+      if (entry.canceled) {
+        this.#settleSteer(entry);
+        return;
+      }
+      const pipedSource = entry.edited ?? content;
+      const piped = await this.#runInputPipeline(agent, pipedSource, source);
       if (piped.handled) {
         // Never reaches the agent: the pipeline consumed it (slash command),
         // so it is settled immediately.
         this.#settleSteer(entry);
         return;
       }
+      // Cancel/edit checkpoints at the delivery boundary: a cancel that
+      // landed during the pipeline suppresses the handoff; an edit that
+      // landed DURING it replaces the content VERBATIM -- the pipeline ran
+      // on the pre-edit text, and re-piping would race any further edit
+      // (a user's explicit replacement is the latest intent; the transform
+      // pass is the one thing it skips). An edit that landed BEFORE the
+      // pipeline started was already piped as `pipedSource` above.
+      if (entry.canceled) {
+        this.#settleSteer(entry);
+        return;
+      }
+      const delivered =
+        entry.edited !== undefined && entry.edited !== pipedSource ? entry.edited : piped.content;
       // The chip stays pending until the model actually sees the message --
       // #prepareIteration fires this callback when it appends the item to
       // context -- NOT when steer() accepts the push. Acceptance can lead
       // injection by a whole LLM call or tool run, and that gap is exactly
       // the window the chip exists to cover.
-      agent.steer!(piped.content, () => this.#settleSteer(entry), clientMessageId !== undefined ? { clientMessageId } : undefined);
+      agent.steer!(delivered, () => this.#settleSteer(entry), {
+        id: entry.id,
+        ...(clientMessageId !== undefined ? { clientMessageId } : {}),
+      });
     } catch (e: unknown) {
       this.#sink.emit({
         type: OUTPUT_EVENT.COMMAND_RESULT,
@@ -498,18 +623,19 @@ export class MessageBus {
   }
 
   /** Settles one steering entry (injected, pipeline-handled, or errored): chip updates. */
-  #settleSteer(entry: { preview: string }): void {
+  #settleSteer(entry: SteerEntry): void {
     const i = this.#pendingSteers.indexOf(entry);
     if (i >= 0) this.#pendingSteers.splice(i, 1);
     this.#emitQueueUpdate();
   }
 
-  /** Steer-default chip signal: pending count + first pending preview. */
+  /** pending/preview stay steer-only (the CLI chip's contract); items is the full view. */
   #emitQueueUpdate(): void {
     this.#sink.emit({
       type: OUTPUT_EVENT.QUEUE_UPDATE,
       pending: this.#pendingSteers.length,
-      preview: this.#pendingSteers[0]?.preview ?? "",
+      preview: this.#pendingSteers[0]?.text ?? "",
+      items: this.queueView(),
     });
   }
 

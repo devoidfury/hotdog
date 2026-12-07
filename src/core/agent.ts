@@ -260,6 +260,8 @@ export class Agent implements AgentLike {
     onDelivered?: () => void;
     /** Provenance of the queued item; defaults to "user". "harness" appends a trusted harness message. */
     source?: MessageSource;
+    /** Bus-assigned queue id (queue cancel/edit addressing); absent for direct steer() callers. */
+    id?: string;
     /** Webui idempotency id, echoed on the user_message; absent = today's shape. */
     clientMessageId?: string;
   }>;
@@ -542,7 +544,7 @@ export class Agent implements AgentLike {
   steer(
     content: string | Array<Record<string, unknown>>,
     onDelivered?: () => void,
-    opts?: { source?: MessageSource; clientMessageId?: string },
+    opts?: { source?: MessageSource; clientMessageId?: string; id?: string },
   ): void {
     // Idle handoff: with no run in flight there is no #drainSteering to
     // drain this item, and a parked item would only surface when some future
@@ -564,8 +566,32 @@ export class Agent implements AgentLike {
       content,
       onDelivered,
       source: opts?.source,
+      ...(opts?.id !== undefined ? { id: opts.id } : {}),
       ...(opts?.clientMessageId !== undefined ? { clientMessageId: opts.clientMessageId } : {}),
     });
+  }
+
+  /**
+   * Remove ONE steering item by its bus-assigned id (queue cancel). False
+   * when the id matches nothing parked here: the item was never handed off,
+   * already drained into context, or belongs to another producer.
+   */
+  removeSteering(id: string): boolean {
+    const i = this.steeringQueue.findIndex((item) => item.id === id);
+    if (i < 0) return false;
+    this.steeringQueue.splice(i, 1);
+    return true;
+  }
+
+  /**
+   * Replace ONE steering item's content in place, position kept (queue
+   * edit). Same addressing rule as removeSteering.
+   */
+  editSteering(id: string, content: string | Array<Record<string, unknown>>): boolean {
+    const item = this.steeringQueue.find((it) => it.id === id);
+    if (!item) return false;
+    item.content = content;
+    return true;
   }
 
   /**

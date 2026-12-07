@@ -136,16 +136,22 @@ describe("MessageBus steering (enqueue with steering: true)", () => {
 
     const updates = () =>
       sink._emitted.filter((e) => (e as { type: number }).type === OUTPUT_EVENT.QUEUE_UPDATE);
-    // Both accepted, first pending previewed for the chip.
+    // Both accepted, first pending previewed for the chip; the view carries
+    // every pending steer, addressable by its bus id.
     expect(updates()).toContainEqual({
       type: OUTPUT_EVENT.QUEUE_UPDATE,
       pending: 1,
       preview: "make it purple",
+      items: [{ id: "q1", mode: "steer", text: "make it purple" }],
     });
     expect(updates()).toContainEqual({
       type: OUTPUT_EVENT.QUEUE_UPDATE,
       pending: 2,
       preview: "make it purple",
+      items: [
+        { id: "q1", mode: "steer", text: "make it purple" },
+        { id: "q2", mode: "steer", text: "and shorter" },
+      ],
     });
 
     release();
@@ -158,6 +164,10 @@ describe("MessageBus steering (enqueue with steering: true)", () => {
       type: OUTPUT_EVENT.QUEUE_UPDATE,
       pending: 2,
       preview: "make it purple",
+      items: [
+        { id: "q1", mode: "steer", text: "make it purple" },
+        { id: "q2", mode: "steer", text: "and shorter" },
+      ],
     });
 
     // #prepareIteration drains FIFO: each context append settles its entry.
@@ -166,22 +176,35 @@ describe("MessageBus steering (enqueue with steering: true)", () => {
       type: OUTPUT_EVENT.QUEUE_UPDATE,
       pending: 1,
       preview: "and shorter",
+      items: [{ id: "q2", mode: "steer", text: "and shorter" }],
     });
     accepted[1]?.settle();
     expect(updates()[updates().length - 1]).toEqual({
       type: OUTPUT_EVENT.QUEUE_UPDATE,
       pending: 0,
       preview: "",
+      items: [],
     });
   });
 
-  it("emits no QUEUE_UPDATE when a steering submit falls back to the normal queue", () => {
+  it("emits a queue-view update when a steering submit falls back to the normal queue", () => {
+    // The event's contract grew from "steer chip changed" to "the visible
+    // queue changed": pending/preview keep their steer-only meaning (0/""
+    // here), but the queued turn itself must be in the view -- the box's
+    // reason to exist.
     const sink = createMockSink();
     const bus = new MessageBus({ sessionManager: createMockSessionManager(), sink });
     bus.enqueue("idle steer", { steering: true }); // idle: plain queue, no chip
     expect(
       sink._emitted.filter((e) => (e as { type: number }).type === OUTPUT_EVENT.QUEUE_UPDATE),
-    ).toEqual([]);
+    ).toEqual([
+      {
+        type: OUTPUT_EVENT.QUEUE_UPDATE,
+        pending: 0,
+        preview: "",
+        items: [{ id: "q1", mode: "turn", text: "idle steer" }],
+      },
+    ]);
   });
 
   it("runs steering through the INPUT pipeline, like any other input", async () => {
@@ -300,6 +323,9 @@ describe("MessageBus steering (enqueue with steering: true)", () => {
       type: OUTPUT_EVENT.QUEUE_UPDATE,
       pending: 0,
       preview: "",
+      // The handoff turn dequeued by the time the check runs: the view is
+      // empty again (items rides every event now; see QueueUpdateEvent).
+      items: [],
     });
 
     bus.cancel();

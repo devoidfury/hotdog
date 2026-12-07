@@ -71,7 +71,7 @@ One session per connection in v1; `hello` names it. Multi-attach (`/attach`) rid
 | `task_progress` | `taskId`, `status`, `message?` |
 | `question` | `questions` -- display only; answer via the paired `ask` record |
 | `approval` | `toolCallId`, `tool`, `targets` (bounded echoes), `provenance`, `verdict` (`allow`/`deny`), `scope?` (`once`/`session`/`persisted`), `reason` -- one verdict from the approval gate, joined to its `question` event by `toolCallId`; durable where the session log is on (the `approval` record), a live trail otherwise |
-| `queue_update` | `pending`, `preview` -- live-only queue chip state |
+| `queue_update` | `pending`, `preview` (steer-only chip state), `items` (the full addressable queue view: `{id, mode: "steer"\|"turn", text}`) -- live-only |
 | `stream_reset` | `{}` (streaming buffer invalidated) |
 
 An unmapped type surfaces as `event: "unknown"` with the raw number in `t` rather than being dropped.

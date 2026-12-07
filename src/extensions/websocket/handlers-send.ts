@@ -139,3 +139,53 @@ export function handleCancel(ctx: RouteContext): void {
     "the delegating manager's run was cancelled",
   );
 }
+// Queue cancel/edit (the webui queue box's two affordances). The capability
+// is core (MessageBus.cancelQueued/editQueued); this is only the wire face:
+// validate the frame, call the bus, answer correlated by requestId. The
+// pushed queueUpdate frames re-attest the view on every change either way,
+// so the reply's only job is the honest refusal text.
+const QUEUE_ITEM_GONE =
+  "That message is no longer queued -- it may have already started. Stop/interrupt covers in-flight turns.";
+
+export function handleQueueCancel(ctx: RouteContext): void {
+  const { ws, msg, registry } = ctx;
+  const sid = typeof msg.sessionId === "string" ? msg.sessionId : "";
+  const id = typeof msg.id === "string" ? msg.id : "";
+  const requestId = msg.requestId ?? null;
+  if (!sid || !id) return;
+  const ok = registry.getSessionManager().getBus(sid)?.cancelQueued(id) ?? false;
+  SessionRegistry.sendSafe(ws, {
+    type: S2C.QUEUE_OP_RESULT,
+    sessionId: sid,
+    requestId,
+    ok,
+    ...(ok ? {} : { error: QUEUE_ITEM_GONE }),
+  });
+}
+
+export function handleQueueEdit(ctx: RouteContext): void {
+  const { ws, msg, registry } = ctx;
+  const sid = typeof msg.sessionId === "string" ? msg.sessionId : "";
+  const id = typeof msg.id === "string" ? msg.id : "";
+  const content = typeof msg.content === "string" ? msg.content : "";
+  const requestId = msg.requestId ?? null;
+  if (!sid || !id) return;
+  if (content.trim() === "") {
+    SessionRegistry.sendSafe(ws, {
+      type: S2C.QUEUE_OP_RESULT,
+      sessionId: sid,
+      requestId,
+      ok: false,
+      error: "Nothing to edit: the replacement is empty.",
+    });
+    return;
+  }
+  const ok = registry.getSessionManager().getBus(sid)?.editQueued(id, content) ?? false;
+  SessionRegistry.sendSafe(ws, {
+    type: S2C.QUEUE_OP_RESULT,
+    sessionId: sid,
+    requestId,
+    ok,
+    ...(ok ? {} : { error: QUEUE_ITEM_GONE }),
+  });
+}

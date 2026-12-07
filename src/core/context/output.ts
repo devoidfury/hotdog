@@ -183,15 +183,28 @@ export interface SystemMessageEvent {
 }
 
 /**
- * Pending mid-run steering count (steer-default): emitted by the bus on a steering enqueue and on chain drain.
- * Frame content for the split renderer's queue chip -- NOT printable output: the base sink ignores it
- * (no switch case) and WebSocket drops it (maps to null in toS2CMessage), so no wire protocol is added.
+ * Queue-view change: emitted by the bus whenever the visible queue (queued
+ * turns + pending steers) gains, loses, or replaces an item.
+ * `pending`/`preview` keep the steer-chip meaning (split renderer's queue
+ * chip); `items` is the full addressable view the webui's queue box renders.
+ * Base sink ignores it (no switch case); the websocket rides it as the
+ * `queueUpdate` frame (live-only: never persisted, never replayed).
  */
 export interface QueueUpdateEvent {
   type: typeof OUTPUT_EVENT.QUEUE_UPDATE;
   pending: number;
-  /** The first pending item's text ("" for structured content). */
+  /** The first pending steer's text (structured content flattened). */
   preview: string;
+  /** Every queued item, addressable by id for cancel/edit (continuations excluded). */
+  items: QueuedItemView[];
+}
+
+/** One addressable queued item in the bus's queue view. */
+export interface QueuedItemView {
+  id: string;
+  /** "steer": waiting to be injected into the running turn; "turn": waiting for a run-loop slot. */
+  mode: "steer" | "turn";
+  text: string;
 }
 
 /**
@@ -199,7 +212,7 @@ export interface QueueUpdateEvent {
  * Frame content for the split renderer's in-flight row -- NOT printable output:
  * the base sink ignores it (no switch case). WebSocket rides it as the live-only
  * `streamingToolCall` preview frame (see s2cStreamingToolCall in the websocket
- * extension); QUEUE_UPDATE is the remaining frame-only event that stays off the wire.
+ * extension); QUEUE_UPDATE rides as the live-only `queueUpdate` frame too.
  * `args` carries raw text that is usually NOT valid JSON yet;
  * sinks present it as-is (the summarizer's unparseable passthrough is the fallback).
  * Live-only: never persisted, never replayed.

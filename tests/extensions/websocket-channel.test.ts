@@ -493,7 +493,7 @@ describe("WebSocketChannel - write()", () => {
     expect(broadcastCallback).toHaveBeenCalledWith(msg);
   });
 
-  it("drops the remaining frame-only event (QUEUE_UPDATE) and maps the tool-call delta live", () => {
+  it("maps the queue view live (QUEUE_UPDATE) and the tool-call delta live", () => {
     let savedHandler: ((event: OutputEvent) => void) | null = null;
     const sm = createMockSessionManager({
       onSessionEvents: mock((_sessionId, handler) => {
@@ -504,13 +504,24 @@ describe("WebSocketChannel - write()", () => {
     const ws = createMockWs();
     new WebSocketChannel({ sessionManager: sm, ws, sessionId: "session-1" });
 
-    savedHandler!({ type: OUTPUT_EVENT.QUEUE_UPDATE, pending: 1, preview: "steer" });
-    expect((ws as any)._sentMessages).toEqual([]);
+    savedHandler!({
+      type: OUTPUT_EVENT.QUEUE_UPDATE,
+      pending: 1,
+      preview: "steer",
+      items: [{ id: "q1", mode: "steer", text: "steer" }],
+    });
+    expect(JSON.parse((ws as any)._sentMessages[0])).toEqual({
+      type: S2C.QUEUE_UPDATE,
+      sessionId: "session-1",
+      pending: 1,
+      preview: "steer",
+      items: [{ id: "q1", mode: "steer", text: "steer" }],
+    });
 
-    // The tool-call delta DOES ride now: the live-only `streamingToolCall`
+    // The tool-call delta DOES ride too: the live-only `streamingToolCall`
     // preview frame (nothing persists or replays it).
     savedHandler!({ type: OUTPUT_EVENT.TOOL_CALL_DELTA, index: 0, name: "bash", args: '{"comm' });
-    const msg = JSON.parse((ws as any)._sentMessages[0]);
+    const msg = JSON.parse((ws as any)._sentMessages[1]);
     expect(msg.type).toBe(S2C.STREAMING_TOOL_CALL);
     expect(msg).toEqual({
       type: S2C.STREAMING_TOOL_CALL,

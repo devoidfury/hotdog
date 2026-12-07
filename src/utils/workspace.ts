@@ -183,11 +183,32 @@ function componentToRegex(component: string): RegExp {
 }
 
 /**
+ * Compiled component regexes, keyed by the RULE STRING -- never by component or
+ * by path. Deny checking is the hottest path in the product (every resolveSafe
+ * and every entry of a workspace walk pays one compile per rule per component
+ * list), and recompiling was over half of a 20k-entry scan. Every rule the
+ * product evaluates comes from config, so the key set is config-bounded; the
+ * cap is for callers that pass something else, and clearing at the limit costs
+ * one recompile burst and no verdict.
+ */
+const RULE_CACHE_LIMIT = 1024;
+const ruleCache = new Map<string, RegExp[]>();
+
+function ruleRegexes(rule: string): RegExp[] {
+  const cached = ruleCache.get(rule);
+  if (cached !== undefined) return cached;
+  const rx = rule.split("/").filter(Boolean).map(componentToRegex);
+  if (ruleCache.size >= RULE_CACHE_LIMIT) ruleCache.clear();
+  ruleCache.set(rule, rx);
+  return rx;
+}
+
+/**
  * True if a rule's component sequence appears at any position in the path's component list.
  * Exported so other rule surfaces share the exact deny-list semantics instead of growing a second glob dialect.
  */
 export function pathMatchesRule(components: string[], rule: string): boolean {
-  const rx = rule.split("/").filter(Boolean).map(componentToRegex);
+  const rx = ruleRegexes(rule);
   if (rx.length === 0) return false;
   for (let i = 0; i + rx.length <= components.length; i++) {
     let ok = true;

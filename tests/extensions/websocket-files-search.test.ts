@@ -169,13 +169,13 @@ describe("searchFiles matching", () => {
   });
 
   it("roots coverage: one query spans every configured root, per-root relative paths", async () => {
-    // Walk order is the listing's (dirs first, then names) applied depth-
-    // first: sub/ is descended BEFORE rootA's own files, and rootA's whole
-    // tree precedes rootB's.
+    // A typed query's walk spends its budget on what the word names: the file
+    // whose own name starts with it leads rootA, and rootA's whole tree still
+    // precedes rootB's.
     const r = await search("gamma");
     expect(r.matches).toEqual([
-      { root: ROOT_A, path: join("sub", "gamma-two.log") },
       { root: ROOT_A, path: "gamma-one.txt" },
+      { root: ROOT_A, path: join("sub", "gamma-two.log") },
       { root: ROOT_B, path: "gamma-three.md" },
     ]);
   });
@@ -212,11 +212,12 @@ describe("searchFiles matching", () => {
 
   it("@tests/ind: ordered segments match across skipped middle dirs (dom-helper skipped, index.ts hit)", async () => {
     const r = await search("tests/ind");
-    // dirs-first walk: tests/dom-helper/index.ts before tests/index.ts;
-    // the top-level index2.ts decoy has no "tests" segment and stays out.
+    // "ind" is the word still being typed, so the file it names as its own
+    // prefix leads; the top-level index2.ts decoy has no "tests" segment and
+    // stays out.
     expect(r.matches).toEqual([
-      { root: ROOT_A, path: join("tests", "dom-helper", "index.ts") },
       { root: ROOT_A, path: join("tests", "index.ts") },
+      { root: ROOT_A, path: join("tests", "dom-helper", "index.ts") },
     ]);
   });
 
@@ -228,16 +229,16 @@ describe("searchFiles matching", () => {
   it("empty segments are dropped: 'tests//ind' behaves like 'tests/ind'", async () => {
     const slashes = await search("tests//ind");
     expect(slashes.matches).toEqual([
-      { root: ROOT_A, path: join("tests", "dom-helper", "index.ts") },
       { root: ROOT_A, path: join("tests", "index.ts") },
+      { root: ROOT_A, path: join("tests", "dom-helper", "index.ts") },
     ]);
   });
 
   it("per-segment case-insensitivity: 'TESTS/InD' matches like 'tests/ind'", async () => {
     const r = await search("TESTS/InD");
     expect(r.matches).toEqual([
-      { root: ROOT_A, path: join("tests", "dom-helper", "index.ts") },
       { root: ROOT_A, path: join("tests", "index.ts") },
+      { root: ROOT_A, path: join("tests", "dom-helper", "index.ts") },
     ]);
   });
 
@@ -287,10 +288,12 @@ describe("searchFiles caps", () => {
     const r = await search("zeta");
     expect(r.matches).toHaveLength(MAX_SEARCH_FILES_RESULTS);
     expect(r.truncated).toBe(true);
-    // Walk order is dirs-first/name, so the head is the manymatch/ dir's
-    // alphabetically-first zetas, not a tail slice.
-    expect(r.matches![0]).toEqual({ root: ROOT_B, path: join("manymatch", "zeta000.txt") });
-    expect(r.matches![199]).toEqual({ root: ROOT_B, path: join("manymatch", "zeta199.txt") });
+    // The cap cuts the TAIL, not a slice of it: the head is the root's own
+    // zeta-named file (the word names it as its own prefix), then the
+    // manymatch/ dir's alphabetically-first zetas.
+    expect(r.matches![0]).toEqual({ root: ROOT_B, path: "zeta-top1.txt" });
+    expect(r.matches![1]).toEqual({ root: ROOT_B, path: join("manymatch", "zeta000.txt") });
+    expect(r.matches![199]).toEqual({ root: ROOT_B, path: join("manymatch", "zeta198.txt") });
   });
 
   it(`the grown match set still binds the results cap: a DIR-name segment query caps at ${MAX_SEARCH_FILES_RESULTS}`, async () => {

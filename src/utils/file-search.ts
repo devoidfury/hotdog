@@ -37,6 +37,13 @@ export interface FileSearchCaps {
   maxScanned: number;
   /** Ceiling on directory depth descended below each root. */
   maxDepth: number;
+  /** Wall-clock instant (Date.now() units) the walk must stop at, absolute so
+   *  a caller that already spent time can hand over what is left. Past it the
+   *  walk returns what it has and attests truncated.
+   *  Why it exists: a completion popup drops a late answer entirely, so an
+   *  over-budget query shows an EMPTY list where a partial one would do.
+   *  Absent = no deadline, the count caps alone bind. */
+  deadline?: number;
 }
 
 export interface FileSearchOptions {
@@ -48,6 +55,12 @@ export interface FileSearchOptions {
    *  .gitignore reads, no `ignored` attestation. Anything else (absent
    *  included) is the ignoring walk. */
   respectIgnores?: boolean;
+  /** Skip dot-prefixed entries for free (no scan budget, no descent) unless a
+   *  DOTTED query segment prefixes it: "@.hotdog" and the "@.hot" being typed
+   *  reach it, "@hotdog" does not. Absent/false walks them like any entry --
+   *  the quick-open palette shows the tree it was handed. Deny is untouched and
+   *  stays the boundary; this is noise, as with the ignore layer. */
+  skipHidden?: boolean;
   caps: FileSearchCaps;
   /** Compiled hotdog.ignore+defaults keep-predicate (see
    *  defaultTopIgnoreLayer); consulted first for every entry. A walk that
@@ -67,8 +80,8 @@ export interface FileSearchResult {
    *  order, minus any root nested under another; per directory, dirs-first/
    *  name order). */
   matches?: FileSearchMatch[];
-  /** The walk did not see everything: a cap cut it, or a dir could not be
-   *  read. Deliberate ignore skips never set it. */
+  /** The walk did not see everything: a cap cut it, the deadline cut it, or
+   *  a dir could not be read. Deliberate ignore skips never set it. */
   truncated: boolean;
   /** At least one entry was actually skipped by the ignore layer (never a
    *  lifted one) -- the "a query can unlock more" hint. Never set when the
@@ -236,6 +249,15 @@ function liftedByQuery(querySegments: string[], name: string): boolean {
   );
 }
 
+/** Hidden-entry lift. Same SHAPE as liftedByQuery, deliberately NOT its test:
+ *  that one's either-direction substring lifts ".hotdog" for the plain query
+ *  "hotdog", exactly the case a hidden entry must survive. Here the dot is the
+ *  ask, so the segment must start with "." and prefix the name. An empty query
+ *  lifts nothing: a browse has no segment to ask with. */
+function liftedByDot(querySegments: string[], name: string): boolean {
+  return querySegments.some((q) => q.startsWith(".") && name.toLowerCase().startsWith(q));
+}
+
 /** A compiled nested `.gitignore` plus its directory's root-relative path
  *  ("" for the root's own file); entries are classified on the path made
  *  relative to the file's directory -- that re-rooting is what gives a
@@ -322,6 +344,36 @@ export function byDirsThenName(a: { name: string; isDir: boolean }, b: { name: s
   return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
 }
 
+/** Visit order for one directory's dirents during a TYPED query: whatever the
+ *  query names most specifically is walked first (a FILE by the last segment, a
+ *  DIR by an earlier one), the rest in listing order. Same thesis as
+ *  utils/file-rank.ts -- the LAST segment is the word still being typed, so it
+ *  is the one most likely to name the answer -- applied to WHERE the walk spends
+ *  its budget instead of to the reply.
+ *  A dir is never judged by the LAST segment: that segment names a file, so a
+ *  directory merely sharing its spelling carries no signal about where answers
+ *  live, and promoting those would put every directory on a matching path ahead
+ *  of the walk's other work. "@hot" naming a folder is answered by the ancestor
+ *  row the caller synthesizes, not by this order.
+ *  A BUDGET heuristic, not the reply's order: the walk still stops at
+ *  maxResults and the caller ranks what survived. */
+function walkOrder(querySegments: string[]): (a: { name: string; isDir: boolean }, b: { name: string; isDir: boolean }) => number {
+  const last = querySegments[querySegments.length - 1] ?? "";
+  const earlier = querySegments.slice(0, -1);
+  const rank = (name: string, isDir: boolean): number => {
+    const n = name.toLowerCase();
+    if (!isDir) {
+      if (last !== "" && n.startsWith(last)) return 0;
+      if (last !== "" && n.includes(last)) return 1;
+    } else if (earlier.length > 0) {
+      if (earlier.some((s) => n.startsWith(s))) return 2;
+      if (earlier.some((s) => n.includes(s))) return 3;
+    }
+    return 4;
+  };
+  return (a, b) => rank(a.name, a.isDir) - rank(b.name, b.isDir) || byDirsThenName(a, b);
+}
+
 /**
  * The roots worth walking: a root lexically under another is dropped, because
  * the outer walk already covers that subtree and walking both reports every
@@ -352,10 +404,15 @@ function distinctWalkRoots(roots: string[]): string[] {
  * ("dom-helper/" is one segment). Files are the only results; dirs carry
  * segments but never ride back. deniedRuleFor
  * omits denied entries AND refuses descent into denied dirs; symlinked
- * dirs are never followed (they match as leaves if named). DFS in the
- * listing's dirs-first/name order, so a cap-cut reply is the HEAD of the
- * order a full listing would have produced; any cap cutting the walk (or
- * an unreadable dir) attests truncated.
+ * dirs are never followed (they match as leaves if named). Any cap cutting
+ * the walk, a deadline passing mid-walk, or an unreadable dir attests
+ * truncated.
+ *
+ * Visit order: an empty query walks the listing's dirs-first/name order, so a
+ * cap-cut reply is the HEAD of the order a full listing would have produced. A
+ * typed query biases each directory's dirents by what the query names
+ * (walkOrder), because a cap-cut reply is worth more as the matches the query
+ * points at than as the head of a listing.
  *
  * The ignore layer (active unless respectIgnores is exactly false): a
  * matching entry/subtree is skipped unless the query lifts it
@@ -364,18 +421,21 @@ function distinctWalkRoots(roots: string[]): string[] {
  * chainKeeps (last non-null verdict wins). An ignore skip is deliberate
  * exclusion, like denial, never coverage loss: it never sets truncated
  * and skipped subtrees do not count toward the scanned cap. Any actual
- * skip attests `ignored`.
+ * skip attests `ignored`. skipHidden excludes dot entries the same free way
+ * (liftedByDot lifts them), which is a request-scoped choice, not a layer.
  */
 export async function searchWorkspace(opts: FileSearchOptions): Promise<FileSearchResult> {
   const { workspace, caps } = opts;
   const ignore =
     opts.respectIgnores === false ? undefined : opts.topIgnoreLayer;
+  const skipHidden = opts.skipHidden === true;
   const query = typeof opts.query === "string" ? opts.query.trim() : "";
   const querySegments = query.toLowerCase().split("/").filter((s) => s !== "");
   const matchAll = querySegments.length === 0;
   if (matchAll && !opts.emptyQueryMatchesAll) {
     return { truncated: false, ignored: false, error: "search needs a non-empty query" };
   }
+  const order = matchAll ? byDirsThenName : walkOrder(querySegments);
 
   const matches: FileSearchMatch[] = [];
   let scanned = 0;
@@ -405,6 +465,9 @@ export async function searchWorkspace(opts: FileSearchOptions): Promise<FileSear
   };
 
   type WalkItem = { dir: string; rel: string; lifted: boolean; layers: NestedLayer[]; depth: number } | { leaf: string };
+
+  const expired =
+    caps.deadline === undefined ? () => false : () => Date.now() >= caps.deadline!;
 
   outer: for (const root of distinctWalkRoots(workspace.roots)) {
     const stack: WalkItem[] = [{ dir: root, rel: "", lifted: false, layers: [], depth: 0 }];
@@ -445,6 +508,13 @@ export async function searchWorkspace(opts: FileSearchOptions): Promise<FileSear
       }
       const kept: Array<{ name: string; isDir: boolean; abs: string; rel: string }> = [];
       for (const d of dirents) {
+        // First, so a deadline stops even the free hidden/ignore skips.
+        if (expired()) {
+          truncated = true;
+          break outer;
+        }
+        // Hidden noise goes first and free: no scanned tally, no descent.
+        if (skipHidden && d.name.startsWith(".") && !liftedByDot(querySegments, d.name)) continue;
         const abs = path.join(item.dir, d.name);
         const rel = item.rel === "" ? d.name : `${item.rel}/${d.name}`;
         if (ignore && !item.lifted && !walk.spent && !chargedKeeps(layers, rel)) {
@@ -461,7 +531,7 @@ export async function searchWorkspace(opts: FileSearchOptions): Promise<FileSear
           kept.push({ name: d.name, isDir: d.isDirectory(), abs, rel }); // links: isDir is false -- they match as leaves, never followed
         }
       }
-      kept.sort(byDirsThenName);
+      kept.sort(order);
       for (let i = kept.length - 1; i >= 0; i--) {
         const e = kept[i]!;
         if (e.isDir) {

@@ -107,7 +107,7 @@ const workspace = new Workspace([ROOT]);
 
 async function find(
   query: unknown,
-  opts: Partial<{ respectIgnores?: boolean; topIgnoreLayer?: (rel: string) => boolean; caps: FileSearchCaps; emptyQueryMatchesAll?: boolean; workspace?: Workspace }> = {},
+  opts: Partial<{ respectIgnores?: boolean; topIgnoreLayer?: (rel: string) => boolean; caps: FileSearchCaps; emptyQueryMatchesAll?: boolean; workspace?: Workspace; skipHidden?: boolean }> = {},
 ) {
   return searchWorkspace({
     workspace: opts.workspace ?? workspace,
@@ -116,6 +116,7 @@ async function find(
     ...(opts.respectIgnores !== undefined ? { respectIgnores: opts.respectIgnores } : {}),
     ...(opts.topIgnoreLayer !== undefined ? { topIgnoreLayer: opts.topIgnoreLayer } : {}),
     ...(opts.emptyQueryMatchesAll !== undefined ? { emptyQueryMatchesAll: opts.emptyQueryMatchesAll } : {}),
+    ...(opts.skipHidden !== undefined ? { skipHidden: opts.skipHidden } : {}),
   });
 }
 
@@ -817,5 +818,139 @@ describe("seam walk cells budget (D12-A)", () => {
     expect(shared.truncated).toBe(false);
     const again = await findIgnoring("zdir", { workspace: new Workspace([rB]) });
     expect(pathsOf(again)).toEqual([]); // no leak across calls
+  });
+});
+
+describe("walk order: a typed query spends its budget on its own names", () => {
+  // The defect this pins: the walk stopped at maxResults in plain dirs-first/
+  // name order, so a file the ranking would have led with sat past the cut
+  // (over a home tree, hotdog/AGENTS.md landed at walk index 1182 of 4479 for
+  // "hotdog/a" and never reached the 200-row window at all).
+  // "blossom" sorts before "hotdog" and matches neither segment: the walk
+  // reaches it first ONLY without the bias.
+  function mkOrderRoot(name: string) {
+    const root = join(TMP, name);
+    mkdirSync(join(root, "blossom", "hotdog"), { recursive: true });
+    for (let i = 0; i < 60; i++) writeFileSync(join(root, "blossom", "hotdog", `fill-${String(i).padStart(2, "0")}-a.md`), "");
+    mkdirSync(join(root, "hotdog"), { recursive: true });
+    writeFileSync(join(root, "hotdog", "AGENTS.md"), "");
+    return root;
+  }
+
+  it("a directory that names the query leads the walk, so the cap keeps what it names", async () => {
+    const root = mkOrderRoot("walk-promise");
+    const r = await find("hotdog/a", { workspace: new Workspace([root]), caps: { ...CAPS, maxResults: 3 } });
+    expect(pathsOf(r)).toContain(join("hotdog", "AGENTS.md"));
+    expect(r.truncated).toBe(true); // 61 matches, 3 slots: the cut is still honest
+  });
+
+  it("within a directory, a basename PREFIX hit is walked before a substring hit", async () => {
+    const root = join(TMP, "walk-prefix");
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, "1-mega-agents.md"), ""); // "agents" inside the name, sorts first
+    writeFileSync(join(root, "agents.md"), ""); // "agents" at the START of the name
+    const r = await find("agents", { workspace: new Workspace([root]), caps: { ...CAPS, maxResults: 1 } });
+    expect(pathsOf(r)).toEqual(["agents.md"]);
+  });
+
+  it("an empty query keeps the listing order: the bias needs a term to bias toward", async () => {
+    const root = mkOrderRoot("walk-browse");
+    const r = await find("", { workspace: new Workspace([root]), emptyQueryMatchesAll: true, caps: { ...CAPS, maxResults: 2 } });
+    expect(pathsOf(r)).toEqual([join("blossom", "hotdog", "fill-00-a.md"), join("blossom", "hotdog", "fill-01-a.md")]);
+  });
+});
+
+describe("skipHidden: dot entries are noise, and a dotted query is the ask", () => {
+  function mkHiddenRoot(name: string) {
+    const root = join(TMP, name);
+    mkdirSync(join(root, ".hotdog"), { recursive: true });
+    for (let i = 0; i < 40; i++) writeFileSync(join(root, ".hotdog", `secret${String(i).padStart(2, "0")}.md`), "");
+    writeFileSync(join(root, "zz.md"), "");
+    return root;
+  }
+
+  it("a hidden subtree costs no scan budget: the walk answers without dying in it", async () => {
+    const root = mkHiddenRoot("hidden-budget");
+    // 40 hidden entries against a 10-dirent scan cap: only a walk that skips
+    // them for free can answer at all here.
+    const r = await find("md", { workspace: new Workspace([root]), caps: { ...CAPS, maxScanned: 10 }, skipHidden: true });
+    expect(pathsOf(r)).toEqual(["zz.md"]);
+    expect(r.truncated).toBe(false);
+  });
+
+  it("an un-dotted query never reaches a hidden subtree; a dotted one does", async () => {
+    const root = mkHiddenRoot("hidden-lift");
+    const ws = new Workspace([root]);
+    expect(pathsOf(await find("secret", { workspace: ws, skipHidden: true }))).toEqual([]);
+    // The owner's rule verbatim: "hotdog" does not ask for ".hotdog". The
+    // ignore layer's liftedByQuery WOULD lift it here (".hotdog" contains
+    // "hotdog"), which is why hidden entries get their own predicate.
+    expect(pathsOf(await find("hotdog", { workspace: ws, skipHidden: true }))).toEqual([]);
+    expect(pathsOf(await find(".hotdog", { workspace: ws, skipHidden: true }))).toHaveLength(40);
+    // The dot being typed still lifts by prefix, so "@.hot" reaches ".hotdog".
+    expect(pathsOf(await find(".hot", { workspace: ws, skipHidden: true }))).toHaveLength(40);
+  });
+
+  it("the default walks hidden entries (the palette's posture is untouched)", async () => {
+    const root = mkHiddenRoot("hidden-default");
+    const ws = new Workspace([root]);
+    expect(pathsOf(await find("secret", { workspace: ws }))).toHaveLength(40);
+    const browse = await find("", { workspace: ws, emptyQueryMatchesAll: true, skipHidden: true });
+    expect(pathsOf(browse)).not.toContain(join(".hotdog", "secret00.md")); // an empty query lifts nothing
+    expect(pathsOf(browse)).toContain("zz.md");
+  });
+});
+
+describe("deadline: an over-budget walk answers best effort, honestly", () => {
+  // The defect this pins: a completion popup DROPS a late answer entirely, so
+  // an over-budget query used to show an empty list where a partial one would
+  // do. The deadline trades completeness for an answer; truncated is what
+  // keeps that trade from being mistaken for full coverage.
+  function mkWideRoot(name: string, files: number) {
+    const root = join(TMP, name);
+    mkdirSync(join(root, "deep"), { recursive: true });
+    for (let i = 0; i < files; i++) writeFileSync(join(root, "deep", `f${String(i).padStart(4, "0")}.md`), "");
+    return root;
+  }
+
+  it("a deadline already past stops the walk before it collects, and attests truncated", async () => {
+    const root = mkWideRoot("deadline-past", 20);
+    const ws = new Workspace([root]);
+    const full = await find("md", { workspace: ws });
+    expect(pathsOf(full)).toHaveLength(20);
+    expect(full.truncated).toBe(false); // the caps alone would have covered it
+    // Caps that WOULD have cut nothing: only the deadline can stop this walk.
+    const cut = await find("md", { workspace: ws, caps: { ...CAPS, deadline: Date.now() - 1 } });
+    expect(pathsOf(cut)).toEqual([]);
+    expect(cut.truncated).toBe(true);
+    expect(cut.error).toBeUndefined(); // best effort, not a refusal
+  });
+
+  it("a deadline the walk beats leaves the answer byte-identical to no deadline", async () => {
+    const root = mkWideRoot("deadline-idle", 20);
+    const ws = new Workspace([root]);
+    const withDeadline = await find("md", { workspace: ws, caps: { ...CAPS, deadline: Date.now() + 60_000 } });
+    const without = await find("md", { workspace: ws });
+    expect(withDeadline.matches).toEqual(without.matches);
+    expect(withDeadline.truncated).toBe(false);
+  });
+
+  it("a deadline mid-walk keeps the prefix it collected and says so", async () => {
+    // 4000 dirents, a maxResults/maxScanned pair far above them: the ONLY
+    // thing that can cut this walk is the clock, so truncated can only mean
+    // the deadline. The walk stops early enough to lose part of the tree and
+    // honest enough to admit it.
+    const root = mkWideRoot("deadline-mid", 4000);
+    const ws = new Workspace([root]);
+    const caps: FileSearchCaps = { maxResults: 100_000, maxScanned: 100_000, maxDepth: 8, deadline: Date.now() + 5 };
+    const cut = await find("md", { workspace: ws, caps });
+    const full = await find("md", { workspace: ws, caps: { ...CAPS, maxResults: 100_000, maxScanned: 100_000 } });
+    expect(full.matches).toHaveLength(4000);
+    expect(full.truncated).toBe(false);
+    expect(cut.truncated).toBe(true);
+    expect(pathsOf(cut).length).toBeLessThan(4000);
+    // What it kept is a real PREFIX of the full order, never a re-ordered slice.
+    const kept = pathsOf(cut);
+    expect(kept).toEqual(pathsOf(full).slice(0, kept.length));
   });
 });

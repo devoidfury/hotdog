@@ -308,3 +308,58 @@ describe("result budget: file hits own the window", () => {
     expect(r.length).toBeLessThanOrEqual(50);
   });
 });
+
+describe("@-completion: the reported defects", () => {
+  // The owner's report: "@hot<tab> should complete to @hotdog", "@hotdog/A<tab>
+  // should complete to hotdog/AGENTS.md -- "actually I cannot get AGENTS.md to
+  // tab complete at all". Both are the walk's fault: it stopped at 200 matches
+  // in listing order, so the file the ranking would have led with sat past the
+  // cut, and the directory row was never reachable behind 50 file rows.
+
+  it("a wall of earlier-directory fills cannot bury the file the query names", async () => {
+    // 250 files under a directory that sorts BEFORE hotdog/ and matches the
+    // query too: at a 200-row cut, walk order alone never reaches AGENTS.md.
+    const fill = path.join(tmpDir, "blossom", "hotdog");
+    fs.mkdirSync(fill, { recursive: true });
+    for (let i = 0; i < 250; i++) fs.writeFileSync(path.join(fill, `fill-${String(i).padStart(3, "0")}-a.md`), "f");
+    fs.mkdirSync(path.join(tmpDir, "hotdog"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "hotdog", "AGENTS.md"), "a");
+    const r = values(await completion(ctx("Read @hotdog/A")));
+    expect(r).toContain("@hotdog/AGENTS.md");
+    expect(r[0]).toBe("@hotdog/AGENTS.md");
+  });
+
+  it("a directory the query names is offered as a narrowing row, ahead of the files", async () => {
+    // 60 sibling files match "@hot", so the 50-row window holds no dirs at all
+    // unless the named directory is carried to the front.
+    for (let i = 0; i < 60; i++) fs.writeFileSync(path.join(tmpDir, `fill-${String(i).padStart(2, "0")}-hot.md`), "h");
+    fs.mkdirSync(path.join(tmpDir, "hotdog"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "hotdog", "inner-hot.md"), "h");
+    const r = values(await completion(ctx("Read @hot")));
+    expect(r[0]).toBe("@hotdog/");
+    expect(r.slice(1, 11).every((v) => !v.endsWith("/"))).toBe(true); // files still lead the body
+    expect(r.length).toBeLessThanOrEqual(50);
+  });
+
+  it("hidden entries: 'hotdog' does not ask for .hotdog, '.hotdog' does", async () => {
+    fs.mkdirSync(path.join(tmpDir, ".hotdog"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, ".hotdog", "notes.md"), "n");
+    expect(values(await completion(ctx("Read @hotdog")))).not.toContain("@.hotdog/notes.md");
+    expect(values(await completion(ctx("Read @.hotdog")))).toContain("@.hotdog/notes.md");
+    // The dot being typed still reaches it by prefix.
+    expect(values(await completion(ctx("Read @.hot")))).toContain("@.hotdog/notes.md");
+  });
+
+  it("a root's own basename is searchable: @hotdog/A answers with the root's files", async () => {
+    // splitWord strips only a CONFIGURED root's absolute prefix and the walk
+    // answers root-relative text, so with the repo itself as the only root the
+    // typed "hotdog/" segment matches nothing at all.
+    const root = path.join(tmpDir, "hotdog");
+    fs.mkdirSync(path.join(root, "docs"), { recursive: true });
+    fs.writeFileSync(path.join(root, "AGENTS.md"), "a");
+    const agent = { config: { workspaceRoots: [root] } } as any;
+    const line = "Read @hotdog/A";
+    const r = values(await completion({ line, cursorPos: line.length, agent } as any));
+    expect(r).toContain("@AGENTS.md");
+  });
+});

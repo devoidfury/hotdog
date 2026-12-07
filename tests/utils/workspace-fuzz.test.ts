@@ -507,3 +507,56 @@ describe("workspace fuzz: pathMatchesRule", () => {
     }
   });
 });
+
+// pathMatchesRule caches its compiled regexes by RULE STRING (the deny check
+// runs per entry of a workspace walk and per resolveSafe). These pin that the
+// cache is a pure memoization: same rule -> same verdict, no rule borrowing
+// another's compile, and no correctness event on overflow.
+describe("workspace: pathMatchesRule's compile cache changes no verdict", () => {
+  // Rules that share component spellings and glob arity: the collisions a
+  // prefix- or component-keyed cache would get wrong.
+  const COLLIDING: Array<[string, Array<[string[], boolean]>]> = [
+    // [rule, [components, expected] pairs]
+    [".ssh", [[[".ssh"], true], [["home", ".ssh", "id_rsa"], true], [["ssh"], false], [[".sshx"], false]]],
+    [".ssh/id_rsa", [[[".ssh", "id_rsa"], true], [["id_rsa"], false], [[".ssh"], false]]],
+    [".ssh*", [[[".sshx"], true], [[".ssh"], true], [["x.ssh"], false]]],
+    ["*.local*", [[["my.local"], true], [["x", ".local", "y"], true], [["local"], false]]],
+    [".local", [[[".local"], true], [["my.local"], false]]],
+    ["a/b", [[["a", "b"], true], [["b"], false], [["a", "b", "c"], true]]],
+    ["a/b/c", [[["a", "b", "c"], true], [["a", "b"], false]]],
+    ["", [[["a"], false], [["b", "c"], false]]],
+    ["/", [[["a"], false]]],
+  ];
+
+  it("a cold call and a warm call agree, and both match the oracle", () => {
+    for (const [rule, cases] of COLLIDING) {
+      for (const [comps, expected] of cases) {
+        expect(pathMatchesRule(comps, rule), `cold ${JSON.stringify(rule)}`).toBe(expected);
+        expect(pathMatchesRule(comps, rule), `warm ${JSON.stringify(rule)}`).toBe(expected); // cache hit
+        expect(pathMatchesRule(comps, rule), `oracle ${JSON.stringify(rule)}`).toBe(ruleOracle(comps, rule));
+      }
+    }
+  });
+
+  it("a warmed cache does not leak one rule's components into another rule's verdict", () => {
+    // ".ssh" is cached first against [".ssh"]; the same rule string against a
+    // DIFFERENT component list must still be judged against its own regexes.
+    expect(pathMatchesRule([".ssh"], ".ssh")).toBe(true);
+    expect(pathMatchesRule(["home", "agent", "docs"], ".ssh")).toBe(false);
+    expect(pathMatchesRule(["home", "agent", ".ssh", "id_rsa"], ".ssh/id_rsa")).toBe(true);
+    expect(pathMatchesRule(["home", "agent", ".ssh", "id_rsa"], ".ssh")).toBe(true);
+  });
+
+  it("overflowing with distinct rules costs a recompile burst, never a verdict", () => {
+    // Well past the cache's ceiling: the map is cleared rather than grown, so
+    // every verdict below is served by a fresh compile and must still hold.
+    const rng = makeRng(0xcafe_0009);
+    for (let i = 0; i < 3000; i++) {
+      const rule = `p${i}/q${rng.int(3)}`;
+      expect(pathMatchesRule(["p0", "q1"], rule)).toBe(ruleOracle(["p0", "q1"], rule));
+    }
+    // A rule cached before the overflow still answers correctly afterwards.
+    expect(pathMatchesRule([".env", "prod"], ".env*")).toBe(true);
+    expect(pathMatchesRule(["docs", "readme.md"], ".env*")).toBe(false);
+  });
+});

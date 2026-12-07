@@ -836,6 +836,23 @@ function onConfirmThemeDelete(id: string): void {
   }
 }
 
+/** One settings fact in a subagent view: the name, then the value the
+ *  WORKER's own attach attested (sessionCreated reads the task agent, never
+ *  the parent's). Read-only because the server refuses these writes for a
+ *  worker row (R4). An unattested value reads "unset", the house word
+ *  /reasoning already uses -- never a guessed default. */
+function SubagentReadout(p: { id: string; name: string; value: string | null }) {
+  const value = p.value === null || p.value === "" ? null : p.value;
+  return (
+    <span id={p.id} className="subagent-readout">
+      <span className="subagent-readout-name">{p.name}</span>
+      <span className={value === null ? "subagent-readout-value unset" : "subagent-readout-value"}>
+        {value ?? "unset"}
+      </span>
+    </span>
+  );
+}
+
 // ── View ────────────────────────────────────────────────────────────────────
 
 function App() {
@@ -1036,8 +1053,8 @@ function App() {
           {/* A worker-session view is NOT read-only (composer steers the
               task); only a browsed cold log locks the input area. The
               refused affordances (profile/model switching, attachments)
-              are HIDDEN outright in a worker view (N2) -- the chrome must
-              not offer what the server refuses. */}
+              never render as CONTROLS in a worker view (N2) -- the chrome
+              must not offer what the server refuses. */}
           <div
             id="input-area"
             ref={inputAreaRef}
@@ -1190,13 +1207,18 @@ function App() {
                     {sttPhase === "recording" ? "● Recording" : sttPhase === "transcribing" ? "..." : null}
                   </button>
                 ) : null}
-                {/* Profile/model switching is refused for a worker row
-                    server-side (R4), so the affordances are absent in a
-                    worker view (N2). Searchable comboboxes replaced the
-                    native selects (long lists filter by typing); the ids
-                    ride the trigger button: same chips, CSS and test pins
-                    on the button semantics. */}
-                {subagentView ? null : (
+                {/* Profile/model/reasoning writes are refused for a worker row
+                    server-side (R4), so the switchers never render here (N2):
+                    the three facts show as read-only readouts instead, fed by
+                    the SAME atoms the comboboxes read -- the worker's own
+                    sessionCreated and its sessionState pushes, never the
+                    parent's. Searchable comboboxes replaced the native selects
+                    (long lists filter by typing); the ids ride the trigger
+                    button: same chips, CSS and test pins on the button
+                    semantics. */}
+                {subagentView ? (
+                  <SubagentReadout id="profile-readout" name="Profile" value={currentProfile} />
+                ) : (
                   <label id="profile-selector" className="profile-selector">
                     {/* Label text is screen-reader-only (house .visually-hidden
                         clip: keeps the accessible name, drops the visible
@@ -1211,7 +1233,15 @@ function App() {
                     />
                   </label>
                 )}
-                {subagentView ? null : (
+                {subagentView ? (
+                  // "?" is the server's "no model attested" sentinel
+                  // (session-created.ts): it reads as unset, not as a model.
+                  <SubagentReadout
+                    id="model-readout"
+                    name="Model"
+                    value={currentModel === "?" ? null : currentModel}
+                  />
+                ) : (
                   <label id="model-selector" className="model-selector">
                     <span className="visually-hidden">Model</span>
                     <Combobox
@@ -1223,7 +1253,9 @@ function App() {
                     />
                   </label>
                 )}
-                {subagentView ? null : (
+                {subagentView ? (
+                  <SubagentReadout id="reasoning-readout" name="Reasoning" value={reasoningEffort} />
+                ) : (
                   <label id="reasoning-selector" className="reasoning-selector">
                     <span className="visually-hidden">Reasoning</span>
                     <Combobox

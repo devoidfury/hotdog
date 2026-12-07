@@ -1707,6 +1707,39 @@ body.logs-resizing .sidebar-header-resize {
     white-space: nowrap;
 }
 
+/* ── Subagent view: the settings readouts ─────────────────────────────────
+   The three facts the worker runs on, in the switchers' seats. Same chip
+   skin (they ARE the same three facts), minus every affordance that says
+   "click me" -- the server refuses these writes for a worker row, so
+   nothing here may invite the attempt. The NAME span carries no rule of its
+   own: it inherits the chip's muted ink, and the value is the loud half. */
+.subagent-readout {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--bg-surface-1);
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 0.845rem;
+    color: var(--text-muted);
+    min-width: 0;
+}
+
+.subagent-readout-value {
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* The honest empty state: nothing attested, nothing guessed. Italic muted
+   text reads as a blank field, not as a value the view chose. */
+.subagent-readout-value.unset {
+    color: var(--text-muted);
+    font-style: italic;
+}
+
 /* Honest disabled posture: the pill already dims; the trigger must stop
    claiming pointer, or the disabled chip still begs to be clicked. */
 #model-select:disabled,

@@ -2896,6 +2896,106 @@ describe("subagents sidebar and main-view transcript", () => {
     expect(el("#model-select").hasAttribute("disabled")).toBe(false);
   });
 
+  // ── Subagent settings readouts ───────────────────────────────────────────
+  // The switchers' seats carry read-only readouts in a worker view: the
+  // values ride the worker's OWN attach payload (session-created.ts reads the
+  // task agent, so they are never the parent's), and nothing there is a
+  // control.
+
+  /** The live worker attach as the daemon builds it: profile/model/effort
+   *  are the task agent's, additive to the kind/parent pair. */
+  function workerAttachWithSettings(over: Record<string, unknown> = {}): void {
+    ws.fireMessage({
+      type: "sessionCreated",
+      sessionId: "wsess-1",
+      kind: "subagent",
+      parentSessionId: SID,
+      profile: "coder",
+      currentModel: "w-model",
+      effectiveReasoningEffort: "high",
+      ...over,
+    });
+    ws.fireMessage({ type: "sessionState", sessionId: "wsess-1", key: "cursor", value: 2 });
+  }
+
+  /** The row-press path, landing on an attach that attests the trio. */
+  async function openSubagentWithSettings(over: Record<string, unknown> = {}): Promise<void> {
+    ws.fireMessage({ type: "taskList", tasks: [task()] });
+    await tick();
+    els(".subagent-row")[0]!.click();
+    await tick();
+    workerAttachWithSettings(over);
+    await tick();
+  }
+
+  const readout = (id: string): string => el(`#${id} .subagent-readout-value`).textContent!;
+  const backToManager = async (): Promise<void> => {
+    el("#close-subagent-view-btn").click();
+    await attach();
+  };
+
+  it("the worker view names the subagent's own profile, model and effort", async () => {
+    await openSubagentWithSettings();
+    expect(el("#profile-readout .subagent-readout-name").textContent).toBe("Profile");
+    expect(el("#model-readout .subagent-readout-name").textContent).toBe("Model");
+    expect(el("#reasoning-readout .subagent-readout-name").textContent).toBe("Reasoning");
+    // The WORKER's trio, not this fixture's manager (profile "manager",
+    // model "m1"): the attach overwrote all three.
+    expect(readout("profile-readout")).toBe("coder");
+    expect(readout("model-readout")).toBe("w-model");
+    expect(readout("reasoning-readout")).toBe("high");
+    // A live effort push repaints the readout through the seam the pill used.
+    ws.fireMessage({ type: "sessionState", sessionId: "wsess-1", key: "effectiveReasoningEffort", value: "low" });
+    await tick();
+    expect(readout("reasoning-readout")).toBe("low");
+    await backToManager();
+    // The readouts are the worker view's: the attached manager shows the
+    // switchers and no readout at all (replacement, not a layer).
+    expect(document.querySelector("#profile-readout")).toBeNull();
+    expect(document.querySelector("#model-readout")).toBeNull();
+    expect(document.querySelector("#reasoning-readout")).toBeNull();
+    expect(el("#profile-select").textContent).toBe("manager");
+  });
+
+  it("an unattested setting reads unset, never a guessed default", async () => {
+    // "?" is the daemon's "no model attested" sentinel; a dropped effort field
+    // is the wire's unset. Both render as unset -- the manager's own m1 must
+    // not stand in for a model this session never attested.
+    await openSubagentWithSettings({ currentModel: "?", effectiveReasoningEffort: null });
+    expect(readout("model-readout")).toBe("unset");
+    expect(readout("reasoning-readout")).toBe("unset");
+    expect(el("#model-readout .subagent-readout-value").getAttribute("class")).toContain("unset");
+    expect(el("#reasoning-readout .subagent-readout-value").getAttribute("class")).toContain("unset");
+    expect(el("#profile-readout .subagent-readout-value").getAttribute("class")).not.toContain("unset");
+    // The profile IS attested on every worker payload (the daemon's own
+    // fallback), so it keeps naming itself.
+    expect(readout("profile-readout")).toBe("coder");
+    await backToManager();
+  });
+
+  it("the readouts carry no control: no focusable node, no click on the wire", async () => {
+    await openSubagentWithSettings();
+    for (const id of ["profile", "model", "reasoning"]) {
+      const node = el(`#${id}-readout`);
+      expect(node.localName).toBe("span");
+      // Every control surface a user could mistake for the switcher: the
+      // trigger element, a tab stop, a button role, or an editable region.
+      expect(
+        node.querySelector("button, input, select, textarea, a, [tabindex], [role=button], [role=combobox], [contenteditable]"),
+      ).toBeNull();
+      // The switchers themselves stay out of the worker view (R4).
+      expect(document.querySelector(`#${id}-select`)).toBeNull();
+      expect(document.querySelector(`#${id}-selector`)).toBeNull();
+    }
+    clearSent();
+    el("#profile-readout").click();
+    el("#model-readout").click();
+    el("#reasoning-readout").click();
+    await tick();
+    expect(ws.sent).toHaveLength(0);
+    await backToManager();
+  });
+
   it("the composer steers the viewed subagent (taskFollowup frame addressed to the task)", async () => {
     await openSubagent();
     // No staged attachments: steering is text-only on the wire, and the

@@ -3873,6 +3873,12 @@ body.workbench-resizing {
     color: var(--text-primary);
 }
 
+/* PREVIEW STATE (workbench-state.ts WorkbenchTab.preview): the same tab in
+   its browsing state -- the italic name is the ONLY visible difference. */
+.workbench-tab.preview .workbench-tab-label {
+    font-style: italic;
+}
+
 .workbench-dirty {
     color: var(--accent, var(--text-secondary));
 }

@@ -52,6 +52,7 @@ function renderTree(props: Partial<Parameters<typeof FileTree>[0]> = {}): HTMLEl
       tree={props.tree ?? emptyFileTree()}
       onToggleDir={props.onToggleDir ?? noop}
       onOpenFile={props.onOpenFile ?? noop}
+      onOpenFilePermanent={props.onOpenFilePermanent}
       onRefresh={props.onRefresh ?? noop}
       onContextMenu={props.onContextMenu ?? noop}
     />,
@@ -404,6 +405,39 @@ describe("file tree rendering", () => {
     const link = root.querySelector('[data-path="/rootA/link-etc"]')!;
     expect(link.querySelector(".ft-symlink")).toBeTruthy();
     expect(link.querySelector(".ft-row-btn")!.getAttribute("title")).toContain("target not resolved");
+  });
+
+  it("double-click on a FILE row hands the path to onOpenFilePermanent; dir rows and the unwired tree carry no such event", () => {
+    const clicked: string[] = [];
+    const promoted: string[] = [];
+    const toggled: string[] = [];
+    const mk = (wired: boolean): HTMLElement =>
+      renderTree({
+        tree: treeWith({
+          roots: { status: "ok", entries: [{ name: "rootA", path: "/rootA" }] },
+          expanded: { "/rootA": true },
+          dirs: { "/rootA": { status: "ok", entries: [entry("sub", true), entry("a.txt")] } },
+        }),
+        onOpenFile: (p) => clicked.push(p),
+        onToggleDir: (p) => toggled.push(p),
+        ...(wired ? { onOpenFilePermanent: (p: string) => promoted.push(p) } : {}),
+      });
+
+    // Wired: the file row's double-click promotes ITS path.
+    const root = mk(true);
+    const fileRow = root.querySelector('[data-path="/rootA/a.txt"] .ft-row-btn')!;
+    fileRow.dispatchEvent({ type: "dblclick", currentTarget: fileRow } as unknown as Event);
+    expect(promoted).toEqual(["/rootA/a.txt"]);
+    expect(clicked).toEqual([]); // a dblclick never rides the click wire here
+    // Dir rows: no promote wire.
+    const dirRow = root.querySelector('[data-path="/rootA/sub"] .ft-row-btn')!;
+    dirRow.dispatchEvent({ type: "dblclick", currentTarget: dirRow } as unknown as Event);
+    expect(promoted).toEqual(["/rootA/a.txt"]);
+    expect(toggled).toEqual([]);
+    // Unwired: no onDblclick lands on the DOM at all.
+    const bare = mk(false);
+    const bareBtn = bare.querySelector('[data-path="/rootA/a.txt"] .ft-row-btn')!;
+    expect((bareBtn as unknown as Record<string, unknown>).ondblclick ?? bareBtn.getAttribute("ondblclick")).toBeFalsy();
   });
 
   it("right-click and Menu/Shift+F10 hand (event, path, rowEl, KIND) to the app's menu", () => {

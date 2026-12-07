@@ -9,7 +9,9 @@
 // open/close/activate back. sessionStorage, never localStorage: the pane is
 // per-TAB -- shared storage would make every browser tab inherit and clobber
 // every other tab's tab set. Garbage decodes to zero tabs; an empty list
-// persists as empty. See workbench.tsx's tab-persistence header for the
+// persists as empty. PREVIEW tabs never persist either: transient browsing
+// state (the placeholder doctrine -- the record only ever holds committed
+// tabs). See workbench.tsx's tab-persistence header for the
 // record shape and validation rules.
 //
 // `kind` widened with the first real producers: "files" is the workspace
@@ -29,6 +31,11 @@ export interface WorkbenchTab {
   /** Unsaved-changes flag; the strip shows the dot. Written by future
    *  phases (setTabDirty), display-only for now. */
   dirty: boolean;
+  /** PREVIEW STATE -- the same tab in its browsing seat: any commit (a
+   *  second click, an edit) promotes it by flipping this flag IN PLACE --
+   *  id, position, label and dirty never move. At most one exists at a
+   *  time; never persisted (transient browsing state, placeholder doctrine). */
+  preview?: boolean;
 }
 
 export interface WorkbenchTabState {
@@ -44,11 +51,50 @@ export function emptyWorkbenchState(): WorkbenchTabState {
 /**
  * Open a tab and make it active. Idempotent by id: a tab that is already
  * open is only activated -- its existing label/dirty survive, because
- * "reopen" must not wipe the state a later phase hangs off the tab.
+ * "reopen" must not wipe the state a later phase hangs off the tab. One
+ * exception: a normal open PROMOTES a preview (flips its flag in place,
+ * nothing else moves) -- the caller asked for this file as a plain tab.
  */
 export function openTab(state: WorkbenchTabState, tab: WorkbenchTab): WorkbenchTabState {
-  if (state.tabs.some((t) => t.id === tab.id)) return activateTab(state, tab.id);
+  const existing = state.tabs.find((t) => t.id === tab.id);
+  if (existing) {
+    const next = existing.preview === true ? mapTab(state, tab.id, () => ({ preview: false })) : state;
+    return activateTab(next, tab.id);
+  }
   return { tabs: [...state.tabs, tab], activeId: tab.id };
+}
+
+/**
+ * Open a file's PREVIEW tab and make it active. Same path already open:
+ * activate only -- a permanent tab is never demoted and a preview never
+ * promotes by re-click. A different file's preview open: the old preview
+ * really closes; no discard gate is needed because an edit promotes, so a
+ * preview never holds unsaved bytes.
+ */
+export function openPreviewTab(state: WorkbenchTabState, tab: WorkbenchTab): WorkbenchTabState {
+  if (state.tabs.some((t) => t.id === tab.id)) return activateTab(state, tab.id);
+  const preview = state.tabs.find((t) => t.preview === true);
+  const next = preview === undefined ? state : closeTab(state, preview.id);
+  const fresh: WorkbenchTab = { ...tab, preview: true };
+  if (preview !== undefined && preview.id === state.activeId) {
+    const i = state.tabs.findIndex((t) => t.id === preview.id);
+    const tabs = [...next.tabs];
+    tabs.splice(Math.min(i, tabs.length), 0, fresh);
+    return { tabs, activeId: fresh.id };
+  }
+  return { tabs: [...next.tabs, fresh], activeId: fresh.id };
+}
+
+/**
+ * Promote a preview to a permanent tab: the flag flip and NOTHING else.
+ * The editor session lives outside this state entirely, so a flip cannot
+ * reset it. Unknown id or an already-permanent tab: the SAME state
+ * reference comes back (a redundant promote never notifies).
+ */
+export function promoteTab(state: WorkbenchTabState, id: string): WorkbenchTabState {
+  const tab = state.tabs.find((t) => t.id === id);
+  if (!tab || tab.preview !== true) return state;
+  return mapTab(state, id, () => ({ preview: false }));
 }
 
 /**
@@ -148,6 +194,8 @@ function mapTab(
 export interface WorkbenchStore {
   get(): WorkbenchTabState;
   open(tab: WorkbenchTab): void;
+  openPreview(tab: WorkbenchTab): void;
+  promote(id: string): void;
   close(id: string): void;
   activate(id: string): void;
   setLabel(id: string, label: string): void;
@@ -173,6 +221,8 @@ export function createWorkbenchStore(initial: WorkbenchTabState = emptyWorkbench
   return {
     get: () => state,
     open: (tab) => apply(openTab(state, tab)),
+    openPreview: (tab) => apply(openPreviewTab(state, tab)),
+    promote: (id) => apply(promoteTab(state, id)),
     close: (id) => apply(closeTab(state, id)),
     activate: (id) => apply(activateTab(state, id)),
     setLabel: (id, label) => apply(setTabLabel(state, id, label)),

@@ -473,8 +473,13 @@ export interface FileTreeProps {
   tree: FileTreeState;
   /** Expand/collapse click (the app runs toggleDir and dispatches the fetch). */
   onToggleDir: (path: string) => void;
-  /** File click: the app opens a "file" tab (id = path) and reveals the pane. */
+  /** File click: the app opens the file's PREVIEW tab (id = path) and
+   *  reveals the pane. */
   onOpenFile: (path: string) => void;
+  /** File DOUBLE-click: promote that file's preview in place (a state flip,
+   *  never a close-and-reopen). Optional wire: without it a double-click is
+   *  just two preview opens. */
+  onOpenFilePermanent?: (path: string) => void;
   /** Re-request the roots + expanded dirs (fresh ids invalidate in-flight). */
   onRefresh: () => void;
   /** Right-click (and Menu/Shift+F10) on any row: the app arms the ContextMenu
@@ -523,12 +528,13 @@ function rowEvents(
   };
 }
 
-function DirChildren({ tree, path, depth, onToggleDir, onOpenFile, onContextMenu }: {
+function DirChildren({ tree, path, depth, onToggleDir, onOpenFile, onOpenFilePermanent, onContextMenu }: {
   tree: FileTreeState;
   path: string;
   depth: number;
   onToggleDir: (p: string) => void;
   onOpenFile: (p: string) => void;
+  onOpenFilePermanent?: (p: string) => void;
   onContextMenu: FileTreeProps["onContextMenu"];
 }) {
   const state = tree.dirs[path];
@@ -549,6 +555,7 @@ function DirChildren({ tree, path, depth, onToggleDir, onOpenFile, onContextMenu
           depth={depth}
           onToggleDir={onToggleDir}
           onOpenFile={onOpenFile}
+          onOpenFilePermanent={onOpenFilePermanent}
           onContextMenu={onContextMenu}
         />
       ))}
@@ -568,12 +575,13 @@ function DirChildren({ tree, path, depth, onToggleDir, onOpenFile, onContextMenu
   );
 }
 
-function TreeRow({ tree, entry, depth, onToggleDir, onOpenFile, onContextMenu }: {
+function TreeRow({ tree, entry, depth, onToggleDir, onOpenFile, onOpenFilePermanent, onContextMenu }: {
   tree: FileTreeState;
   entry: DirEntryWire;
   depth: number;
   onToggleDir: (p: string) => void;
   onOpenFile: (p: string) => void;
+  onOpenFilePermanent?: (p: string) => void;
   onContextMenu: FileTreeProps["onContextMenu"];
 }) {
   const expanded = entry.isDir === true && tree.expanded[entry.path] === true;
@@ -618,6 +626,11 @@ function TreeRow({ tree, entry, depth, onToggleDir, onOpenFile, onContextMenu }:
         title={title}
         aria-expanded={entry.isDir ? (expanded ? "true" : "false") : undefined}
         onClick={open}
+        // File rows only: the second click of the pair re-opens the same
+        // preview (idempotent activate), so this promote never fights it.
+        onDblclick={
+          !entry.isDir && onOpenFilePermanent ? () => onOpenFilePermanent(entry.path) : undefined
+        }
         {...rowEvents(entry.path, entry.isDir ? "dir" : "file", onContextMenu)}
       >
         <span className="ft-caret" aria-hidden="true">
@@ -718,6 +731,7 @@ export function FileTree(p: FileTreeProps) {
                     depth={1}
                     onToggleDir={p.onToggleDir}
                     onOpenFile={p.onOpenFile}
+                    onOpenFilePermanent={p.onOpenFilePermanent}
                     onContextMenu={p.onContextMenu}
                   />
                 ) : null}

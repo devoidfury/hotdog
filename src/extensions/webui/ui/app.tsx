@@ -169,6 +169,7 @@ import {
   onActivateWorkbenchTab,
   onCloseWorkbenchTab,
   onOpenFilePath,
+  onPreviewFilePath,
   onFilePathMenu,
   onTreeUploadPicked,
   treeUploadRef,
@@ -1321,6 +1322,7 @@ function App() {
           state={workbenchStore.get()}
           onActivate={(id) => onActivateWorkbenchTab(id)}
           onCloseTab={(id) => onCloseWorkbenchTab(id)}
+          onPromoteTab={(id) => workbenchStore.promote(id)}
           onReorder={(dragId: string, targetId: string) => workbenchStore.move(dragId, targetId)}
           onResizeStart={workbenchPanel.onPointerDown}
           onResizeMove={workbenchPanel.onPointerMove}
@@ -1342,7 +1344,10 @@ function App() {
           fileTree={{
             tree: fileTree,
             onToggleDir: onTreeToggleDir,
-            onOpenFile: (path: string) => onOpenFilePath(path, ensureWorkbenchVisible),
+            // Single click browses (preview); the double-click promotes the
+            // tab the clicks already opened -- a pure flag flip, no reopen.
+            onOpenFile: (path: string) => onPreviewFilePath(path, ensureWorkbenchVisible),
+            onOpenFilePermanent: (path: string) => workbenchStore.promote(path),
             onRefresh: onTreeRefresh,
             onContextMenu: onFilePathMenu,
           }}

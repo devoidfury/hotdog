@@ -134,6 +134,9 @@ function setSession(path: string, next: EditorSession): void {
   // The tab dot mirrors buffer.dirty -- one writer, and the store's no-op
   // guard keeps unchanged flags from notifying.
   workbenchStore.setDirty(path, next.buffer.dirty);
+  // An edit COMMITS the user to the file: promote its preview so the next
+  // single-click elsewhere cannot close a tab holding unsaved bytes.
+  if (next.buffer.dirty) workbenchStore.promote(path);
   // HOT EXIT: the same writer drives the stash. Dirty buffers mirror
   // through the debounced writer; a buffer going clean clears its record
   // NOW, so a stale stash can never outlive the save/undo that made it
@@ -331,6 +334,18 @@ export function onCloseWorkbenchTab(id: string): void {
   // clean close keeps both for the zero-traffic reopen).
   dropSession(id);
   workbenchStore.close(id);
+}
+
+/** Tree file click: open the file's PREVIEW tab (id = path) and reveal the
+ *  pane through the EXISTING toggle. The one-preview rule closes any OTHER
+ *  file's preview first (its session with it); no discard gate is needed
+ *  because a preview never holds unsaved bytes -- an edit promotes. */
+export function onPreviewFilePath(path: string, ensureDockVisible: () => void): void {
+  const stale = workbenchStore.get().tabs.find((t) => t.preview === true && t.id !== path);
+  if (stale !== undefined) dropSession(stale.id);
+  workbenchStore.openPreview({ id: path, kind: "file", label: baseName(path), dirty: false });
+  ensureDockVisible();
+  ensureFileView(path);
 }
 
 /** Tree file click: open the "file" tab (id = path, so re-clicking reuses

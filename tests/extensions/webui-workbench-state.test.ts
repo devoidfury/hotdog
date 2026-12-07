@@ -7,6 +7,8 @@ import {
   createWorkbenchStore,
   emptyWorkbenchState,
   openTab,
+  openPreviewTab,
+  promoteTab,
   closeTab,
   activateTab,
   setTabLabel,
@@ -179,5 +181,127 @@ describe("createWorkbenchStore", () => {
     const t = store.get().tabs[0]!;
     expect(t.label).toBe("renamed");
     expect(t.dirty).toBe(true);
+  });
+});
+
+// ── Preview tabs: one tab in a special state (workbench-state preview) ─────
+
+const preview = (id: string, over: Partial<WorkbenchTab> = {}): WorkbenchTab =>
+  tab(id, { kind: "file", preview: true, ...over });
+
+describe("openPreviewTab", () => {
+  it("appends the tab in the preview state and activates it", () => {
+    const s = openPreviewTab(emptyWorkbenchState(), preview("/a.ts"));
+    expect(s.tabs).toEqual([{ id: "/a.ts", kind: "file", label: "/a.ts", dirty: false, preview: true }]);
+    expect(s.activeId).toBe("/a.ts");
+  });
+
+  it("the same path clicked again: one tab, still a preview, only activated", () => {
+    let s = openPreviewTab(emptyWorkbenchState(), preview("/a.ts"));
+    s = openPreviewTab(openTab(s, tab("p.txt")), preview("/a.ts")); // re-click after focus moved
+    expect(s.tabs).toHaveLength(2);
+    expect(s.tabs[0]!.preview).toBe(true); // never promoted by a re-click
+    expect(s.activeId).toBe("/a.ts");
+  });
+
+  it("a preview of a DIFFERENT file closes the current preview; permanents are untouched", () => {
+    let s = openPreviewTab(emptyWorkbenchState(), preview("/a.ts"));
+    s = openTab(s, tab("/keep.txt")); // a permanent neighbor
+    s = openTab(s, tab("p2.txt")); // ...and another
+    s = activateTab(s, "p2.txt");
+    s = openPreviewTab(s, preview("/b.ts"));
+    expect(s.tabs.map((t) => t.id)).toEqual(["/keep.txt", "p2.txt", "/b.ts"]);
+    expect(s.tabs[2]!.preview).toBe(true);
+    expect(s.activeId).toBe("/b.ts");
+  });
+
+  it("replacement takes the ACTIVE preview's seat; an inactive preview's seat is left empty", () => {
+    // Active preview: the new one lands at its index (the strip never jumps
+    // while the user browses).
+    let s = openTab(emptyWorkbenchState(), tab("/keep.txt"));
+    s = openPreviewTab(s, preview("/a.ts"));
+    s = openPreviewTab(s, preview("/b.ts"));
+    expect(s.tabs.map((t) => t.id)).toEqual(["/keep.txt", "/b.ts"]);
+    expect(s.activeId).toBe("/b.ts");
+    s = openTab(openTab(emptyWorkbenchState(), preview("/a.ts")), tab("/keep.txt")); // /keep active
+    s = openPreviewTab(s, preview("/b.ts"));
+    expect(s.tabs.map((t) => t.id)).toEqual(["/keep.txt", "/b.ts"]);
+    expect(s.activeId).toBe("/b.ts");
+  });
+
+  it("never closes a permanent tab, and a permanent open never closes a preview", () => {
+    let s = openPreviewTab(emptyWorkbenchState(), preview("/a.ts"));
+    s = openTab(s, tab("/b.txt")); // normal open beside the preview
+    expect(s.tabs.map((t) => t.id)).toEqual(["/a.ts", "/b.txt"]);
+    expect(s.tabs[0]!.preview).toBe(true); // the preview survives
+    const s2 = openPreviewTab(s, tab("/c.txt", { preview: true })); // another preview
+    expect(s2.tabs.map((t) => t.id)).toEqual(["/b.txt", "/c.txt"]);
+    expect(s2.tabs[0]!.preview).toBeUndefined(); // /b.txt was permanent, untouched
+  });
+});
+
+describe("promoteTab / openTab promotion", () => {
+  it("promote flips ONLY the flag: id, position, label, dirty all ride", () => {
+    let s = openTab(emptyWorkbenchState(), tab("/z.txt")); // a tab before it
+    s = openPreviewTab(s, preview("/a.ts", { label: "alpha.ts", dirty: true }));
+    s = openTab(s, tab("/b.txt"));
+    const t = promoteTab(s, "/a.ts");
+    expect(t.tabs.map((x) => x.id)).toEqual(["/z.txt", "/a.ts", "/b.txt"]); // same seat
+    expect(t.tabs[1]).toEqual({ id: "/a.ts", kind: "file", label: "alpha.ts", dirty: true, preview: false });
+    expect(t.activeId).toBe(s.activeId); // activation untouched
+    // Purity + the no-op rules: unknown id and an already-permanent tab
+    // hand back the SAME reference (a redundant promote never notifies).
+    expect(promoteTab(t, "ghost")).toBe(t);
+    expect(promoteTab(t, "/z.txt")).toBe(t);
+  });
+
+  it("a NORMAL open of a previewed path promotes it in place (openTab idempotence + flip)", () => {
+    let s = openPreviewTab(emptyWorkbenchState(), preview("/a.ts", { label: "keep-me" }));
+    s = openTab(s, { id: "/a.ts", kind: "file", label: "fresh-label", dirty: false });
+    expect(s.tabs).toHaveLength(1); // never duplicated
+    expect(s.tabs[0]!.label).toBe("keep-me"); // reopen still carries no writes
+    expect(s.tabs[0]!.preview).toBe(false);
+    expect(s.activeId).toBe("/a.ts");
+  });
+});
+
+describe("preview click sequences (owner-pinned)", () => {
+  it("click A, click A again, promote, then click B: A stays permanent, B previews", () => {
+    let s = openPreviewTab(emptyWorkbenchState(), preview("/a.ts"));
+    s = openPreviewTab(s, preview("/a.ts"));
+    s = promoteTab(s, "/a.ts");
+    s = openPreviewTab(s, preview("/b.ts"));
+    expect(s.tabs.map((t) => t.id)).toEqual(["/a.ts", "/b.ts"]);
+    expect(s.tabs[0]!.preview).toBe(false); // A: permanent
+    expect(s.tabs[1]!.preview).toBe(true); // B: the preview
+    expect(s.activeId).toBe("/b.ts");
+  });
+
+  it("click A, click B without promoting: A is GONE, only B previews", () => {
+    let s = openPreviewTab(emptyWorkbenchState(), preview("/a.ts"));
+    s = openPreviewTab(s, preview("/b.ts"));
+    expect(s.tabs.map((t) => t.id)).toEqual(["/b.ts"]);
+    expect(s.tabs[0]!.preview).toBe(true);
+    expect(s.activeId).toBe("/b.ts");
+  });
+});
+
+describe("preview store surface", () => {
+  it("openPreview and promote notify only on actual change", () => {
+    const store = createWorkbenchStore();
+    let bumps = 0;
+    store.subscribe(() => bumps++);
+    store.openPreview(preview("/a.ts"));
+    expect(bumps).toBe(1);
+    // Already open AND active: activate-only, no change, no notify.
+    store.openPreview(preview("/a.ts"));
+    expect(bumps).toBe(1);
+    store.promote("/a.ts");
+    expect(bumps).toBe(2);
+    store.promote("/a.ts"); // already permanent: no-op
+    expect(bumps).toBe(2);
+    store.promote("ghost");
+    expect(bumps).toBe(2);
+    expect(store.get().tabs[0]).toEqual({ id: "/a.ts", kind: "file", label: "/a.ts", dirty: false, preview: false });
   });
 });

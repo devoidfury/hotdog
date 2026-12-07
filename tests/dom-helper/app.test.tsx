@@ -7561,6 +7561,190 @@ describe("workbench file tree (real app wiring)", () => {
   });
 });
 
+// ── Workbench preview tabs (real app wiring) ────────────────────────────────
+// Harness truths: (1) the unpinned dock's tree IS the Files tab's body, so
+// every interaction hops back through the Files seat (the idiom of the suite
+// above); (2) a dblclick dispatched on a row mounted when the gesture started
+// IS the real gesture -- what the tree-pinned shape delivers; (3) each test
+// uses its OWN paths: the view cache survives tab closes, so a reused path
+// would answer from an earlier test's state.
+
+describe("workbench preview tabs (real app wiring)", () => {
+  const openPane = async (): Promise<void> => {
+    if (!document.querySelector("#workbench-panel")) {
+      el("#workbench-toggle").click();
+      await tick();
+    }
+  };
+  const tabTitles = (): string[] => els("#workbench-tabs [role=tab]").map((b) => b.getAttribute("title") ?? "");
+  const previewWrappers = (): HTMLElement[] => els("#workbench-tabs .workbench-tab.preview");
+  /** Back to the Files seat: the tree remounts and its rows are live again. */
+  const backToTree = async (): Promise<void> => {
+    els("#workbench-tabs [role=tab]")[0]!.click();
+    await tick();
+  };
+  const rowBtn = (p: string): HTMLElement => el(`.ft-row[data-path="${p}"] .ft-row-btn`);
+  const clickRow = async (p: string): Promise<void> => {
+    rowBtn(p).click();
+    await tick();
+  };
+  /** The real double-click: a click, then the dblclick the browser delivers
+   *  after the pair. The row is captured while mounted; the click's body
+   *  switch detaches it -- what a real second click does unpinned. */
+  const dblClickRow = async (p: string): Promise<void> => {
+    const btn = rowBtn(p);
+    btn.click();
+    await tick();
+    btn.dispatchEvent({ type: "dblclick", currentTarget: btn } as unknown as Event);
+    await tick();
+  };
+
+  async function openTreeWithFiles(files: { name: string; path: string }[]): Promise<void> {
+    await attach();
+    await openPane();
+    for (const t of [...workbenchStore.get().tabs]) workbenchStore.close(t.id);
+    await tick();
+    clearSent();
+    el("#wtab-files").click();
+    await tick();
+    for (const r of sent<{ requestId: number; path?: string }>("listDir")) {
+      ws.fireMessage(
+        r.path === undefined
+          ? { type: "listDirResult", requestId: r.requestId, roots: [{ name: "rootA", path: "/rootA" }] }
+          : { type: "listDirResult", requestId: r.requestId, path: r.path, entries: files.map((f) => ({ ...f, isDir: false, size: 3 })) },
+      );
+    }
+    await tick();
+    if (els(".ft-file").length === 0) {
+      // The suite's expansion memory may have left rootA collapsed: expand
+      // it and answer the dir request it mints.
+      clearSent();
+      el(".ft-root .ft-row-btn").click();
+      await tick();
+      for (const r of sent<{ requestId: number; path: string }>("listDir")) {
+        ws.fireMessage({ type: "listDirResult", requestId: r.requestId, path: r.path, entries: files.map((f) => ({ ...f, isDir: false, size: 3 })) });
+      }
+      await tick();
+    }
+    expect(els(".ft-file")).toHaveLength(files.length);
+  }
+
+  afterEach(async () => {
+    confirmAnswer = true; // a dirty preview dies through the close gate honestly
+    for (const b of [...els(".workbench-tab-close")]) {
+      confirmAnswer = true;
+      b.click();
+      await tick();
+    }
+    for (const t of [...workbenchStore.get().tabs]) workbenchStore.close(t.id);
+    await tick();
+    if (document.querySelector("#workbench-panel")) {
+      el("#workbench-toggle").click();
+      await tick();
+    }
+  });
+
+  it("tree click opens the PREVIEW (italic state) and reads; the row double-click promotes in place with ZERO new frames", async () => {
+    const A = "/rootA/prev1.txt";
+    await openTreeWithFiles([{ name: "prev1.txt", path: A }]);
+    await clickRow(A);
+    expect(tabTitles()).toEqual(["Files", "prev1.txt"]);
+    expect(previewWrappers()).toHaveLength(1); // the italic state is on the wrapper
+    expect(previewWrappers()[0]!.querySelector(`[id="wtab-${A}"]`)).toBeTruthy();
+    const read = sent<{ requestId: number; path: string }>("readFile").pop()!;
+    expect(read.path).toBe(A);
+
+    await backToTree();
+    clearSent();
+    await dblClickRow(A); // the clicks re-activate the open preview; the dblclick flips
+    expect(previewWrappers()).toHaveLength(0);
+    expect(tabTitles()).toEqual(["Files", "prev1.txt"]); // same seat, same identity
+    expect(sent("readFile")).toHaveLength(0); // promotion re-requests nothing
+    expect(workbenchStore.get().tabs.find((t) => t.id === A)?.preview).toBe(false);
+  });
+
+  it("OWNER sequence 1: click A, click A, promote, click B -- A stays permanent, B previews", async () => {
+    const A = "/rootA/prev2a.txt";
+    const B = "/rootA/prev2b.txt";
+    await openTreeWithFiles([{ name: "prev2a.txt", path: A }, { name: "prev2b.txt", path: B }]);
+    await clickRow(A);
+    await backToTree();
+    await clickRow(A); // the second click of the pair: still the preview
+    expect(previewWrappers()).toHaveLength(1);
+    await backToTree();
+    await dblClickRow(A); // ...and the promote
+    expect(previewWrappers()).toHaveLength(0);
+    await backToTree();
+    await clickRow(B);
+    expect(tabTitles()).toEqual(["Files", "prev2a.txt", "prev2b.txt"]);
+    expect(previewWrappers()).toHaveLength(1);
+    expect(previewWrappers()[0]!.querySelector(`[id="wtab-${B}"]`)).toBeTruthy();
+    // A is untouched: still open, still permanent, still beside the preview.
+    expect(tabTitles()).toContain("prev2a.txt");
+  });
+
+  it("OWNER sequence 2: click A, click B without promoting -- A is GONE, only B previews", async () => {
+    const A = "/rootA/prev3a.txt";
+    const B = "/rootA/prev3b.txt";
+    await openTreeWithFiles([{ name: "prev3a.txt", path: A }, { name: "prev3b.txt", path: B }]);
+    await clickRow(A);
+    await backToTree();
+    await clickRow(B);
+    expect(tabTitles()).toEqual(["Files", "prev3b.txt"]);
+    expect(previewWrappers()).toHaveLength(1);
+    expect(previewWrappers()[0]!.querySelector(`[id="wtab-${B}"]`)).toBeTruthy();
+    expect(workbenchStore.get().tabs.some((t) => t.id === A)).toBe(false);
+  });
+
+  it("typing promotes the preview; the caret and the undo stack survive the flip", async () => {
+    const A = "/rootA/prev4.txt";
+    await openTreeWithFiles([{ name: "prev4.txt", path: A }]);
+    await clickRow(A);
+    const read = sent<{ requestId: number; path: string }>("readFile").pop()!;
+    expect(read.path).toBe(A);
+    ws.fireMessage({ type: "readFileResult", requestId: read.requestId, path: A, offset: 0, content: "ab\n", mtimeMs: 1000 });
+    await tick();
+    expect(previewWrappers()).toHaveLength(1);
+    expect(el(".editor")).toBeTruthy(); // the preview is a FULL editor, not a lesser body
+
+    // Type: the buffer edit commits, the tab promotes on the way through
+    // setSession (the existing dirty signal, not a second invention).
+    key(el(".editor-input"), "End");
+    await tick();
+    key(el(".editor-input"), "c");
+    await tick();
+    expect((el(".editor-code").textContent ?? "").replace(/\u00a0/g, "")).toBe("abc");
+    expect(previewWrappers()).toHaveLength(0); // promoted by the edit itself
+    expect(el(".workbench-dirty")).toBeTruthy();
+    expect(tabTitles()).toEqual(["Files", "prev4.txt"]); // same seat throughout
+
+    // The undo stack rode the flip: Ctrl+Z replays the typing step.
+    key(el(".editor-input"), "z", { ctrlKey: true });
+    await tick();
+    expect((el(".editor-code").textContent ?? "").replace(/\u00a0/g, "")).toBe("ab");
+  });
+
+  it("a preview never persists: the record holds only the committed tabs", async () => {
+    const A = "/rootA/prev5.txt";
+    const session = new Map<string, string>();
+    (window as unknown as Record<string, unknown>).sessionStorage = {
+      getItem: (k: string) => session.get(k) ?? null,
+      setItem: (k: string, v: string) => void session.set(k, String(v)),
+      removeItem: (k: string) => void session.delete(k),
+    };
+    try {
+      await openTreeWithFiles([{ name: "prev5.txt", path: A }]);
+      await clickRow(A); // the ACTIVE tab is now an uncommitted preview
+      const record = JSON.parse(session.get(WORKBENCH_TABS_KEY)!) as { tabs: { id: string }[]; activeId: string | null };
+      expect(record.tabs.map((t) => t.id)).toEqual(["files"]);
+      // The preview owned the seat: the record falls back to a committed tab.
+      expect(record.activeId).toBe("files");
+    } finally {
+      delete (window as unknown as Record<string, unknown>).sessionStorage;
+    }
+  });
+});
+
 // ── File links in the transcript (real app wiring) ──────────────────────────
 // The one click sink (chat/file-links.ts) rides the app root; path headers,
 // file:// markdown links (parsed and bare autolinks), and stamped workflow
@@ -8158,13 +8342,22 @@ describe("workbench tab persistence (real app wiring)", () => {
       ],
     });
     await tick();
-    els(".ft-file .ft-row-btn")[0]!.click();
+    const rowA = els(".ft-file .ft-row-btn")[0]!;
+    rowA.click();
+    await tick();
+    // Tree clicks open PREVIEW tabs and previews never persist, so the
+    // clicks commit through the double-click (the real promote gesture)
+    // before the persistence assertions below.
+    rowA.dispatchEvent({ type: "dblclick", currentTarget: rowA } as unknown as Event);
     await tick();
     // Back to the tree before the next click: opening a file tab ACTIVATES
     // it, and the tree body unmounts with the tab switch.
     els("#workbench-tabs [role=tab]")[0]!.click();
     await tick();
-    els(".ft-file .ft-row-btn")[1]!.click();
+    const rowB = els(".ft-file .ft-row-btn")[1]!;
+    rowB.click();
+    await tick();
+    rowB.dispatchEvent({ type: "dblclick", currentTarget: rowB } as unknown as Event);
     await tick();
     // Both file tabs recorded IN OPEN ORDER (ids = paths, labels = basenames),
     // the last-opened active.

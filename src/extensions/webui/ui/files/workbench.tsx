@@ -76,6 +76,8 @@ export interface WorkbenchFileTreeWire {
   tree: FileTreeState;
   onToggleDir: (path: string) => void;
   onOpenFile: (path: string) => void;
+  /** File double-click: promote that file's preview (see tree.tsx). */
+  onOpenFilePermanent?: (path: string) => void;
   onRefresh: () => void;
   /** Row-kind aware (see files/tree.tsx FileTreeRowKind): the app builds the
    *  menu grammar from the kind the row hands over. */
@@ -114,13 +116,16 @@ export const workbenchStore = createWorkbenchStore();
 // Record: {"tabs":[{id,kind,label}],"activeId":...}. Only the real kinds
 // ("files", "file") persist -- placeholders are demo content (an active
 // placeholder falls back to the first persisted tab, so the record never
-// names a tab the decoder would reject). `dirty` is not stored (display-
-// only, no writer). An empty list persists AS empty: close the last tab,
-// reload, see none. Anything failing validation decodes to null and boots
-// zero tabs, silently: garbage JSON, a non-object record, unknown kinds,
-// empty or duplicate ids, or an activeId violating the state invariant
-// (non-null exactly when non-empty, always naming a live tab). A half-open
-// tab set is worse than none: ids double as paths and DOM ids.
+// names a tab the decoder would reject). PREVIEW tabs never persist either:
+// a preview is transient browsing state, and restoring it as a permanent
+// tab would defeat the one-preview rule on the first click after reload.
+// `dirty` is not stored (display-only, no writer). An empty list persists
+// AS empty: close the last tab, reload, see none. Anything failing
+// validation decodes to null and boots zero tabs, silently: garbage JSON, a
+// non-object record, unknown kinds, empty or duplicate ids, or an activeId
+// violating the state invariant (non-null exactly when non-empty, always
+// naming a live tab). A half-open tab set is worse than none: ids double as
+// paths and DOM ids.
 
 export const WORKBENCH_TABS_KEY = "hotdog.workbenchTabs";
 
@@ -182,7 +187,7 @@ export function persistWorkbenchTabs(state: WorkbenchTabState): void {
   const storage = tabsStorage();
   if (!storage) return;
   const tabs = state.tabs
-    .filter((t) => t.kind === "files" || t.kind === "file")
+    .filter((t) => (t.kind === "files" || t.kind === "file") && t.preview !== true)
     .map((t) => ({ id: t.id, kind: t.kind, label: t.label }));
   const activeId = tabs.some((t) => t.id === state.activeId) ? state.activeId : tabs[0]?.id ?? null;
   try {
@@ -215,6 +220,9 @@ interface WorkbenchPanelProps {
   state: WorkbenchTabState;
   onActivate: (id: string) => void;
   onCloseTab: (id: string) => void;
+  /** Double-click on a PREVIEW tab: promote it (see promoteTab). Only
+   *  preview tabs ever fire it; absent = no promote gesture. */
+  onPromoteTab?: (id: string) => void;
   /** Drag-reorder: drop the dragged tab onto the target tab's slot (see
    *  moveTab). Optional wire: no handler = nothing is draggable (a strip
    *  that cannot honor the gesture never offers it). */
@@ -396,7 +404,7 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
   // active flip, which the diff syncs from props OVER the stamped class -- or
   // their labels re-decides. Panel width is not in the shape; the observer
   // covers it.
-  const stripShape = [p.state.activeId ?? "", ...stripTabs.map((t) => `${t.id}\u0000${t.label}\u0000${t.dirty ? 1 : 0}`)].join("\u0001");
+  const stripShape = [p.state.activeId ?? "", ...stripTabs.map((t) => `${t.id}\u0000${t.label}\u0000${t.dirty ? 1 : 0}\u0000${t.preview ? 1 : 0}`)].join("\u0001");
   if (stripShape !== stripMeasured) {
     stripMeasured = stripShape;
     queueMicrotask(measureTabClips);
@@ -456,6 +464,7 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
             tree={p.fileTree!.tree}
             onToggleDir={p.fileTree!.onToggleDir}
             onOpenFile={p.fileTree!.onOpenFile}
+            onOpenFilePermanent={p.fileTree!.onOpenFilePermanent}
             onRefresh={p.fileTree!.onRefresh}
             onContextMenu={p.fileTree!.onContextMenu}
             pin={treePin}
@@ -492,7 +501,7 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
             return (
             <div
               key={t.id}
-              className={`workbench-tab${t.id === p.state.activeId ? " active" : ""}`}
+              className={`workbench-tab${t.preview === true ? " preview" : ""}${t.id === p.state.activeId ? " active" : ""}`}
               // dragover on the files seat stays un-prevented: the browser
               // shows no-drop, the honest cursor for an anchor.
               onDragover={
@@ -552,6 +561,12 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
                     : undefined
                 }
                 onClick={() => activate(t.id)}
+                // The second click of a double-click lands here too: activate
+                // is idempotent, so the pair reads as preview-open, activate,
+                // promote -- no handler fights the other.
+                onDblclick={
+                  t.preview === true && p.onPromoteTab ? () => p.onPromoteTab!(t.id) : undefined
+                }
                 onKeydown={(e: KeyboardEvent) => onTabKeydown(e, stripTabs, i, activate)}
               >
                 {isFiles ? <IconTreeRoot /> : tone ? (
@@ -604,6 +619,7 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
                 tree={p.fileTree.tree}
                 onToggleDir={p.fileTree.onToggleDir}
                 onOpenFile={p.fileTree.onOpenFile}
+                onOpenFilePermanent={p.fileTree.onOpenFilePermanent}
                 onRefresh={p.fileTree.onRefresh}
                 onContextMenu={p.fileTree.onContextMenu}
                 pin={treePin}

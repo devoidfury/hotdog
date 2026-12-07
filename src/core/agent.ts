@@ -242,6 +242,10 @@ export class Agent implements AgentLike {
   #emittedReasoningEffort: string | null = null;
   /** Last reasoningEffortSource value pushed to the sink (same slot rule). */
   #emittedReasoningSource: ReasoningSource | null = null;
+  /** True while the constructor seeds the profile pin: a birth-state effort is
+   *  not a switch, and firing REASONING_CHANGE here would append a record on
+   *  every construction -- and every cold resume that re-applies the pin. */
+  #reasoningSeeding = true;
   #isRestoring: boolean;
   #running: boolean;
   abortSignal: AbortSignal | null;
@@ -339,6 +343,7 @@ export class Agent implements AgentLike {
     // baseline; record it so the first post-boot move emits only real changes.
     this.#emittedReasoningEffort = this.reasoningStatus.effort ?? null;
     this.#emittedReasoningSource = this.reasoningStatus.source;
+    this.#reasoningSeeding = false;
     this.#isRestoring = false;
     this.#running = false;
     this.abortSignal = options.abortSignal || null;
@@ -483,11 +488,17 @@ export class Agent implements AgentLike {
     const { effort, source } = this.reasoningStatus;
     const next = effort ?? null;
     if (next === this.#emittedReasoningEffort && source === this.#emittedReasoningSource) return;
+    const old = this.#emittedReasoningEffort;
     this.#emittedReasoningEffort = next;
     this.#emittedReasoningSource = source;
     if (this.sink) {
       this.sink.emit({ type: OUTPUT_EVENT.SESSION_STATE, key: "effectiveReasoningEffort", value: next });
       this.sink.emit({ type: OUTPUT_EVENT.SESSION_STATE, key: "reasoningEffortSource", value: source });
+    }
+    // A hook and not the SESSION_STATE event: the event is a live UI broadcast,
+    // nothing persists it. Audit only -- confirm-before-mirror owns the ROW.
+    if (!this.#reasoningSeeding && next !== old) {
+      this.hooks.notifyHooks(HOOKS.REASONING_CHANGE, { agent: this, oldEffort: old, newEffort: next });
     }
   }
 

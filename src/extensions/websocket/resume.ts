@@ -106,7 +106,8 @@ export async function adoptSessionLog(
     );
     const meta = registry.get(sessionId)?.metadata;
     // The log may have a PROFILE_SWITCH the index row hasn't mirrored yet.
-    // Overlay it.
+    // Overlay it. Conversation-confirmed only: replay applies the deriver's
+    // stranded-switch guard, so an unhonored switch can never land here.
     if (profile && profile !== agent.profileName) {
       const p = registry.listProfiles()[profile];
       if (p) {

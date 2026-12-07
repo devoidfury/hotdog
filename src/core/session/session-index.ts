@@ -80,6 +80,14 @@ export interface SessionRow {
   title: string | null;
   profile: string | null;
   model: string | null;
+  /**
+   * Effective reasoning effort the session ran on (confirm-mirrored from the
+   * agent; re-derivable from the log's reasoning_change records). Null means
+   * the log attests nothing -- an attested unset and an unknown both read
+   * null, and resume treats both as "derive from the model/profile it
+   * restored", which is what an unset override means.
+   */
+  reasoning_effort: string | null;
   /** Sidebar ctx display: last token_usage record's per-call totalTokens. */
   ctx_used: number | null;
   /** Its contextWindow; absent/0 on pre-window logs. */
@@ -118,6 +126,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   title        TEXT,
   profile      TEXT,
   model        TEXT,
+  reasoning_effort TEXT,
   ctx_used     INTEGER,
   ctx_total    INTEGER,
   search_text  TEXT,
@@ -181,6 +190,7 @@ function openPrepared(path: string): Database {
     if (!cols.has("created_at")) next.exec("ALTER TABLE sessions ADD COLUMN created_at INTEGER");
     if (!cols.has("last_activity_at")) next.exec("ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER");
     if (!cols.has("message_count")) next.exec("ALTER TABLE sessions ADD COLUMN message_count INTEGER");
+    if (!cols.has("reasoning_effort")) next.exec("ALTER TABLE sessions ADD COLUMN reasoning_effort TEXT");
     // Covering index for the list path (getSessionListRow). SQLite spills
     // the whole RECORD once any column overflows a page, and the list
     // columns sit AFTER search_text in column order -- reading them from the
@@ -542,6 +552,18 @@ function deriveTitle(entries: Array<{ source: string; content: unknown }>): stri
 }
 
 /**
+ * Index of the last counted (conversation) entry, -1 when none: the shared
+ * confirm-before-mirror boundary -- a switch record attests only when a
+ * counted entry follows it.
+ */
+function lastCountedEntryIndex(entries: LogEntry[]): number {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (isCountedLogEntry(entries[i]!)) return i;
+  }
+  return -1;
+}
+
+/**
  * Model/profile fidelity for rebuilds: the session's model/profile columns
  * are re-derived from the log's own header/switch records, so a rebuilt
  * index restores what the session ran on instead of silently defaulting.
@@ -568,13 +590,7 @@ function deriveTitle(entries: Array<{ source: string; content: unknown }>): stri
 export function deriveModelProfileFromLog(
   entries: LogEntry[],
 ): { model: string | null; profile: string | null } {
-  let lastCounted = -1;
-  for (let i = entries.length - 1; i >= 0; i--) {
-    if (isCountedLogEntry(entries[i]!)) {
-      lastCounted = i;
-      break;
-    }
-  }
+  const lastCounted = lastCountedEntryIndex(entries);
   let model: string | null = null;
   let profile: string | null = null;
   for (let i = 0; i < entries.length; i++) {
@@ -591,6 +607,25 @@ export function deriveModelProfileFromLog(
     }
   }
   return { model, profile };
+}
+
+/**
+ * Reasoning-effort attestation for rebuilds: the last conversation-CONFIRMED
+ * reasoning_change record wins (deriveModelProfileFromLog's rule -- a trailing
+ * record strands, a tool_result never rescues it). An attested unset reads
+ * null, the same as no record. Scans the FULL log, not the epoch: a reasoning
+ * move survives a RESET, like a model/profile switch.
+ */
+export function deriveReasoningEffortFromLog(entries: LogEntry[]): string | null {
+  const lastCounted = lastCountedEntryIndex(entries);
+  let effort: string | null = null;
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]!;
+    if (e.source === LOG_SOURCE.REASONING_CHANGE && i < lastCounted) {
+      effort = typeof e.effort === "string" && e.effort ? e.effort : null;
+    }
+  }
+  return effort;
 }
 
 /**
@@ -675,6 +710,7 @@ export async function syncSessionFromLog(sessionId: string): Promise<SessionRow 
   // log's attestation (legacy logs predate model_change records); the
   // derived value only ever fills an absent column.
   const derived = deriveModelProfileFromLog(full);
+  const derivedReasoning = deriveReasoningEffortFromLog(full);
   // Ctx is display data whose system of record is the log itself (the last
   // token_usage record), and this read sees every record the row's mirror
   // ever mirrored -- so the derived value wins outright; a rewind truncation
@@ -692,8 +728,8 @@ export async function syncSessionFromLog(sessionId: string): Promise<SessionRow 
   withIndex((d) => {
     const write = d.transaction(() => {
       d.run(
-        `INSERT INTO sessions (session_id, path, updated_at, state, last_seq, size, mtime, resume_count, title, profile, model, ctx_used, ctx_total, search_text, created_at, last_activity_at, message_count)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO sessions (session_id, path, updated_at, state, last_seq, size, mtime, resume_count, title, profile, model, reasoning_effort, ctx_used, ctx_total, search_text, created_at, last_activity_at, message_count)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(session_id) DO UPDATE SET
          path = excluded.path,
          updated_at = excluded.updated_at,
@@ -705,6 +741,7 @@ export async function syncSessionFromLog(sessionId: string): Promise<SessionRow 
          title = COALESCE(excluded.title, sessions.title),
          profile = COALESCE(sessions.profile, excluded.profile),
          model = COALESCE(sessions.model, excluded.model),
+         reasoning_effort = COALESCE(sessions.reasoning_effort, excluded.reasoning_effort),
          ctx_used = excluded.ctx_used,
          ctx_total = excluded.ctx_total,
          search_text = excluded.search_text,
@@ -723,6 +760,7 @@ export async function syncSessionFromLog(sessionId: string): Promise<SessionRow 
           title,
           derived.profile,
           derived.model,
+          derivedReasoning,
           ctx.ctxUsed,
           ctx.ctxTotal,
           searchText,
@@ -1221,6 +1259,25 @@ export async function indexSessionProfile(
     d.run(
       `UPDATE sessions SET profile = ? WHERE session_id = ?`,
       [profile, sessionId],
+    );
+  }, true);
+}
+
+/**
+ * Mirror the effective effort into the row. Takes null too -- an attested unset
+ * must be able to clear the column, unlike the model/profile mirrors. Same
+ * confirm-before-mirror contract: production writes only at conversation
+ * confirmation, because an unconfirmed mirror is sticky under the rebuild's
+ * COALESCE.
+ */
+export async function indexSessionReasoning(
+  sessionId: string,
+  effort: string | null,
+): Promise<void> {
+  await atCommitPoint(sessionId, 0, (d) => {
+    d.run(
+      `UPDATE sessions SET reasoning_effort = ? WHERE session_id = ?`,
+      [effort, sessionId],
     );
   }, true);
 }

@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import type { Agent } from "@core/agent.ts";
+import { HOOKS, createHooks } from "@core/hooks.ts";
 import { createFixture, type MockLLMClient } from "../helpers.ts";
 import { allProfilesForSwitch, ProfileManager } from "@core/config/profiles.ts";
 import { normalizeConfigKeys } from "@core/config/index.ts";
@@ -476,5 +477,71 @@ describe("profile merge: config wins on reasoningEffort", () => {
     fs.writeFileSync(path.join(tmpDir, "fixer.profile.md"), "---\nreasoning_effort: low\n---\nBody");
     const manager = await ProfileManager.create(tmpDir);
     expect(manager.getProfilesForSwitch().fixer!.reasoningEffort).toBe("low");
+  });
+});
+
+// REASONING_CHANGE fires on REAL effective-effort moves only: never on the
+// constructor's birth pin, never on a rung-only move (the effort did not move),
+// and null is a real value (an attested unset), not a silence.
+
+describe("REASONING_CHANGE fires on real effort moves only", () => {
+  it("override moves fire old/new; rung-only moves stay silent", () => {
+    const { agent, hooks } = createFixture({
+      model: "p1/thinky",
+      modelRegistry: registry,
+      profileReasoningEffort: "max",
+    });
+    const seen: Array<{ oldEffort: string | null; newEffort: string | null }> = [];
+    hooks.on(HOOKS.REASONING_CHANGE, (p) => {
+      const d = p as { oldEffort: string | null; newEffort: string | null };
+      seen.push({ oldEffort: d.oldEffort, newEffort: d.newEffort });
+    });
+    // (The birth-pin silence is pinned by the next test, which wires its
+    // listener before construction -- a post-hoc listener cannot see it.)
+
+    agent.reasoningEffort = "high";
+    expect(seen).toEqual([{ oldEffort: "max", newEffort: "high" }]);
+
+    // Unset falls back to the pin: the effective effort moved again.
+    agent.reasoningEffort = undefined;
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toEqual({ oldEffort: "high", newEffort: "max" });
+
+    // An override of the same value under the same pin: the rung changed,
+    // the effort did not -- no attestation-worthy move.
+    agent.reasoningEffort = "max";
+    expect(seen).toHaveLength(2);
+  });
+
+  it("the constructor's birth pin fires nothing: the listener is wired before construction", () => {
+    // createFixture builds the agent before a post-hoc hooks.on() could observe
+    // a constructor-time fire, so this pre-wires the bus the agent is built on.
+    const hooks = createHooks();
+    const seen: Array<{ oldEffort: string | null; newEffort: string | null }> = [];
+    hooks.on(HOOKS.REASONING_CHANGE, (p) => {
+      const d = p as { oldEffort: string | null; newEffort: string | null };
+      seen.push({ oldEffort: d.oldEffort, newEffort: d.newEffort });
+    });
+    const { agent } = createFixture({
+      hooks,
+      model: "p1/thinky",
+      modelRegistry: registry,
+      profileReasoningEffort: "max",
+    });
+    // The pin was seeded ("max" is the effective effort); the seeding guard keeps
+    // that birth state from firing. Dropping !#reasoningSeeding makes the
+    // constructor emit ["max"] into seen.
+    expect(agent.reasoningStatus.effort).toBe("max");
+    expect(seen).toHaveLength(0);
+  });
+
+  it("the model entry under a model switch fires with the effective move", () => {
+    const { agent, hooks } = createFixture({ model: "p1/plain", modelRegistry: registry });
+    const seen: Array<string | null> = [];
+    hooks.on(HOOKS.REASONING_CHANGE, (p) => {
+      seen.push((p as { newEffort: string | null }).newEffort);
+    });
+    agent.model = "p1/thinky";
+    expect(seen).toEqual(["low"]);
   });
 });

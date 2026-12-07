@@ -1017,11 +1017,40 @@ test("replayEntriesIntoContext returns last PROFILE_SWITCH profile over SESSION_
   expect(profile).toBe("auditor");
 });
 
-test("replayEntriesIntoContext returns first PROFILE_SWITCH when no later one exists", () => {
+test("replayEntriesIntoContext refuses a trailing PROFILE_SWITCH with no conversation after it (stranded switch)", () => {
+  // The stranded shape (webui dropdown-then-new-session): no counted entry after
+  // the switch, so the session never honored it. The deriver attests the header
+  // here; replay must agree or a cold resume lands on a profile the session
+  // never ran under. The record still rides the log as audit.
   const agent = createMockAgent();
   const entries: LogEntry[] = [
     { ts: "2024-01-01T00:00:00Z", session_id: "test", source: LOG_SOURCE.SESSION_START, content: "", profile: "default" },
     { ts: "2024-01-01T00:00:01Z", session_id: "test", source: LOG_SOURCE.PROFILE_SWITCH, content: "", from_profile: "default", profile: "coder" },
+  ];
+  const { profile } = replayEntriesIntoContext(agent, entries);
+  expect(profile).toBe("default");
+});
+
+test("replayEntriesIntoContext refuses a stranded PROFILE_SWITCH even above a tool_result (not conversation)", () => {
+  const agent = createMockAgent();
+  const entries: LogEntry[] = [
+    { ts: "2024-01-01T00:00:00Z", session_id: "test", source: LOG_SOURCE.SESSION_START, content: "", profile: "default" },
+    { ts: "2024-01-01T00:00:01Z", session_id: "test", source: LOG_SOURCE.INPUT, content: "hi" },
+    { ts: "2024-01-01T00:00:02Z", session_id: "test", source: LOG_SOURCE.PROFILE_SWITCH, content: "", from_profile: "default", profile: "coder" },
+    { ts: "2024-01-01T00:00:03Z", session_id: "test", source: LOG_SOURCE.TOOL_RESULT, content: "r", tool_call_id: "c1" },
+  ];
+  const { profile } = replayEntriesIntoContext(agent, entries);
+  expect(profile).toBe("default");
+});
+
+test("replayEntriesIntoContext lands a conversation-confirmed PROFILE_SWITCH", () => {
+  // The honored shape: a counted entry follows, so the resume restores it.
+  const agent = createMockAgent();
+  const entries: LogEntry[] = [
+    { ts: "2024-01-01T00:00:00Z", session_id: "test", source: LOG_SOURCE.SESSION_START, content: "", profile: "default" },
+    { ts: "2024-01-01T00:00:01Z", session_id: "test", source: LOG_SOURCE.INPUT, content: "hi" },
+    { ts: "2024-01-01T00:00:02Z", session_id: "test", source: LOG_SOURCE.PROFILE_SWITCH, content: "", from_profile: "default", profile: "coder" },
+    { ts: "2024-01-01T00:00:03Z", session_id: "test", source: LOG_SOURCE.INPUT, content: "now on coder" },
   ];
   const { profile } = replayEntriesIntoContext(agent, entries);
   expect(profile).toBe("coder");

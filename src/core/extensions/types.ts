@@ -109,6 +109,7 @@ export interface HookPayloads {
 
   "model:change": { agent: Agent; oldModel: string; newModel: string };
   "profile:switch": { agent: Agent; fromProfile?: string; toProfile: string };
+  "reasoning:change": { agent: Agent; oldEffort: string | null; newEffort: string | null };
 
   "messages:afterLLM": { response: StreamResult; messages: Message[]; agent: Agent };
 

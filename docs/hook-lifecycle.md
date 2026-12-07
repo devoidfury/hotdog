@@ -304,6 +304,7 @@ The `LlmProtocol` (selected by the `protocol` field on the model or provider ent
 |---------------|------|---------|------|
 | `MODEL_CHANGE` | `model:change` | notify (fire-and-forget) | Agent model changed (sync setter) |
 | `PROFILE_SWITCH` | `profile:switch` | notify (fire-and-forget) | Session's active profile changed at runtime (`/profile`, webui switch). session-log fsyncs a `profile_switch` record so a cold-log resume restores the session with the profile it ended on |
+| `REASONING_CHANGE` | `reasoning:change` | notify (fire-and-forget) | Session's effective reasoning effort moved (`/reasoning` override, profile pin, or the model entry under a model switch); a same-value move never fires it. session-log fsyncs a `reasoning_change` record (audit only); the index row takes the effort at conversation confirmation (confirm-before-mirror) |
 
 ### CLI / Commands
 

@@ -393,6 +393,11 @@ export const HOOKS = {
   // The session-log extension listens to fsync a `profile_switch` record so
   // cold-log resume can restore the session with the profile it ended on.
   PROFILE_SWITCH: "profile:switch",
+  // Fired when the session's EFFECTIVE reasoning effort moves (the /reasoning
+  // override, a profile pin, or the model entry under a model switch); a
+  // same-value move never fires it. The session-log extension fsyncs a
+  // `reasoning_change` audit record -- the row waits for confirmation.
+  REASONING_CHANGE: "reasoning:change",
 
   MESSAGES_AFTER_LLM: "messages:afterLLM",
 

@@ -79,6 +79,15 @@ export const LOG_SOURCE = {
    * resume. Never replayed.
    */
   MODEL_CHANGE: "model_change",
+  /**
+   * Runtime reasoning-effort switch (the /reasoning override, a profile pin,
+   * or the model entry under a model switch). Carries `effort`, the effective
+   * effort after the move -- the field rides even when null, because "the log
+   * says unset" differs from "the log says nothing". The row mirrors it only
+   * at conversation confirmation, so a trailing record strands like a
+   * model_change. Never replayed.
+   */
+  REASONING_CHANGE: "reasoning_change",
   /** Token usage snapshot after each LLM response. Replayed as an output event, not a message. */
   TOKEN_USAGE: "token_usage",
   /**
@@ -547,7 +556,9 @@ export interface ReplayResult {
   replayed: number;
   /** Unanswered question-tool calls reconstructed from the log. */
   pendingQuestions: PendingQuestion[];
-  /** Active profile at end of logged session (last SESSION_START or PROFILE_SWITCH). Null if absent. */
+  /** Active profile at end of logged session (last SESSION_START or
+   *  conversation-confirmed PROFILE_SWITCH; a stranded switch never lands).
+   *  Null if absent. */
   profile: string | null;
   /**
    * True when the log's last turn is open (a v2 turn_started with no turn_end
@@ -721,13 +732,26 @@ export function replayEntriesIntoContext(
     return { replayed: 0, pendingQuestions: [], profile: null, openTurn: false };
   }
 
-  // Last SESSION_START or PROFILE_SWITCH entry wins for profile restoration.
+  // Profile restoration follows the deriver's rule (deriveModelProfileFromLog,
+  // session-index.ts): SESSION_START always attests, PROFILE_SWITCH only once a
+  // conversation entry follows it. A stranded switch -- the webui
+  // dropdown-then-new-session shape -- is a record the live session never
+  // honored and must NOT land on the resumed context. tool_result never
+  // rescues it. The scan runs over the entries passed in (the epoch).
+  let lastCounted = -1;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (isCountedLogEntry(entries[i]!)) {
+      lastCounted = i;
+      break;
+    }
+  }
   let lastProfile: string | null = null;
-  for (const entry of entries) {
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
     if (entry.source === LOG_SOURCE.SESSION_START && entry.profile) {
       lastProfile = entry.profile as string;
     }
-    if (entry.source === LOG_SOURCE.PROFILE_SWITCH && entry.profile) {
+    if (entry.source === LOG_SOURCE.PROFILE_SWITCH && entry.profile && i < lastCounted) {
       lastProfile = entry.profile as string;
     }
   }
@@ -869,6 +893,7 @@ export function replayEntriesIntoContext(
       case LOG_SOURCE.SESSION_START:
       case LOG_SOURCE.PROFILE_SWITCH:
       case LOG_SOURCE.MODEL_CHANGE:
+      case LOG_SOURCE.REASONING_CHANGE:
       case LOG_SOURCE.TURN_STARTED:
       case LOG_SOURCE.TURN_END:
         break;

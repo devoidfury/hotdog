@@ -27,6 +27,7 @@ import {
   indexResumeAttempt,
   indexSessionProfile,
   indexSessionModel,
+  indexSessionReasoning,
   indexTokenUsage,
   getSessionRow,
 } from "@core/session/session-index.ts";
@@ -392,6 +393,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
           sessionId?: string;
           model?: string;
           profileName?: string;
+          reasoningStatus?: { effort?: string };
           context?: { getSystemPrompt?: () => string | null };
         };
       }) => {
@@ -420,6 +422,11 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
             if (!getSessionRow(sessionId)) return;
             if (agent.model) await indexSessionModel(sessionId, agent.model);
             if (agent.profileName) await indexSessionProfile(sessionId, agent.profileName);
+            // Reasoning mirrors even when unset (null): an unset switch is a
+            // switch, and the row must be able to clear.
+            if (agent.reasoningStatus) {
+              await indexSessionReasoning(sessionId, agent.reasoningStatus.effort ?? null);
+            }
           });
         }
         // A tool_result closes its mirrored durability call (and can clear
@@ -746,6 +753,39 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
           model: newModel,
         });
         await queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.MODEL_CHANGE, seq);
+      },
+
+      /**
+       * Reasoning-effort switch (the /reasoning override, a profile pin, or
+       * the model entry under a model switch). Without this record an index
+       * loss silently reverts a switched session to its session_start effort.
+       * Never replayed.
+       *
+       * Audit only -- do NOT mirror the row here: CONTEXT_MESSAGE lands the
+       * effort once conversation proves it, and a stray mirror would stick
+       * forever under the rebuild's COALESCE.
+       *
+       * Deliberately NOT stripNulls'd: `effort` rides even when null, because
+       * an attested unset differs from a missing field.
+       */
+      [HOOKS.REASONING_CHANGE]: async (payload: {
+        agent: { sessionId?: string };
+        newEffort?: string | null;
+      }) => {
+        const { agent, newEffort } = payload;
+        const seq = hookDispatchSeq(payload);
+        const sessionId = agent.sessionId || "unknown";
+        const logPath = resolveLogPath(sessionId);
+        if (!logPath) return;
+        const entry = {
+          ts: new Date().toISOString(),
+          session_id: sessionId,
+          source: LOG_SOURCE.REASONING_CHANGE,
+          v: LOG_VERSION,
+          content: "",
+          effort: newEffort ?? null,
+        };
+        await queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.REASONING_CHANGE, seq);
       },
 
       [HOOKS.OUTPUT_EVENT]: async (payload) => {

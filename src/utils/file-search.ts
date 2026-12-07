@@ -73,6 +73,10 @@ export interface FileSearchOptions {
    *  Caps and the ignore layer still bind; a non-empty query matches with
    *  the normal segment semantics either way. */
   emptyQueryMatchesAll?: boolean;
+  /** Clock the deadline is measured against; defaults to Date.now. Tests inject
+   *  one because a wall-clock deadline cannot guarantee a mid-walk cut: a fast
+   *  box finishes the walk before the deadline ever passes. */
+  now?: () => number;
 }
 
 export interface FileSearchResult {
@@ -466,8 +470,9 @@ export async function searchWorkspace(opts: FileSearchOptions): Promise<FileSear
 
   type WalkItem = { dir: string; rel: string; lifted: boolean; layers: NestedLayer[]; depth: number } | { leaf: string };
 
+  const now = opts.now ?? Date.now;
   const expired =
-    caps.deadline === undefined ? () => false : () => Date.now() >= caps.deadline!;
+    caps.deadline === undefined ? () => false : () => now() >= caps.deadline!;
 
   outer: for (const root of distinctWalkRoots(workspace.roots)) {
     const stack: WalkItem[] = [{ dir: root, rel: "", lifted: false, layers: [], depth: 0 }];

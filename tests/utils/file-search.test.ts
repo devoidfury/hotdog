@@ -107,7 +107,7 @@ const workspace = new Workspace([ROOT]);
 
 async function find(
   query: unknown,
-  opts: Partial<{ respectIgnores?: boolean; topIgnoreLayer?: (rel: string) => boolean; caps: FileSearchCaps; emptyQueryMatchesAll?: boolean; workspace?: Workspace; skipHidden?: boolean }> = {},
+  opts: Partial<{ respectIgnores?: boolean; topIgnoreLayer?: (rel: string) => boolean; caps: FileSearchCaps; emptyQueryMatchesAll?: boolean; workspace?: Workspace; skipHidden?: boolean; now?: () => number }> = {},
 ) {
   return searchWorkspace({
     workspace: opts.workspace ?? workspace,
@@ -117,6 +117,7 @@ async function find(
     ...(opts.topIgnoreLayer !== undefined ? { topIgnoreLayer: opts.topIgnoreLayer } : {}),
     ...(opts.emptyQueryMatchesAll !== undefined ? { emptyQueryMatchesAll: opts.emptyQueryMatchesAll } : {}),
     ...(opts.skipHidden !== undefined ? { skipHidden: opts.skipHidden } : {}),
+    ...(opts.now !== undefined ? { now: opts.now } : {}),
   });
 }
 
@@ -818,7 +819,10 @@ describe("seam walk cells budget (D12-A)", () => {
     expect(shared.truncated).toBe(false);
     const again = await findIgnoring("zdir", { workspace: new Workspace([rB]) });
     expect(pathsOf(again)).toEqual([]); // no leak across calls
-  });
+    // 2x2300 deep-named files and three ignore-heavy walks: ~1.5s clean, but
+    // coverage instrumentation on a loaded box multiplies that past the 5s
+    // default. The timeout is what flakes here, not the semantics.
+  }, 20_000);
 });
 
 describe("walk order: a typed query spends its budget on its own names", () => {
@@ -936,21 +940,36 @@ describe("deadline: an over-budget walk answers best effort, honestly", () => {
   });
 
   it("a deadline mid-walk keeps the prefix it collected and says so", async () => {
-    // 4000 dirents, a maxResults/maxScanned pair far above them: the ONLY
-    // thing that can cut this walk is the clock, so truncated can only mean
-    // the deadline. The walk stops early enough to lose part of the tree and
-    // honest enough to admit it.
-    const root = mkWideRoot("deadline-mid", 4000);
+    // Two dirs, because the cut DISCARDS the directory it lands in: with
+    // every file in one dir a mid-walk cut can only ever keep []. Split,
+    // dir one completes before the cut lands in dir two, so the kept rows
+    // are a real, non-empty prefix of the full order.
+    // The cut is placed by an injected counting clock, not the wall clock:
+    // a real 5ms deadline cannot guarantee a mid-walk cut on any machine
+    // (fast box: no cut at all, truncated stays false; loaded box under
+    // coverage: the whole test outlives its timeout). The clock reads 0
+    // until CUT_AT dirents have been checked, then the deadline is met
+    // forever. Calls are one per dirent in the listing loop: 2 root dirs
+    // + 50 dir-one files = 52, so CUT_AT=62 cuts dir two's 11th dirent.
+    const root = join(TMP, "deadline-mid");
+    mkdirSync(join(root, "adir"), { recursive: true });
+    mkdirSync(join(root, "bdir"), { recursive: true });
+    for (let i = 0; i < 50; i++) writeFileSync(join(root, "adir", `f${String(i).padStart(3, "0")}.md`), "");
+    for (let i = 0; i < 500; i++) writeFileSync(join(root, "bdir", `f${String(i).padStart(3, "0")}.md`), "");
     const ws = new Workspace([root]);
-    const caps: FileSearchCaps = { maxResults: 100_000, maxScanned: 100_000, maxDepth: 8, deadline: Date.now() + 5 };
-    const cut = await find("md", { workspace: ws, caps });
+    const CUT_AT = 62;
+    let calls = 0;
+    const now = () => ((calls += 1) <= CUT_AT ? 0 : 1);
+    const caps: FileSearchCaps = { maxResults: 100_000, maxScanned: 100_000, maxDepth: 8, deadline: 1 };
+    const cut = await find("md", { workspace: ws, now, caps });
     const full = await find("md", { workspace: ws, caps: { ...CAPS, maxResults: 100_000, maxScanned: 100_000 } });
-    expect(full.matches).toHaveLength(4000);
+    expect(full.matches).toHaveLength(550);
     expect(full.truncated).toBe(false);
     expect(cut.truncated).toBe(true);
-    expect(pathsOf(cut).length).toBeLessThan(4000);
-    // What it kept is a real PREFIX of the full order, never a re-ordered slice.
     const kept = pathsOf(cut);
+    expect(kept.length).toBeGreaterThan(0); // a real prefix, never the vacuous empty one
+    expect(kept.length).toBeLessThan(550);
+    // What it kept is a real PREFIX of the full order, never a re-ordered slice.
     expect(kept).toEqual(pathsOf(full).slice(0, kept.length));
   });
 });

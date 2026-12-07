@@ -571,6 +571,12 @@ export function selectableModelKeys(registry: Record<string, unknown>): string[]
   );
 }
 
+/** An empty effort is no effort: `""` must reach neither the provider (which
+ *  would send it as a level) nor the label (which reports it as unset). */
+export function reasoningEffortOrUnset(v: string | null | undefined): string | undefined {
+  return v || undefined;
+}
+
 export function resolveModelConfig(
   modelName: string,
   modelRegistry: Record<
@@ -593,7 +599,7 @@ export function resolveModelConfig(
         name: entry.name || modelName,
         temperature: entry.temperature ?? null,
         contextLimit: Number(entry.contextLimit ?? contextLimit),
-        reasoningEffort: entry.reasoningEffort,
+        reasoningEffort: reasoningEffortOrUnset(entry.reasoningEffort),
         roleMapping,
         protocol: entry.protocol as string | undefined,
         wireFormat: entry.wireFormat as string | undefined,
@@ -609,9 +615,10 @@ export function resolveModelConfig(
         tags: [],
       };
 
-  // Runtime override via /reasoning command takes priority
-  if (reasoningEffort !== undefined) {
-    return { ...fromRegistry, reasoningEffort };
+  // The caller's pin: the `/reasoning` override, else the active profile's.
+  const pinned = reasoningEffortOrUnset(reasoningEffort);
+  if (pinned !== undefined) {
+    return { ...fromRegistry, reasoningEffort: pinned };
   }
 
   return fromRegistry;

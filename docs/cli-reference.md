@@ -173,7 +173,7 @@ render as `[U+XXXX]` tokens, raw bytes never reach the terminal.
 /theme <name>      Set theme (dark, light, monochrome)
 /regenerate        Regenerate system prompt
 /show-prompt       Show the rendered system prompt with tool definitions (live agent; the `show-prompt` subcommand renders a throwaway agent)
-/reasoning <level> Set reasoning effort (none/minimal/low/medium/high/xhigh/max/unset)
+/reasoning <level> Set reasoning effort (none/minimal/low/medium/high/xhigh/max/unset). The override outranks the active profile's `reasoningEffort` pin and the model's `reasoning_effort`. With no argument it reports the effective effort and the rung supplying it -- `(set with /reasoning)`, `(profile pin)`, or `(from the model)`. `unset` falls back to them, and its reply names what now applies instead of claiming "omitted" under a pin or a model effort
 /fence on|off|status  Runtime exec-fence toggle for THIS session (worker plane)
 ```
 

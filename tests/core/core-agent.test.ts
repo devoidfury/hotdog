@@ -1670,7 +1670,10 @@ describe('Agent — model setter same-value guard', () => {
     expect(changes).toEqual([{ oldModel: 'prov/old-model', newModel: 'prov/new-model' }]);
     expect(agent.model).toBe('prov/new-model');
     expect(agent.contextLimit).toBe(64000);
-    expect(agent.reasoningEffort).toBe('low'); // reset to the new model's default
+    // The /reasoning override is its own rung: a model switch no longer
+    // rewrites it with the new model's entry (chain pinned in
+    // tests/core/reasoning-effort.test.ts).
+    expect(agent.reasoningEffort).toBe('high');
     expect(agent.context.getSystemPrompt()).toBeNull(); // rebuilt on the next turn
     expect((await agent.getToolDefs())[0]!.function.description).toBe('v2'); // stale defs dropped
     const modelStates = emitted.filter(
@@ -1693,10 +1696,11 @@ describe('Agent — reasoningEffort setter state sync', () => {
   }
   const efforts = (emitted: OutputEvent[]) =>
     emitted.filter(
-      (e): e is SessionStateEvent => e.type === OUTPUT_EVENT.SESSION_STATE && e.key === 'reasoningEffort',
+      (e): e is SessionStateEvent =>
+        e.type === OUTPUT_EVENT.SESSION_STATE && e.key === 'effectiveReasoningEffort',
     );
 
-  it('a real change emits one reasoningEffort sessionState; same-value and unset-to-unset are silent', () => {
+  it('a real change emits one effectiveReasoningEffort sessionState; same-value and unset-to-unset are silent', () => {
     const { agent, emitted } = effortFixture();
     // The model-setter describe pins this shape; here the unset baseline
     // (boot assigned undefined with nothing on the wire).

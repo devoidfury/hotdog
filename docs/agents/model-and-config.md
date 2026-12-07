@@ -94,6 +94,7 @@ Tool profiles control which tools are available to the agent. Profiles are defin
 - **`whitelist_tools`**: If specified, only these tools are available.
 - **`blacklist_tools`**: These tools are excluded. All other tools remain available.
 - **`model`**: Override the default model for this profile.
+- **`reasoningEffort`**: Reasoning effort this profile pins. Chain: `/reasoning` override > profile pin > the model entry's `reasoningEffort` > unset.
 - **`group`**: Model-group name (config `modelGroups`) binding task-worker placement to group fanout. Mutually exclusive with `model` (group wins, warned at spawn). Worker-only: session turns ignore it with a warning.
 - **`manager`**: When true, enables manager-specific tools (`metadata.managerOnly` filtering, applied per-request before whitelist/blacklist).
 - **`aspects`**: List of aspect names to include (loaded from `config/aspects/<name>.aspect.md`).
@@ -111,6 +112,7 @@ Profiles can also be defined as `.profile.md` files in a `profiles/` directory (
 - **`blacklist-tools`**: Tools to exclude
 - **`whitelist-tools`**: Tools to include
 - **`model`**: Override model
+- **`reasoning-effort`**: Reasoning effort pin (camelCase `reasoningEffort` also accepted)
 - **`group`**: Model-group name for task-worker fanout (mutually exclusive with `model`; worker-only)
 - **`aspects`**: List of aspect names
 - **`codeMode`**: Opt in/out of codemode (experimental); overrides the global `codeMode.enabled` default for this profile
@@ -119,7 +121,9 @@ Profiles can also be defined as `.profile.md` files in a `profiles/` directory (
 
 **Markdown body**: Content that fills the `{body}` placeholder in the system prompt template.
 
-**Merge rules**: When both a config profile and a `.profile.md` file profile exist for the same name, the file profile wins for `whitelistTools`, `blacklistTools`, and `manager`. The config profile wins for `model` and all other fields.
+**Merge rules**: When both a config profile and a `.profile.md` file profile exist for the same name, the file profile wins for `whitelistTools`, `blacklistTools`, and `manager`. The config profile wins for `model` and all other fields. `reasoningEffort` takes the config value when both sides declare it; the file's stands when config declares none.
+
+**Reasoning effort**: resolved as `/reasoning` override > profile pin > model entry > unset, at every read site (session turns, the compaction estimator, spawned workers). Task workers omit the override rung -- they never inherit the delegating session's `/reasoning`.
 
 ### Config Registry (`src/core/extensions/config.ts`)
 

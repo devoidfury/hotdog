@@ -1699,6 +1699,14 @@ body.logs-resizing .sidebar-header-resize {
     white-space: nowrap;
 }
 
+/* Reasoning pill attribution suffix: which rung of the chain answers.
+   Small, muted, never wraps -- the pill is a single-line chip. */
+.reasoning-source {
+    font-size: 0.72rem;
+    opacity: 0.7;
+    white-space: nowrap;
+}
+
 /* Honest disabled posture: the pill already dims; the trigger must stop
    claiming pointer, or the disabled chip still begs to be clicked. */
 #model-select:disabled,

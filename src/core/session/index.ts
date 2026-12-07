@@ -14,15 +14,17 @@ import type { LlmClient } from "../llm-client/client.ts";
 import type { CommandResult } from "../extensions/registries.ts";
 import type { ProfileManager, SwitchProfile } from "../config/index.ts";
 import type { Message, ImageAttachment, MessageSource } from "../context/message.ts";
-import type { AgentRunResult, ForkSessionFn, ForkSessionResult, OutputSink } from "../agent.ts";
+import type { AgentRunResult, ForkSessionFn, ForkSessionResult, OutputSink, ReasoningSource } from "../agent.ts";
 import type { ModelConfig, ProviderDef } from "../config/providers.ts";
 import { ResolvedConfig } from "@core/extensions/types.ts";
 
 export interface AgentLike {
   sessionId: string;
   model: string;
-  /** Reasoning effort override; absent/null = unset (omitted from requests). */
+  /** Reasoning effort pinned above the model entry (`/reasoning` override or profile pin); absent = the model's own. */
   reasoningEffort?: string;
+  /** The effort the next request will carry plus the rung supplying it (labeling for the webui pill and the /reasoning status); real Agents always carry it. */
+  reasoningStatus?: { effort: string | undefined; source: ReasoningSource | null };
   profileName: string | undefined;
   hooks: HookSystem;
   sink: OutputSink | null;

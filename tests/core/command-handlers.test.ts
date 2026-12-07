@@ -33,7 +33,7 @@ type TokenUsage = {
 // ── Mock Agent Factory ────────────────────────────────────────────────
 
 function makeMockAgent(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
+  const agent: Record<string, unknown> = {
     cancelled: false,
     clearContext: mock(async () => {}),
     enqueue: mock(() => {}),
@@ -53,6 +53,18 @@ function makeMockAgent(overrides: Record<string, unknown> = {}): Record<string, 
     emitOutput: mock(() => {}),
     ...overrides,
   };
+  // The real Agent recomputes the rung pair on every read (the chain lives in
+  // its fields); a static status would drift from what a handler just wrote.
+  // reasoningStatusSource lets a test pin a non-override rung.
+  Object.defineProperty(agent, "reasoningStatus", {
+    get: (): { effort: string | undefined; source: string | null } => ({
+      effort: agent.reasoningEffort as string | undefined,
+      source:
+        (agent.reasoningStatusSource as string | null) ??
+        (agent.reasoningEffort === undefined ? null : "override"),
+    }),
+  });
+  return agent;
 }
 
 // ── Handler Tests ──────────────────────────────────────────────────────
@@ -360,6 +372,15 @@ describe("handleReasoning", () => {
     const agent = makeMockAgent({ reasoningEffort: undefined });
     const result = handleReasoning(agent as any, "");
     expect(result.content).toContain("not set");
+  });
+
+  it("attributes the status to the answering rung", () => {
+    const own = makeMockAgent({ reasoningEffort: "high" }); // defaults to the override rung
+    expect(handleReasoning(own as any, "").content).toContain("(set with /reasoning)");
+    const pin = makeMockAgent({ reasoningEffort: "max", reasoningStatusSource: "profile" });
+    expect(handleReasoning(pin as any, "").content).toContain("(profile pin)");
+    const model = makeMockAgent({ reasoningEffort: "low", reasoningStatusSource: "model" });
+    expect(handleReasoning(model as any, "").content).toContain("(from the model)");
   });
 
   it("sets reasoning effort to valid value", () => {

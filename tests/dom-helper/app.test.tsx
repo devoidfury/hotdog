@@ -1276,7 +1276,7 @@ describe("profile / model comboboxes (searchable dropdowns)", () => {
 
   it("reasoning pill: unset baseline, picks ride /reasoning ONCE, server pushes repaint", async () => {
     await attach();
-    // No reasoningEffort on the attach payload: the pill shows the command's
+    // No effectiveReasoningEffort on the attach payload: the pill shows the command's
     // own "unset" (the value round-trips: /reasoning unset is the CLI verb).
     const trigger = el("#reasoning-select");
     expect(trigger.localName).toBe("button");
@@ -1304,11 +1304,11 @@ describe("profile / model comboboxes (searchable dropdowns)", () => {
     expect(comboOpen()).toBeNull();
     // Display follows the SERVER echo, not the click.
     expect(el("#reasoning-select").textContent).toBe("unset");
-    ws.fireMessage({ type: "sessionState", sessionId: SID, key: "reasoningEffort", value: "high" });
+    ws.fireMessage({ type: "sessionState", sessionId: SID, key: "effectiveReasoningEffort", value: "high" });
     await tick();
     expect(el("#reasoning-select").textContent).toBe("high");
     // null (and a JSON-dropped value) lands back on "unset".
-    ws.fireMessage({ type: "sessionState", sessionId: SID, key: "reasoningEffort", value: null });
+    ws.fireMessage({ type: "sessionState", sessionId: SID, key: "effectiveReasoningEffort", value: null });
     await tick();
     expect(el("#reasoning-select").textContent).toBe("unset");
   });
@@ -1320,7 +1320,7 @@ describe("profile / model comboboxes (searchable dropdowns)", () => {
       profile: "manager",
       currentModel: "m1",
       models: ["m1"],
-      reasoningEffort: "medium",
+      effectiveReasoningEffort: "medium",
     });
     await tick();
     expect(el("#reasoning-select").textContent).toBe("medium");
@@ -1332,6 +1332,36 @@ describe("profile / model comboboxes (searchable dropdowns)", () => {
     await tick();
     expect(sent("command")).toHaveLength(0);
     expect(comboOpen()).toBeNull();
+    // Put the fixture back for the sections behind this one.
+    await attach();
+  });
+  it("reasoning pill: the rung suffix attributes where the value comes from", async () => {
+    await attach();
+    // No attribution on the wire: no suffix (the baseline attach carries none).
+    expect(el("#reasoning-selector .reasoning-source")).toBeNull();
+    ws.fireMessage({
+      type: "sessionCreated",
+      sessionId: SID,
+      profile: "manager",
+      currentModel: "m1",
+      models: ["m1"],
+      effectiveReasoningEffort: "high",
+      reasoningEffortSource: "override",
+    });
+    await tick();
+    expect(el("#reasoning-select").textContent).toBe("high");
+    expect(el("#reasoning-selector .reasoning-source")?.textContent).toBe("you");
+    // Live pushes repaint the suffix; null clears it.
+    ws.fireMessage({ type: "sessionState", sessionId: SID, key: "reasoningEffortSource", value: "profile" });
+    await tick();
+    expect(el("#reasoning-selector .reasoning-source")?.textContent).toBe("profile");
+    expect(el("#reasoning-selector .reasoning-source")?.getAttribute("title")).toContain("profile");
+    ws.fireMessage({ type: "sessionState", sessionId: SID, key: "reasoningEffortSource", value: "model" });
+    await tick();
+    expect(el("#reasoning-selector .reasoning-source")?.textContent).toBe("model");
+    ws.fireMessage({ type: "sessionState", sessionId: SID, key: "reasoningEffortSource", value: null });
+    await tick();
+    expect(el("#reasoning-selector .reasoning-source")).toBeNull();
     // Put the fixture back for the sections behind this one.
     await attach();
   });

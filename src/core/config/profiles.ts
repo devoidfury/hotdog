@@ -36,6 +36,8 @@ export interface ProfileDef {
    * Session turns ignore it -- placement is a task concept.
    */
   group?: string | null;
+  /** Reasoning effort this profile pins, winning over the model entry's own. */
+  reasoningEffort?: string | null;
   blacklistTools: string[];
   whitelistTools: string[] | null;
   /** Aspect file names this profile loads (consumed by the aspects extension). */
@@ -55,6 +57,8 @@ export interface SwitchProfile {
   model: string | null;
   /** Declared model group; task workers only (applyProfile warns and keeps the model). */
   group?: string | null;
+  /** Reasoning effort the profile pins: beats the model entry, loses to a live `/reasoning`. */
+  reasoningEffort?: string | null;
   whitelistTools: string[] | null;
   blacklistTools: string[];
   manager: boolean;
@@ -102,6 +106,7 @@ export async function loadProfileFile(profilesPath: string, profileName: string)
       body: parsed.body || "",
       model: fm.model || null,
       group: fm.group || null,
+      reasoningEffort: fm.reasoningEffort || null,
       blacklistTools: fm.blacklistTools || [],
       whitelistTools: fm.whitelistTools || null,
       manager: !!fm.manager,
@@ -150,6 +155,7 @@ export async function loadProfileFiles(profilesPath: string): Promise<Record<str
       whitelistTools: fm.whitelistTools || null,
       model: fm.model || null,
       group: fm.group || null,
+      reasoningEffort: fm.reasoningEffort || null,
       manager: !!fm.manager,
       visibleWorker: !!fm.visibleWorker,
     };
@@ -185,10 +191,15 @@ function resolveSwitchProfile(
   const body = fileProfile?.body || "";
   const model = configProfile?.model || null;
   const group = fileProfile?.group || configProfile?.group || null;
+  // The effort pin joins `model` on the config side: it is a model-behavior
+  // knob, and the .profile.md layer keeps the hand-authored surface it already
+  // owns (body, tool filters, manager). The file's pin stands when config
+  // declares none -- "config wins" means the config value REPLACES the file's.
+  const reasoningEffort = configProfile?.reasoningEffort ?? fileProfile?.reasoningEffort ?? null;
   const whitelistTools = fileProfile?.whitelistTools ?? configProfile?.whitelistTools ?? null;
   const blacklistTools = fileProfile?.blacklistTools || configProfile?.blacklistTools || [];
   const manager = !!(fileProfile?.manager || configProfile?.manager);
-  return { body, model, group, whitelistTools, blacklistTools, manager };
+  return { body, model, group, reasoningEffort, whitelistTools, blacklistTools, manager };
 }
 
 export interface AllProfilesOptions {
@@ -254,6 +265,7 @@ export class ProfileManager {
       body: fileP?.body || "",
       model: fileP?.model || configP?.model || null,
       group: fileP?.group || configP?.group || null,
+      reasoningEffort: configP?.reasoningEffort ?? fileP?.reasoningEffort ?? null,
       blacklistTools: fileP?.blacklistTools || configP?.blacklistTools || [],
       whitelistTools: fileP?.whitelistTools ?? configP?.whitelistTools ?? null,
       manager: fileP?.manager || configP?.manager || false,

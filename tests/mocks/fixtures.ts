@@ -46,6 +46,7 @@ export function createFixture(
     modelRegistry?: Record<string, unknown>;
     profileName?: string;
     profileBody?: string;
+    profileReasoningEffort?: string | null;
     config?: Record<string, unknown> | null;
     sessionId?: string;
     abortSignal?: AbortSignal | null;
@@ -78,6 +79,7 @@ export function createFixture(
     modelRegistry: (options.modelRegistry || {}) as ModelRegistry,
     profileName: options.profileName || "test",
     profileBody: options.profileBody || "",
+    profileReasoningEffort: options.profileReasoningEffort,
     // Agent requires resolved values for these keys (no runtime fallbacks).
     config: {
       maxToolCallsPerIteration: 10,

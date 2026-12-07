@@ -1,6 +1,11 @@
 import { ParsedCommand } from "./commands.ts";
 import { CORE_COMMAND_HANDLERS } from "./command-handlers.ts";
-import { findModelEntry, resolveModelConfig, type ModelConfig } from "./config/providers.ts";
+import {
+  findModelEntry,
+  reasoningEffortOrUnset,
+  resolveModelConfig,
+  type ModelConfig,
+} from "./config/providers.ts";
 import type { SwitchProfile } from "./config/profiles.ts";
 import { Message, contentToText, type ImageAttachment, type ToolCall, type MessageSource } from "./context/message.ts";
 import { OUTPUT_EVENT, OutputEvent, EVENT_NAME_MAP, type EventName } from "./context/output.ts";
@@ -168,6 +173,10 @@ export interface AgentConfig {
   [key: string]: unknown;
 }
 
+/** Which rung of the reasoning chain (`/reasoning` > profile > model) supplies
+ *  the effective effort; null when nothing does (effort omitted). */
+export type ReasoningSource = "override" | "profile" | "model";
+
 export interface AgentOptions {
   hooks: HookSystem;
   toolRegistry: ToolRegistry;
@@ -184,6 +193,8 @@ export interface AgentOptions {
   config?: AgentConfig;
   sessionId?: string;
   profileBody?: string;
+  /** Reasoning effort the active profile pins (SwitchProfile.reasoningEffort); see setProfileReasoning. */
+  profileReasoningEffort?: string | null;
   /**
    * Resolved system prompt template TEXT (buildConfig's
    * resolved.systemPromptTemplate). Omitted only by standalone callers;
@@ -226,6 +237,11 @@ export class Agent implements AgentLike {
   maxToolCallsPerIteration: number;
   maxEmptyRetries: number;
   #reasoningEffort: string | undefined;
+  #profileReasoningEffort: string | undefined;
+  /** Last effective-effort value pushed to the sink; null is a real value (unset), so this needs its own slot. */
+  #emittedReasoningEffort: string | null = null;
+  /** Last reasoningEffortSource value pushed to the sink (same slot rule). */
+  #emittedReasoningSource: ReasoningSource | null = null;
   #isRestoring: boolean;
   #running: boolean;
   abortSignal: AbortSignal | null;
@@ -316,7 +332,11 @@ export class Agent implements AgentLike {
       throw ConfigError.MissingConfig("maxToolCallsPerIteration");
     }
     this.maxToolCallsPerIteration = options.config.maxToolCallsPerIteration;
-    this.reasoningEffort = undefined;
+    this.setProfileReasoning(options.profileReasoningEffort);
+    // The attach frame (sessionCreated) carries the boot pair as the wire's
+    // baseline; record it so the first post-boot move emits only real changes.
+    this.#emittedReasoningEffort = this.reasoningStatus.effort ?? null;
+    this.#emittedReasoningSource = this.reasoningStatus.source;
     this.#isRestoring = false;
     this.#running = false;
     this.abortSignal = options.abortSignal || null;
@@ -388,9 +408,9 @@ export class Agent implements AgentLike {
     const entry = this.#resolveModelEntry();
     if (entry) {
       this.contextLimit = (entry.contextLimit as number) ?? this.contextLimit;
-      // Reset to the new model's default; user can re-override via /reasoning.
-      this.reasoningEffort = entry.reasoningEffort as string | undefined;
     }
+    // The model's own effort is read from its entry at request time; storing
+    // it here would put a model-derived value in the /reasoning override rung.
     // Stale tool defs would be wrong for a different model.
     this.#toolRegistry.clearToolDefs();
     // Prompt advertises the active model, so it must be rebuilt on the next turn.
@@ -399,21 +419,73 @@ export class Agent implements AgentLike {
     if (this.sink) {
       this.sink.emit({ type: OUTPUT_EVENT.SESSION_STATE, key: "model", value: v });
     }
+    // The model rung moved with the switch, so the effort frames must follow.
+    this.#syncReasoningEffort();
   }
 
+  /**
+   * Reasoning effort as pinned above the model entry: the live `/reasoning`
+   * override, else the active profile's pin, else undefined.
+   */
   get reasoningEffort(): string | undefined {
-    return this.#reasoningEffort;
+    return this.#reasoningEffort ?? this.#profileReasoningEffort;
+  }
+  /**
+   * The effort the next request will carry plus which rung supplies it --
+   * the labeling pair behind the webui pill and the /reasoning status text.
+   * Resolution is untouched: the request path still resolves through
+   * resolveModelConfig, which fills the model entry at request time.
+   */
+  get reasoningStatus(): { effort: string | undefined; source: ReasoningSource | null } {
+    if (this.#reasoningEffort !== undefined) {
+      return { effort: this.#reasoningEffort, source: "override" };
+    }
+    if (this.#profileReasoningEffort !== undefined) {
+      return { effort: this.#profileReasoningEffort, source: "profile" };
+    }
+    const modelEffort = reasoningEffortOrUnset(this.#resolveModelEntry()?.reasoningEffort);
+    return modelEffort !== undefined
+      ? { effort: modelEffort, source: "model" }
+      : { effort: undefined, source: null };
   }
   set reasoningEffort(v: string | undefined) {
-    // Same-value set is silent (the model-setter idiom): resume and
-    // applyProfile re-attest values that never changed. null on the wire
+    // Empty is no override -- the same rule setProfileReasoning enforces, so
+    // a direct assignment cannot put a level on the wire that the label
+    // reports as unset.
+    const next = reasoningEffortOrUnset(v);
+    // Same-value set is silent (the model-setter idiom). null on the wire
     // (not undefined, which JSON would drop) means "unset: effort omitted
     // from requests".
-    const old = this.#reasoningEffort;
-    if (v === old) return;
-    this.#reasoningEffort = v;
+    if (next === this.#reasoningEffort) return;
+    this.#reasoningEffort = next;
+    this.#syncReasoningEffort();
+  }
+
+  /**
+   * Writes the profile rung of the chain (`/reasoning` > profile > model >
+   * unset). Separate from the setter because the two rungs move on different
+   * events: a profile switch must not drop a `/reasoning` the user typed, and
+   * a profile that declares no pin must not inherit the previous profile's.
+   * An empty string is no pin: it must not ride to the wire as a level.
+   */
+  setProfileReasoning(v: string | null | undefined): void {
+    const next = reasoningEffortOrUnset(v);
+    if (next === this.#profileReasoningEffort) return;
+    this.#profileReasoningEffort = next;
+    this.#syncReasoningEffort();
+  }
+
+  /** Pushes the effective effort and its rung when either moved; the webui
+   *  Reasoning pill reads the pair (value + source frames). */
+  #syncReasoningEffort(): void {
+    const { effort, source } = this.reasoningStatus;
+    const next = effort ?? null;
+    if (next === this.#emittedReasoningEffort && source === this.#emittedReasoningSource) return;
+    this.#emittedReasoningEffort = next;
+    this.#emittedReasoningSource = source;
     if (this.sink) {
-      this.sink.emit({ type: OUTPUT_EVENT.SESSION_STATE, key: "reasoningEffort", value: v ?? null });
+      this.sink.emit({ type: OUTPUT_EVENT.SESSION_STATE, key: "effectiveReasoningEffort", value: next });
+      this.sink.emit({ type: OUTPUT_EVENT.SESSION_STATE, key: "reasoningEffortSource", value: source });
     }
   }
 
@@ -1178,7 +1250,8 @@ export class Agent implements AgentLike {
    * Applies the profile's body and tool whitelist,
    * resets the tool blacklist to the profile's (an empty blacklist clears whatever a top-level config carried),
    * updates the manager-profile flag (which gates managerOnly tools like the subagent tools),
-   * and switches the model via the model setter when the profile specifies one (so per-model limits, reasoning effort, and MODEL_CHANGE all update).
+   * and switches the model via the model setter when the profile specifies one (so per-model limits and MODEL_CHANGE all update).
+   * Replaces the reasoning pin with the profile's own -- none included; a live `/reasoning` override outranks it and survives.
    * A profile declaring a model `group` instead leaves the session model alone (with a warning) -- groups place task workers, not session turns.
    * Invalidates the cached system prompt and tool defs so the next turn rebuilds them from the new profile.
    *
@@ -1200,6 +1273,9 @@ export class Agent implements AgentLike {
     } else if (profile.model && profile.model !== this.#model) {
       this.model = profile.model;
     }
+    // Unconditional, not "when declared": a profile with no pin must not wear
+    // the previous profile's.
+    this.setProfileReasoning(profile.reasoningEffort);
     // The model setter already invalidates both caches when it ran; repeat
     // unconditionally so a same-model switch still rebuilds with the new
     // body (both operations are idempotent).

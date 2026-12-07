@@ -1125,7 +1125,7 @@ The `providers` array defines available AI providers and their models. Each prov
 | `name` | `string` | yes | — | Model identifier. Full reference: `providerName/modelName`. |
 | `contextLimit` | `number` | no | 128000 | Context window size limit for this model (triggers compaction when exceeded). |
 | `temperature` | `number` | no | — | Override temperature for this model. |
-| `reasoning_effort` | `string` | no | — | Reasoning effort level (e.g. `"max"`, `"medium"`, `"low"`). Also accepts camelCase `reasoningEffort`. |
+| `reasoning_effort` | `string` | no | — | Reasoning effort level (e.g. `"max"`, `"medium"`, `"low"`). Also accepts camelCase `reasoningEffort`. Lowest rung of the [reasoning effort chain](#reasoning-effort-resolution): a profile's `reasoningEffort` and a live `/reasoning` both win over it. |
 | `roleMapping` | `string` | no | — | Per-model RoleMapping registry name override (`"system-first"` or `"developer"` are the built-ins). Falls back to the provider-level `roleMapping`, then to the global `modelRoleMapping`. |
 | `protocol` | `string` | no | — | Per-model LlmProtocol registry name override. Falls back to the provider-level `protocol`, then to `"openai"`. |
 | `wireFormat` | `string` | no | — | Per-model WireFormat registry name override. Falls back to the provider-level `wireFormat`, then to the global `modelWireFormat` (default `"xml"` from the core config; an unregistered name is a config error at request build rather than falling back). |
@@ -1199,6 +1199,7 @@ The `profiles` key allows you to define profile configurations directly in `defa
 |-------|------|---------|-------------|
 | `model` | `string` | `null` | Model override for this profile (e.g. `"provider/model-name"`). |
 | `group` | `string` | `null` | Model-group name (see [`modelGroups`](#modelgroups)) binding task-worker placement to group fanout. Mutually exclusive with `model` (group wins, warned at spawn); worker-only -- session turns ignore it with a warning. |
+| `reasoningEffort` | `string` | `null` | Reasoning effort this profile pins (same values as a model's [`reasoning_effort`](#model-object-inside-providersmodels)): it beats the model entry's own effort, and a live `/reasoning` beats it. Snake-case `reasoning_effort` and kebab-case work too. |
 | `blacklistTools` | `array` | `[]` | Tool names to disable in this profile. |
 | `whitelistTools` | `array` | `null` | If set, only these tools are available. `null` means no restriction. |
 | `manager` | `boolean` | `false` | Whether this profile enables subagent management. |
@@ -1238,7 +1239,21 @@ When both a config profile and a `.profile.md` file profile exist for the same n
 | `manager` | `.profile.md` file |
 | `model` | Config file (`defaults.json`) |
 | `group` | Config file (`defaults.json`) |
+| `reasoningEffort` | Config file (`defaults.json`) when both declare it; the file's stands when config declares none |
 | All other fields | Config file |
+
+### Reasoning effort resolution
+
+Reasoning effort resolves through one chain, everywhere it is read -- a session turn, the compaction estimator, and every spawned worker:
+
+1. **`/reasoning`** -- an explicit override in the live session. Highest rung; survives a profile switch and a model switch until you `/reasoning unset`.
+2. **Profile** -- `reasoningEffort` on the active profile (config or `.profile.md`, merged as above). A profile switch replaces the pin, including with "no pin".
+3. **Model** -- the [`reasoning_effort`](#model-object-inside-providersmodels) of the active model entry in the provider config.
+4. **Unset** -- no `reasoning_effort` field reaches the request.
+
+Subagents omit rung 1: a worker resolves from profile -> model -> unset and never inherits the delegating session's `/reasoning`. Its profile pin still applies.
+
+The effective effort and the rung that answers it are labeled, never silently merged: bare `/reasoning` names the rung after the value, the webui's Reasoning pill carries it as a suffix ("you" / "profile" / "model"), and `/reasoning unset` says which rung now applies instead of claiming the effort is omitted.
 
 ### Posture presets
 

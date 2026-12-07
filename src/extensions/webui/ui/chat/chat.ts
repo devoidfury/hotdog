@@ -78,11 +78,15 @@ export type ProfileInfo = {
 const profilesAtom = reactiveState<Record<string, ProfileInfo>>({});
 const currentProfileAtom = reactiveState<string>("default");
 
-// Reasoning effort override (server truth: the Agent's /reasoning state,
-// carried by sessionCreated and sessionState key "reasoningEffort").
-// null = unset: effort omitted from requests. The composer's Reasoning pill
-// displays/switches this via the /reasoning slash command.
+// Effective reasoning effort (server truth: the Agent's resolution chain,
+// carried by sessionCreated and sessionState key
+// "effectiveReasoningEffort").
+// null = unset: effort omitted from requests. reasoningSourceAtom carries
+// the answering rung ("override" | "profile" | "model") for the pill's
+// attribution suffix. The pill displays/switches the value via the
+// /reasoning slash command.
 const reasoningEffortAtom = reactiveState<string | null>(null);
+const reasoningSourceAtom = reactiveState<string | null>(null);
 
 // Server has an STT backend configured (mirrors the sttEnabled flag carried
 // by every sessionCreated payload; drives the push-to-talk button).
@@ -411,6 +415,7 @@ export interface ChatController {
   currentModelAtom: Atom<string>;
   modelsAtom: Atom<string[]>;
   reasoningEffortAtom: Atom<string | null>;
+  reasoningSourceAtom: Atom<string | null>;
   profilesAtom: Atom<Record<string, ProfileInfo>>;
   currentProfileAtom: Atom<string>;
   connectedAtom: Atom<boolean>;
@@ -817,7 +822,10 @@ export function createChat({
         if (data.models && data.models.length > 0) {
           modelsAtom(data.models);
         }
-        reasoningEffortAtom(typeof data.reasoningEffort === "string" ? data.reasoningEffort : null);
+        reasoningEffortAtom(
+          typeof data.effectiveReasoningEffort === "string" ? data.effectiveReasoningEffort : null,
+        );
+        reasoningSourceAtom(typeof data.reasoningEffortSource === "string" ? data.reasoningEffortSource : null);
         sttEnabledAtom(Boolean(data.sttEnabled));
         toolExecAtom(data.toolExec ?? "");
         // Reconnect identity: remember the session for the next reconnect.
@@ -910,6 +918,7 @@ export function createChat({
           sessionTitleAtom(null);
           currentModelAtom("");
           reasoningEffortAtom(null);
+          reasoningSourceAtom(null);
           // The remembered session is gone: the next reconnect takes the
           // default attach, not a dead id.
           saveSessionId(null);
@@ -1494,9 +1503,12 @@ export function createChat({
         if (data.key === "models") {
           modelsAtom(data.value as string[]);
         }
-        if (data.key === "reasoningEffort") {
+        if (data.key === "effectiveReasoningEffort") {
           // null (or a JSON-dropped value) = unset.
           reasoningEffortAtom(typeof data.value === "string" ? data.value : null);
+        }
+        if (data.key === "reasoningEffortSource") {
+          reasoningSourceAtom(typeof data.value === "string" ? data.value : null);
         }
         if (data.key === "profile") {
           currentProfileAtom(data.value as string);
@@ -2363,6 +2375,7 @@ export function createChat({
     currentModelAtom,
     modelsAtom,
     reasoningEffortAtom,
+    reasoningSourceAtom,
     profilesAtom,
     currentProfileAtom,
     connectedAtom,

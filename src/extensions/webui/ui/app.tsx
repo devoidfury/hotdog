@@ -210,6 +210,7 @@ import {
   onModelChange,
   onReasoningChange,
   REASONING_EFFORTS,
+  REASONING_SOURCES,
   onCancelSession,
   viewedWorkerTask,
 } from "./composer/composer.ts";
@@ -588,6 +589,7 @@ function startChat(): void {
     getChat()!.modelsAtom,
     getChat()!.currentModelAtom,
     getChat()!.reasoningEffortAtom,
+    getChat()!.reasoningSourceAtom,
     getChat()!.profilesAtom,
     getChat()!.currentProfileAtom,
     getChat()!.tasksAtom,
@@ -852,6 +854,12 @@ function App() {
   // null (unset) displays as the command's own "unset" option: same pick
   // re-sends nothing, and the value round-trips through /reasoning unset.
   const reasoningEffort = getChat()?.reasoningEffortAtom() ?? null;
+  const reasoningSource = getChat()?.reasoningSourceAtom() ?? null;
+  // The answering rung, painted as the pill's suffix; an unknown wire
+  // vocabulary paints nothing rather than a wrong word.
+  const reasoningSourceInfo = reasoningSource
+    ? (REASONING_SOURCES[reasoningSource] ?? undefined)
+    : undefined;
   // The composer's working posture is the ATTACHED session's (literally
   // true since the pane IS the session): the
   // worker-row attach answers `working` with the task's inRun (the live
@@ -1222,6 +1230,11 @@ function App() {
                       options={REASONING_EFFORTS}
                       onSelect={onReasoningChange}
                     />
+                    {reasoningSourceInfo ? (
+                      <span className="reasoning-source" title={reasoningSourceInfo.title}>
+                        {reasoningSourceInfo.word}
+                      </span>
+                    ) : null}
                   </label>
                 )}
                 {/* No steer control: every send steers (see the send site;

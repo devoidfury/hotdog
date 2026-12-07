@@ -272,6 +272,10 @@ export function createAgentFactory(
         agentConfig.profileBody !== undefined
           ? (agentConfig.profileBody as string)
           : profile?.body || resolved.profileBody,
+      // The reasoning rung the worker resolves from: profile > model > unset.
+      // The delegating session's `/reasoning` override is deliberately absent
+      // here -- it is a live-session action and subagents do not inherit it.
+      profileReasoningEffort: (profile ?? startupProfile)?.reasoningEffort ?? undefined,
       // Loaded template text from buildConfig; the agent must never depend on
       // process-global template state (multi-session hosts resolve config
       // per entry point).

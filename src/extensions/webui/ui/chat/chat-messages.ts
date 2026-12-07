@@ -30,8 +30,10 @@ interface SessionCreatedMessage {
   title?: string | null;
   currentModel?: string;
   models?: string[];
-  /** Reasoning effort override; null/absent = unset (omitted from requests). */
-  reasoningEffort?: string | null;
+  /** Effective reasoning effort (override > profile pin > model entry); null/absent = unset (omitted from requests). Distinct from the agent's `reasoningEffort`, which is the pinned rung alone. */
+  effectiveReasoningEffort?: string | null;
+  /** Which rung supplies the effort ("override" | "profile" | "model"); null/absent = nothing answers. */
+  reasoningEffortSource?: string | null;
   /** Server has an STT backend configured (drives the mic affordance). */
   sttEnabled?: boolean;
   /** Tool-exec plane posture for the status strip; "" when the server said nothing. */

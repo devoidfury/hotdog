@@ -620,6 +620,14 @@ export function onModelChange(modelName: string): void {
  *  only paints the option rows. */
 export const REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "unset"];
 
+/** Pill suffix vocabulary: which rung of the chain answers (the server's
+ *  reasoningEffortSource). */
+export const REASONING_SOURCES: Record<string, { word: string; title: string }> = {
+  override: { word: "you", title: "Set with /reasoning in this session" },
+  profile: { word: "profile", title: "Pinned by the active profile" },
+  model: { word: "model", title: "Declared by the model's registry entry" },
+};
+
 export function onReasoningChange(level: string): void {
   if (!level) return;
   getChat()?.sendSlashCommand(`/reasoning ${level}`);

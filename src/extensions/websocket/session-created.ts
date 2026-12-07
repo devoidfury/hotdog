@@ -37,9 +37,12 @@ export function sessionCreatedPayload(
     title: meta?.title ?? getSessionRow(sessionId)?.title ?? null,
     currentModel: agent?.model || meta?.model || "?",
     models: Object.keys(agent?.modelRegistry || {}),
-    // Effort override rides the attach burst (null = unset); live changes
-    // arrive as sessionState key "reasoningEffort" from the Agent setter.
-    reasoningEffort: agent?.reasoningEffort ?? null,
+    // Deliberately not the agent's `reasoningEffort` field: that is the pinned
+    // rung alone. Live changes arrive as sessionState keys
+    // "effectiveReasoningEffort" / "reasoningEffortSource" from the Agent.
+    // Agents without reasoningStatus (seam fakes) fall back to the pinned rung.
+    effectiveReasoningEffort: agent?.reasoningStatus?.effort ?? agent?.reasoningEffort ?? null,
+    reasoningEffortSource: agent?.reasoningStatus?.source ?? null,
     sttEnabled: registry.sttEnabled,
     toolExec: registry.toolExecLabel(sessionId),
     // Client-facing vocabulary (the row's birth attribute

@@ -385,15 +385,23 @@ export function handleFence(): CommandResult {
   };
 }
 
+function reasoningAttribution(source: "override" | "profile" | "model" | null): string {
+  if (source === "override") return " (set with /reasoning)";
+  if (source === "profile") return " (profile pin)";
+  if (source === "model") return " (from the model)";
+  return "";
+}
+
 export function handleReasoning(
   agent: Agent,
   value?: string | null,
 ): CommandResult {
   const valid = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "unset"];
   if (!value) {
+    const { effort, source } = agent.reasoningStatus;
     const current =
-      agent.reasoningEffort !== undefined
-        ? agent.reasoningEffort
+      effort !== undefined
+        ? `${effort}${reasoningAttribution(source)}`
         : "(not set, omitted from requests)";
     return {
       action: ACTIONS.DISPLAY,
@@ -402,9 +410,18 @@ export function handleReasoning(
   }
   if (value === "unset") {
     agent.reasoningEffort = undefined;
+    const { effort, source } = agent.reasoningStatus;
+    // Name what answers now: a pin or the model entry still supplies an
+    // effort, so "omitted from requests" would be a lie under them.
+    const applies =
+      source === "profile" ? `the profile pin (${effort})`
+      : source === "model" ? `the model's effort (${effort})`
+      : null;
     return {
       action: ACTIONS.DISPLAY,
-      content: "Reasoning effort unset (omitted from requests).",
+      content: applies
+        ? `Reasoning effort unset; ${applies} now applies.`
+        : "Reasoning effort unset (omitted from requests).",
     };
   }
   if (valid.includes(value)) {

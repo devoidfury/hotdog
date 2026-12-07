@@ -677,7 +677,7 @@
   },
   "profiles": {
     "type": "object",
-    "description": "In-config profile definitions keyed by name, merged with same-named .profile.md files: file profiles win on whitelistTools, blacklistTools and manager; config wins on model and group.",
+    "description": "In-config profile definitions keyed by name, merged with same-named .profile.md files: file profiles win on whitelistTools, blacklistTools and manager; config wins on model and group. reasoningEffort takes the config value when both sides declare it (the file's stands when config declares none); it pins reasoning above the model entry, below a live /reasoning. Keys normalize like any other config key.",
     "layers": [{ "source": "config", "key": "profiles" }, { "default": {} }]
   },
   "extensionPaths": {

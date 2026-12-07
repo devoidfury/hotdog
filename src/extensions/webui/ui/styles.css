@@ -4548,7 +4548,12 @@ body.workbench-resizing {
 
 .editor-sel {
     position: absolute;
-    background: var(--accent-soft);
+    /* Its own wash, not --accent-soft: that 0.12 token also paints every
+       hover and focus fill in the sheet, and at 0.12 the selection lifted
+       the canvas less than a hover did (purple: +5 L*). Mixed from the
+       accent here so custom palettes ride their own hue with no new stored
+       token. */
+    background: color-mix(in srgb, var(--accent) 25%, transparent);
     pointer-events: none;
     /* The rect is an EMPTY abs child: with no vertical extent Blink paints
        it ZERO pixels tall -- correct selection, invisible. The caret's own

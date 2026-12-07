@@ -548,6 +548,106 @@ describe("styles.css token split", () => {
   });
 });
 
+describe("editor selection wash", () => {
+  // .editor-sel is the one accent wash that paints UNDER code text, so its
+  // alpha is a two-sided budget: enough L* lift to read as a selection (the
+  // shipped references are Darcula +11.5, Sublime +14.6, VS Code dark+
+  // +21.3), and not so much that the code on top drops out of AA. The 0.12
+  // --accent-soft wash measured +5.1 (purple) to +8.7 (hotdog) -- below all
+  // three, which is the report this pins.
+
+  const css = readFileSync(
+    join(import.meta.dir, "../../src/extensions/webui/ui/styles.css"),
+    "utf8",
+  );
+  const rgb = (h: string): number[] => {
+    const n = parseInt(h.slice(1), 16);
+    return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
+  };
+  /** Accent washed at `alpha` over `base`: what the rect composites to. */
+  const wash = (accent: string, alpha: number, base: string): string => {
+    const [f, b] = [rgb(accent), rgb(base)];
+    return (
+      "#" +
+      [0, 1, 2]
+        .map((i) => Math.round(alpha * f[i]! + (1 - alpha) * b[i]!).toString(16).padStart(2, "0"))
+        .join("")
+    );
+  };
+  const lum = (h: string): number => {
+    const lin = rgb(h).map((v) => {
+      const x = v / 255;
+      return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * lin[0]! + 0.7152 * lin[1]! + 0.0722 * lin[2]!;
+  };
+  const cr = (a: string, b: string): number => {
+    const [hi, lo] = [lum(a), lum(b)].sort((p, q) => q - p);
+    return (hi! + 0.05) / (lo! + 0.05);
+  };
+  /** CIE L*, the axis the eye reads a highlight on (a ratio alone understates
+   *  a lift on a near-black canvas: 0.12 purple is only 1.10:1 yet invisible). */
+  const lstar = (h: string): number => {
+    const y = lum(h);
+    return y > 216 / 24389 ? 116 * Math.cbrt(y) - 16 : (y * 24389) / 27;
+  };
+
+  it("the rect mixes its own accent wash instead of borrowing --accent-soft", () => {
+    const bg = css.match(/\.editor-sel \{[^}]*?\bbackground: ([^;]+);/)?.[1];
+    expect(bg).toMatch(/^color-mix\(in srgb, var\(--accent\) (\d+)%, transparent\)$/);
+  });
+
+  it("every built-in lifts its canvas far enough to read as a selection", () => {
+    const alpha = Number(css.match(/\.editor-sel \{[^}]*?var\(--accent\) (\d+)%/)?.[1]) / 100;
+    for (const theme of THEME_REGISTRY) {
+      const canvas = theme.colors["--bg-canvas"]!;
+      const sel = wash(theme.colors["--accent"]!, alpha, canvas);
+      expect(Math.abs(lstar(sel) - lstar(canvas))).toBeGreaterThanOrEqual(9);
+    }
+  });
+
+  it("the code ink over the wash stays readable", () => {
+    const alpha = Number(css.match(/\.editor-sel \{[^}]*?var\(--accent\) (\d+)%/)?.[1]) / 100;
+    for (const theme of THEME_REGISTRY) {
+      const canvas = theme.colors["--bg-canvas"]!;
+      const ink = theme.colors["--text-primary"]!;
+      const onCanvas = cr(ink, canvas);
+      const onSel = cr(ink, wash(theme.colors["--accent"]!, alpha, canvas));
+      // A theme whose ink already sits close to the canvas has no AA budget
+      // left to spend (solarized-dark: base01 ink is 5.61:1 on base03); it is
+      // held to the non-text floor instead of a floor it cannot meet.
+      expect(onSel).toBeGreaterThanOrEqual(onCanvas >= 6 ? 4.5 : 3.5);
+    }
+  });
+
+  it("a saved custom palette rides the same wash off its own accent", () => {
+    // The wash is computed in CSS, so a palette stored under the old shape
+    // needs no migration and no new token: it gets its own hue for free.
+    const s = new FakeStorage();
+    const colors = customColors({
+      "--bg-canvas": "#14121f",
+      "--text-primary": "#eceaf5",
+      "--accent": "#ff8a3d",
+    });
+    saveCustomThemes([{ id: "ember", label: "Ember", colors, builtIn: false }], s);
+    const root = new FakeRoot();
+    const win = window as unknown as { localStorage: DraftStorage };
+    const prev = win.localStorage;
+    try {
+      win.localStorage = s;
+      applyThemeId("ember", root);
+    } finally {
+      win.localStorage = prev;
+    }
+    expect(root.attrs.get("data-theme")).toBe("ember");
+    expect([...root.props.keys()].some((k) => k.includes("selection"))).toBe(false);
+    const alpha = Number(css.match(/\.editor-sel \{[^}]*?var\(--accent\) (\d+)%/)?.[1]) / 100;
+    const sel = wash(colors["--accent"]!, alpha, colors["--bg-canvas"]!);
+    expect(Math.abs(lstar(sel) - lstar(colors["--bg-canvas"]!))).toBeGreaterThanOrEqual(9);
+    expect(cr(colors["--text-primary"]!, sel)).toBeGreaterThanOrEqual(4.5);
+  });
+});
+
 describe("solarized built-ins", () => {
   // The numbers the two blocks document, pinned against the registry mirror
   // (which the verbatim-CSS test pins to the styles.css bytes).

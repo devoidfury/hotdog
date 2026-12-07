@@ -1384,6 +1384,26 @@ describe("composer send steering", () => {
   });
 });
 
+describe("queue box mount (real app wiring)", () => {
+  it("the queue box renders as a plain in-flow child of the form", async () => {
+    // The overlay fix's DOM half: the box must stay a direct child of
+    // #chat-form. The CSS pins (webui-queue-box-css.test.ts) read the
+    // stylesheet for the missing overlay geometry; this pins the mount so
+    // CSS and DOM cannot drift apart.
+    await attach();
+    ws.fireMessage({ type: "queueUpdate", sessionId: SID, items: [{ id: "q1", mode: "turn", text: "mine" }] });
+    await tick();
+    const box = el("#queue-box");
+    expect(box).toBeTruthy();
+    expect(box.parentElement!.id).toBe("chat-form");
+    // The sibling the box joined: also a plain form child.
+    expect(el("#attachment-chips").parentElement!.id).toBe("chat-form");
+    // Collapse the box again (the queue atom outlives the test).
+    ws.fireMessage({ type: "queueUpdate", sessionId: SID, items: [] });
+    await tick();
+  });
+});
+
 // ── Sidebar glue ────────────────────────────────────────────────────────────
 
 describe("sidebar glue", () => {

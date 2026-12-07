@@ -184,7 +184,10 @@ export class TaskHandle {
 
 /** Bus surface needed for task-result delivery. */
 export interface TaskResultBus {
-  enqueue(content: string | Array<Record<string, unknown>>, opts?: { source?: MessageSource }): void;
+  enqueue(
+    content: string | Array<Record<string, unknown>>,
+    opts?: { source?: MessageSource; steering?: boolean; system?: boolean },
+  ): void;
 }
 
 /** Minimal session-manager surface the TaskManager needs for result delivery. */

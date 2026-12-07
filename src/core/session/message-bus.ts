@@ -38,11 +38,14 @@ export interface MessageBusAgent {
    * Steering seam: in-core append drained between LLM calls. Present on the
    * real Agent; optional so test fakes can stay minimal. Submission goes
    * through enqueue(..., { steering: true }), not this method directly.
+   * `source` rides through so a harness notice keeps its trusted framing
+   * (appended as a harness message, not user input); `system` marks a harness
+   * notice that must stay out of the user's queue view.
    */
   steer?(
     content: string | Array<Record<string, unknown>>,
     onDelivered?: () => void,
-    opts?: { source?: MessageSource; clientMessageId?: string; id?: string },
+    opts?: { source?: MessageSource; clientMessageId?: string; id?: string; system?: boolean },
   ): void;
   /**
    * Addressed steering removal (queue cancel): takes ONE item out of the
@@ -64,6 +67,7 @@ export interface MessageBusAgent {
     onDelivered?: () => void;
     source?: MessageSource;
     clientMessageId?: string;
+    system?: boolean;
   }>;
   /**
    * Tool-call repair seam: present on the real Agent, optional so test fakes
@@ -92,6 +96,12 @@ export interface BusQueueItem {
   content: string | Array<Record<string, unknown>>;
   source?: MessageSource;
   images?: ImageAttachment[];
+  /** Harness system notice (task completion, held question, adopted-settled
+   *  report, handoff): never shown in the user's queue box, never
+   *  cancel/editable. INTERNAL to core -- it must not ride the wire
+   *  (QueuedItemView/Wire shapes stay byte-identical). Distinct from
+   *  source==="harness", which webui file uploads also carry. */
+  system?: boolean;
   /** Continuation turn (see Agent.continueRun): no user message, the context
    *  tail IS the input. The INPUT pipeline skips these -- commands cannot
    *  hide in an empty message. */
@@ -118,6 +128,9 @@ interface SteerEntry {
   text: string;
   canceled?: boolean;
   edited?: string;
+  /** Harness system notice tag (see BusQueueItem.system): out of the queue
+   *  view, refused by cancel/edit. */
+  system?: boolean;
 }
 
 /**
@@ -211,7 +224,7 @@ export class MessageBus {
 
   enqueue(
     content: string | Array<Record<string, unknown>>,
-    opts?: { source?: MessageSource; steering?: boolean; images?: ImageAttachment[]; continuation?: boolean; piped?: boolean; clientMessageId?: string },
+    opts?: { source?: MessageSource; steering?: boolean; images?: ImageAttachment[]; continuation?: boolean; piped?: boolean; clientMessageId?: string; system?: boolean },
   ): void {
     // Continuation: nothing to sanitize, no steering -- just a queue slot.
     if (opts?.continuation) {
@@ -226,7 +239,7 @@ export class MessageBus {
     // normal turn WITHOUT re-running the pipeline; a second pass would
     // double-transform (file-attachment expands twice, etc.).
     if (opts?.piped) {
-      this.#queue.push({ id: this.#nextQueueId(), content: clean, source: opts?.source, piped: true, ...(opts?.clientMessageId !== undefined ? { clientMessageId: opts.clientMessageId } : {}) });
+      this.#queue.push({ id: this.#nextQueueId(), content: clean, source: opts?.source, piped: true, ...(opts?.system === true ? { system: true } : {}), ...(opts?.clientMessageId !== undefined ? { clientMessageId: opts.clientMessageId } : {}) });
       this.#emitQueueUpdate();
       this._wakeWaiter();
       return;
@@ -239,7 +252,7 @@ export class MessageBus {
       // Items carrying images never take this path: steering has no images
       // seam, so they queue and ride the next Agent.run instead of being dropped.
       const text = typeof clean === "string" ? clean : contentToText(clean);
-      const entry: SteerEntry = { id: this.#nextQueueId(), text };
+      const entry: SteerEntry = { id: this.#nextQueueId(), text, ...(opts?.system === true ? { system: true } : {}) };
       this.#pendingSteers.push(entry);
       this.#emitQueueUpdate();
       this.#steerChain = this.#steerChain.then(() =>
@@ -247,7 +260,7 @@ export class MessageBus {
       );
       return;
     }
-    this.#queue.push({ id: this.#nextQueueId(), content: clean, source: opts?.source, images: opts?.images, ...(opts?.clientMessageId !== undefined ? { clientMessageId: opts.clientMessageId } : {}) });
+    this.#queue.push({ id: this.#nextQueueId(), content: clean, source: opts?.source, images: opts?.images, ...(opts?.system === true ? { system: true } : {}), ...(opts?.clientMessageId !== undefined ? { clientMessageId: opts.clientMessageId } : {}) });
     this.#emitQueueUpdate();
     this._wakeWaiter();
   }
@@ -315,13 +328,17 @@ export class MessageBus {
   /**
    * The visible queue: pending steers (soonest to reach the model) then
    * queued turns, each addressable by id. Continuations are excluded --
-   * they carry no user message and nothing to cancel or edit.
+   * they carry no user message and nothing to cancel or edit -- as are
+   * system notices (harness completions/questions/etc.): the owner's ruling
+   * is that they are not in the user's editable/cancellable queue at all.
    */
   queueView(): QueuedItemView[] {
-    const steers: QueuedItemView[] = this.#pendingSteers.map((e) => ({ id: e.id, mode: "steer", text: e.text }));
+    const steers: QueuedItemView[] = this.#pendingSteers
+      .filter((e) => e.system !== true)
+      .map((e) => ({ id: e.id, mode: "steer", text: e.text }));
     const turns: QueuedItemView[] = [];
     for (const item of this.#queue) {
-      if (item.continuation === true || item.id === undefined) continue;
+      if (item.continuation === true || item.id === undefined || item.system === true) continue;
       turns.push({ id: item.id, mode: "turn", text: contentToText(item.content) });
     }
     return [...steers, ...turns];
@@ -331,20 +348,24 @@ export class MessageBus {
    * Remove ONE queued item (turn or pending steer) by its queue-view id.
    * False when the id addresses nothing still queued: already dequeued into
    * a running turn, delivered to the model, or never existed -- the caller
-   * reports that honestly rather than guessing. A steer whose INPUT pipeline
-   * is in flight is suppressed at the delivery boundary (see #deliverSteering);
-   * one already handed to the agent leaves the agent's steering queue too,
-   * so a "true" never means "removed from the chip but still coming".
+   * reports that honestly rather than guessing. A system notice refuses too
+   * (the owner's ruling: not cancellable at all -- its id never reaches the
+   * view anyway; this is the refusal for a directly-addressed frame). A
+   * steer whose INPUT pipeline is in flight is suppressed at the delivery
+   * boundary (see #deliverSteering); one already handed to the agent leaves
+   * the agent's steering queue too, so a "true" never means "removed from
+   * the chip but still coming".
    */
   cancelQueued(id: string): boolean {
     const qi = this.#queue.findIndex((item) => item.id === id);
     if (qi >= 0) {
+      if (this.#queue[qi]!.system === true) return false;
       this.#queue.splice(qi, 1);
       this.#emitQueueUpdate();
       return true;
     }
     const entry = this.#pendingSteers.find((e) => e.id === id);
-    if (!entry) return false;
+    if (!entry || entry.system === true) return false;
     entry.canceled = true;
     this.agent?.removeSteering?.(id);
     this.#settleSteer(entry);
@@ -357,18 +378,19 @@ export class MessageBus {
    * verbatim if the pipeline is already in flight -- see #deliverSteering);
    * one already in the agent's steering queue is edited in the agent; a queued
    * turn has its content swapped where it sits. False under cancelQueued's
-   * "addresses nothing still queued" rule. Images on the item ride along:
-   * the edit replaces the TEXT, not the attachments.
+   * "addresses nothing still queued" rule (system notices included). Images
+   * on the item ride along: the edit replaces the TEXT, not the attachments.
    */
   editQueued(id: string, content: string): boolean {
     const item = this.#queue.find((i) => i.id === id);
     if (item) {
+      if (item.system === true) return false;
       item.content = content;
       this.#emitQueueUpdate();
       return true;
     }
     const entry = this.#pendingSteers.find((e) => e.id === id);
-    if (!entry) return false;
+    if (!entry || entry.system === true) return false;
     if (!this.agent?.editSteering?.(id, content)) {
       // Not (yet) in the agent's steering queue: the chain applies it.
       entry.edited = content;
@@ -609,8 +631,13 @@ export class MessageBus {
       // context -- NOT when steer() accepts the push. Acceptance can lead
       // injection by a whole LLM call or tool run, and that gap is exactly
       // the window the chip exists to cover.
+      // `source` must ride through: without it a harness notice appended by
+      // #drainSteering lands as user input, downgrading the trusted/untrusted
+      // security framing the producer placed in the content parts.
       agent.steer!(delivered, () => this.#settleSteer(entry), {
         id: entry.id,
+        ...(source !== undefined ? { source } : {}),
+        ...(entry.system === true ? { system: true } : {}),
         ...(clientMessageId !== undefined ? { clientMessageId } : {}),
       });
     } catch (e: unknown) {
@@ -629,12 +656,16 @@ export class MessageBus {
     this.#emitQueueUpdate();
   }
 
-  /** pending/preview stay steer-only (the CLI chip's contract); items is the full view. */
+  /** pending/preview stay steer-only (the CLI chip's contract); items is the full view.
+   *  System notices are excluded from ALL THREE: the chip counts what the user
+   *  can still act on, and a steered completion is neither pending nor
+   *  previewable -- showing it there would put it back in the user's face. */
   #emitQueueUpdate(): void {
+    const steers = this.#pendingSteers.filter((e) => e.system !== true);
     this.#sink.emit({
       type: OUTPUT_EVENT.QUEUE_UPDATE,
-      pending: this.#pendingSteers.length,
-      preview: this.#pendingSteers[0]?.text ?? "",
+      pending: steers.length,
+      preview: steers[0]?.text ?? "",
       items: this.queueView(),
     });
   }
@@ -753,6 +784,9 @@ export class MessageBus {
       this.enqueue(parked.content, {
         source: parked.source,
         piped: true,
+        // The system tag must survive the re-enqueue: a dropped tag would
+        // put the notice back in the user's box as a cancellable turn row.
+        ...(parked.system === true ? { system: true } : {}),
         ...(parked.clientMessageId !== undefined ? { clientMessageId: parked.clientMessageId } : {}),
       });
       parked.onDelivered?.();

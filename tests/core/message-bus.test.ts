@@ -370,6 +370,186 @@ describe("MessageBus steering (enqueue with steering: true)", () => {
   });
 });
 
+describe("MessageBus system notices (harness steering + queue visibility)", () => {
+  // The owner's reports: completions queued instead of steered (they waited
+  // for a stop), surfaced in the user's editable/cancellable box, and the
+  // subagent completion notices were the owner's own messages. The `system`
+  // tag is the internal answer; source==="harness" is NOT the discriminator
+  // (webui file uploads carry it too).
+
+  function steerRecorder() {
+    const parked: Array<{ content: unknown; source?: string; system?: boolean; id?: string; settle: () => void }> = [];
+    const agent = {
+      ...createMockAgent(),
+      steer: (content: unknown, onDelivered?: () => void, opts?: { source?: string; system?: boolean; id?: string }) => {
+        parked.push({ content, source: opts?.source, system: opts?.system, id: opts?.id, settle: () => onDelivered?.() });
+      },
+      // Mirror the real Agent's addressed seams (steerCapture idiom): the
+      // bus's cancel path reaches these through removeSteering.
+      removeSteering: (id: string) => {
+        const i = parked.findIndex((p) => p.id === id);
+        if (i < 0) return false;
+        parked.splice(i, 1);
+        return true;
+      },
+      editSteering: (id: string, content: unknown) => {
+        const item = parked.find((p) => p.id === id);
+        if (!item) return false;
+        item.content = content;
+        return true;
+      },
+    };
+    return { agent, parked };
+  }
+
+  function queueUpdates(sink: { _emitted: unknown[] }): Array<Record<string, unknown>> {
+    return sink._emitted.filter((e) => (e as { type: number }).type === OUTPUT_EVENT.QUEUE_UPDATE) as Array<
+      Record<string, unknown>
+    >;
+  }
+
+  it("a busy manager's completion is steered, never queued", async () => {
+    const { agent, parked } = steerRecorder();
+    const sink = createMockSink();
+    const bus = new MessageBus({ sessionManager: createMockSessionManager(() => agent), sink });
+    bus.isRunning = true;
+    bus.enqueue("## Task t1 completed\nresult", { source: "harness", steering: true, system: true });
+    await bus.steeringPending;
+
+    // Delivered through the steering seam: no queue item, no wait for the
+    // run to end end-to-end.
+    expect(bus.queue).toEqual([]);
+    expect(bus.queueView()).toEqual([]);
+    expect(parked).toHaveLength(1);
+    expect(parked[0]!.content).toBe("## Task t1 completed\nresult");
+    // Provenance AND the tag ride the steer seam (a dropped source would
+    // append the trusted framing as user input downstream).
+    expect(parked[0]!.source).toBe("harness");
+    expect(parked[0]!.system).toBe(true);
+    expect(parked[0]!.id).toBe("q1");
+    // The chip never showed it: pending/preview stay steer-only AND
+    // system-free (the CLI queue chip feeds off these).
+    for (const u of queueUpdates(sink)) {
+      expect(u.pending).toBe(0);
+      expect(u.preview).toBe("");
+      expect(u.items).toEqual([]);
+    }
+  });
+
+  it("an idle manager still gets the notice as a wake turn (no idle regression)", async () => {
+    const runs: Array<{ content: unknown; opts?: { source?: string } }> = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const agent = createMockAgent({
+      run: async (content, _images, opts) => {
+        runs.push({ content, opts: opts as { source?: string } | undefined });
+        await gate;
+      },
+    });
+    const bus = new MessageBus({ sessionManager: createMockSessionManager(() => agent), sink: createMockSink() });
+    const loop = bus.run();
+    // Idle at submission: the steering shortcut needs a RUNNING loop, so the
+    // notice takes the plain-queue path -- and the wake must still fire.
+    bus.enqueue("## Task t1 completed\nresult", { source: "harness", steering: true, system: true });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.content).toBe("## Task t1 completed\nresult");
+    expect(runs[0]!.opts).toEqual({ source: "harness" });
+    expect(bus.queue).toEqual([]); // dequeued into the run
+    release();
+    bus.cancel();
+    await loop;
+  });
+
+  it("the queue view shows only the user's item when a notice sits beside it", () => {
+    const bus = new MessageBus({ sessionManager: createMockSessionManager(), sink: createMockSink() });
+    bus.enqueue("my follow-up");
+    bus.enqueue("## Task t1 completed\nresult", { source: "harness", system: true });
+    expect(bus.queueView()).toEqual([{ id: "q1", mode: "turn", text: "my follow-up" }]);
+    // The tagged item is still IN the queue (its turn will run); it is only
+    // invisible and unaddressable.
+    expect(bus.queue).toHaveLength(2);
+  });
+
+  it("pending steers keep a system notice out of the chip's pending/preview", async () => {
+    const { agent, parked } = steerRecorder();
+    const sink = createMockSink();
+    const bus = new MessageBus({ sessionManager: createMockSessionManager(() => agent), sink });
+    bus.isRunning = true;
+    bus.enqueue("my mid-run thought", { steering: true });
+    bus.enqueue("## Task t1 completed\nresult", { source: "harness", steering: true, system: true });
+    await bus.steeringPending;
+
+    const last = queueUpdates(sink)[queueUpdates(sink).length - 1] as {
+      pending: number;
+      preview: string;
+      items: unknown[];
+    };
+    expect(last.pending).toBe(1);
+    expect(last.preview).toBe("my mid-run thought");
+    expect(last.items).toEqual([{ id: "q1", mode: "steer", text: "my mid-run thought" }]);
+    expect(bus.queueView()).toEqual([{ id: "q1", mode: "steer", text: "my mid-run thought" }]);
+    expect(parked).toHaveLength(2); // both still parked; only the view excludes
+  });
+
+  it("cancelQueued and editQueued refuse a system turn id, queue untouched", () => {
+    const bus = new MessageBus({ sessionManager: createMockSessionManager(), sink: createMockSink() });
+    bus.enqueue("my follow-up");
+    bus.enqueue("## Task t1 completed\nresult", { source: "harness", system: true });
+    const sysId = bus.queueItems[1]!.id!;
+    expect(bus.cancelQueued(sysId)).toBe(false);
+    expect(bus.editQueued(sysId, "hijacked")).toBe(false);
+    expect(bus.queue).toEqual(["my follow-up", "## Task t1 completed\nresult"]);
+    // The user's own item stays fully addressable.
+    expect(bus.cancelQueued("q1")).toBe(true);
+    expect(bus.queue).toEqual(["## Task t1 completed\nresult"]);
+  });
+
+  it("cancelQueued and editQueued refuse a system steer id too", async () => {
+    const { agent, parked } = steerRecorder();
+    const bus = new MessageBus({ sessionManager: createMockSessionManager(() => agent), sink: createMockSink() });
+    bus.isRunning = true;
+    bus.enqueue("my mid-run thought", { steering: true });
+    bus.enqueue("## Task t1 completed\nresult", { source: "harness", steering: true, system: true });
+    await bus.steeringPending;
+    expect(bus.cancelQueued("q2")).toBe(false);
+    expect(bus.editQueued("q2", "hijacked")).toBe(false);
+    // Both steers still parked in the agent; the user's still cancels.
+    expect(parked).toHaveLength(2);
+    expect(bus.cancelQueued("q1")).toBe(true);
+    expect(parked).toHaveLength(1);
+  });
+
+  it("the run-end handoff carries the tag into the piped re-enqueue (back door)", async () => {
+    // The race: the steer is in flight when the run ends; the agent hands the
+    // item back via takeUndeliveredSteering and the bus re-enqueues it as a
+    // piped turn. A dropped tag would put the notice back in the user's box
+    // as a cancellable turn row (fresh id, edit button and all).
+    const handedBack = [{ content: "## Task t1 completed\nresult", source: "harness", system: true }];
+    const agent = {
+      ...createMockAgent(),
+      takeUndeliveredSteering: () => handedBack.splice(0),
+    };
+    const bus = new MessageBus({ sessionManager: createMockSessionManager(() => agent), sink: createMockSink() });
+    // One full turn through the real _processMessage: its tail runs the
+    // handoff, re-queueing whatever the agent never drained.
+    await bus._processMessage({ content: "turn one" });
+
+    expect(bus.queueItems).toHaveLength(1);
+    expect(bus.queueItems[0]!.system).toBe(true);
+    expect(bus.queueItems[0]!.piped).toBe(true);
+    expect(bus.queueItems[0]!.source).toBe("harness");
+    // The re-queued notice keeps the ruling: invisible, unaddressable.
+    expect(bus.queueView()).toEqual([]);
+    const id = bus.queueItems[0]!.id!;
+    expect(bus.cancelQueued(id)).toBe(false);
+    expect(bus.editQueued(id, "hijacked")).toBe(false);
+    expect(bus.queueItems).toHaveLength(1);
+  });
+});
+
 describe("MessageBus.cancel()", () => {
   it("marks bus as cancelled", () => {
     const bus = new MessageBus({ sessionManager: createMockSessionManager(), sink: createMockSink() });

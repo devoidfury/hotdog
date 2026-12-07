@@ -3507,21 +3507,18 @@ body.logs-resizing .sidebar-header-resize {
     z-index: 20;
 }
 
-/* Queued-messages box: same anchor as the completion popup, one layer
-   below it (the popup owns the keystrokes while open; the box must not
-   fight it for the same space). */
+/* Queued-messages box: an in-flow composer child, the .attachment-chips
+   idiom one DOM away. It JOINS the transcript's flex budget instead of
+   floating over it: #message-list is flex:1, so the box growing SHRINKS
+   the pane and the streaming rows stay visible -- the old absolute overlay
+   covered exactly the bottom band the autoscroller pins newest rows into. */
 .queue-box {
-    position: absolute;
-    bottom: calc(100% + 6px);
-    left: 0;
-    right: 0;
     max-height: 180px;
     overflow-y: auto;
     background: var(--bg-surface-4);
     border: 1px solid var(--border);
     border-radius: var(--radius);
     box-shadow: var(--shadow-lg);
-    z-index: 15;
     padding: 6px 0;
 }
 

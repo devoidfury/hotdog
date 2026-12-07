@@ -212,8 +212,9 @@ export interface AgentOptions {
   toolExecConfig?: WireToolConfig;
   // Set by the owning MessageBus after construction; lets the agent (and extensions via hooks) queue messages.
   // `piped: true` marks content that already ran the bus INPUT pipeline (steering handoffs),
-  // so the run loop must not run it a second time.
-  enqueueCallback?: (content: string | Array<Record<string, unknown>>, opts?: { source?: MessageSource; piped?: boolean; clientMessageId?: string }) => void;
+  // so the run loop must not run it a second time. `system: true` marks a harness system
+  // notice that must stay out of the user's queue view (see BusQueueItem.system).
+  enqueueCallback?: (content: string | Array<Record<string, unknown>>, opts?: { source?: MessageSource; piped?: boolean; clientMessageId?: string; system?: boolean }) => void;
 }
 
 export class Agent implements AgentLike {
@@ -266,6 +267,9 @@ export class Agent implements AgentLike {
     source?: MessageSource;
     /** Bus-assigned queue id (queue cancel/edit addressing); absent for direct steer() callers. */
     id?: string;
+    /** Harness system notice tag (see BusQueueItem.system): transcript echo
+     *  parity with the queued path, and refused by remove/editSteering. */
+    system?: boolean;
     /** Webui idempotency id, echoed on the user_message; absent = today's shape. */
     clientMessageId?: string;
   }>;
@@ -284,7 +288,7 @@ export class Agent implements AgentLike {
   #streamProcessor: StreamProcessor;
   /** This run's kind for the TURN_START payload (session-log turn records). */
   #turnKind: "input" | "continuation" | null = null;
-  enqueueCallback: ((content: string | Array<Record<string, unknown>>, opts?: { source?: MessageSource; piped?: boolean; clientMessageId?: string }) => void) | null;
+  enqueueCallback: ((content: string | Array<Record<string, unknown>>, opts?: { source?: MessageSource; piped?: boolean; clientMessageId?: string; system?: boolean }) => void) | null;
   /** See ForkSessionFn. Injected by SessionManager; null when no session hosts this agent. */
   forkSession: ForkSessionFn | null;
 
@@ -530,7 +534,7 @@ export class Agent implements AgentLike {
     return this.context.getMessages();
   }
 
-  enqueue(content: string | Array<Record<string, unknown>>, opts?: { source?: MessageSource; piped?: boolean }): void {
+  enqueue(content: string | Array<Record<string, unknown>>, opts?: { source?: MessageSource; piped?: boolean; system?: boolean }): void {
     this.enqueueCallback?.(content, opts);
   }
 
@@ -551,11 +555,16 @@ export class Agent implements AgentLike {
    * no transcript echo) for harness-initiated injections -- e.g. a mid-run
    * `/skill` body, which must not wedge between tool calls and results by
    * appending directly. Default "user" mirrors a live steering submission.
+   * `opts.system` marks a harness system notice (bus-delivered task
+   * completions etc.): it keeps the transcript echo the queued path produces
+   * (the untagged-harness silence above is for in-core injections whose own
+   * confirmation row already told the user) and survives the idle-handoff
+   * re-enqueue so the notice never re-surfaces as a user queue row.
    */
   steer(
     content: string | Array<Record<string, unknown>>,
     onDelivered?: () => void,
-    opts?: { source?: MessageSource; clientMessageId?: string; id?: string },
+    opts?: { source?: MessageSource; clientMessageId?: string; id?: string; system?: boolean },
   ): void {
     // Idle handoff: with no run in flight there is no #drainSteering to
     // drain this item, and a parked item would only surface when some future
@@ -568,6 +577,7 @@ export class Agent implements AgentLike {
       this.enqueueCallback(content, {
         source: opts?.source,
         piped: true,
+        ...(opts?.system === true ? { system: true } : {}),
         ...(opts?.clientMessageId !== undefined ? { clientMessageId: opts.clientMessageId } : {}),
       });
       onDelivered?.();
@@ -578,6 +588,7 @@ export class Agent implements AgentLike {
       onDelivered,
       source: opts?.source,
       ...(opts?.id !== undefined ? { id: opts.id } : {}),
+      ...(opts?.system === true ? { system: true } : {}),
       ...(opts?.clientMessageId !== undefined ? { clientMessageId: opts.clientMessageId } : {}),
     });
   }
@@ -585,22 +596,26 @@ export class Agent implements AgentLike {
   /**
    * Remove ONE steering item by its bus-assigned id (queue cancel). False
    * when the id matches nothing parked here: the item was never handed off,
-   * already drained into context, or belongs to another producer.
+   * already drained into context, belongs to another producer, or is a
+   * system notice (the owner's ruling: not cancellable at all -- the bus
+   * refuses those ids before reaching here; this is the same refusal for
+   * any other addresser).
    */
   removeSteering(id: string): boolean {
     const i = this.steeringQueue.findIndex((item) => item.id === id);
     if (i < 0) return false;
+    if (this.steeringQueue[i]!.system === true) return false;
     this.steeringQueue.splice(i, 1);
     return true;
   }
 
   /**
    * Replace ONE steering item's content in place, position kept (queue
-   * edit). Same addressing rule as removeSteering.
+   * edit). Same addressing rule as removeSteering (system notices refuse).
    */
   editSteering(id: string, content: string | Array<Record<string, unknown>>): boolean {
     const item = this.steeringQueue.find((it) => it.id === id);
-    if (!item) return false;
+    if (!item || item.system === true) return false;
     item.content = content;
     return true;
   }
@@ -611,13 +626,15 @@ export class Agent implements AgentLike {
    * arriving during the final response's streaming has no LLM call left to
    * inject it before). The owning MessageBus calls this after every run and
    * re-queues the items as normal turns, so a steer can never park in the
-   * agent waiting for someone to send another message.
+   * agent waiting for someone to send another message. `system` rides back
+   * so the bus's re-enqueue keeps the notice out of the user's queue view.
    */
   takeUndeliveredSteering(): Array<{
     content: string | Array<Record<string, unknown>>;
     onDelivered?: () => void;
     source?: MessageSource;
     clientMessageId?: string;
+    system?: boolean;
   }> {
     return this.steeringQueue.splice(0);
   }
@@ -933,7 +950,7 @@ export class Agent implements AgentLike {
    */
   #drainSteering(): void {
     while (this.steeringQueue.length > 0) {
-      const { content: steering, onDelivered, source, clientMessageId } = this.steeringQueue.shift()!;
+      const { content: steering, onDelivered, source, clientMessageId, system } = this.steeringQueue.shift()!;
       const harness = source === "harness";
       this.addMessage(
         new Message({
@@ -943,10 +960,12 @@ export class Agent implements AgentLike {
           ...(clientMessageId !== undefined ? { clientMessageId } : {}),
         }),
       );
-      if (!harness) {
-        // Harness-sourced items (mid-run /skill bodies) are context fuel, not
-        // user turns: no transcript echo, no file-include split -- the
-        // command's own confirmation row already told the user.
+      // The transcript echo mirrors the queued path's (run() emits one for
+      // every non-empty input): a steered system notice (task completion)
+      // must stay visible live exactly as the durable log will show it on
+      // replay. Untagged harness items (mid-run /skill bodies) stay silent
+      // -- the command's own confirmation row already told the user.
+      if (!harness || system === true) {
         const display = splitFileIncludes(steering);
         this.emitOutput("user_message", {
           content: display.text,

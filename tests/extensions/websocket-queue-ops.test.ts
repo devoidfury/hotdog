@@ -119,3 +119,26 @@ describe("queueEdit routing", () => {
     expect(bus.queue).toEqual(["one"]);
   });
 });
+
+describe("system notice refusal (wire face)", () => {
+  it("a system notice id gets the honest refusal, cancel and edit alike", async () => {
+    const { registry, bus } = stubBus();
+    bus.enqueue("## Task t1 completed\ndone", { source: "harness", steering: true, system: true });
+    const sysId = bus.queueItems[0]!.id!;
+    const cancels = await send(
+      { type: C2S.QUEUE_CANCEL, sessionId: "s1", id: sysId, requestId: 16 },
+      registry,
+    );
+    expect(cancels).toHaveLength(1);
+    expect(cancels[0]!.ok).toBe(false);
+    expect(typeof cancels[0]!.error).toBe("string");
+    const edits = await send(
+      { type: C2S.QUEUE_EDIT, sessionId: "s1", id: sysId, content: "x", requestId: 17 },
+      registry,
+    );
+    expect(edits).toHaveLength(1);
+    expect(edits[0]!.ok).toBe(false);
+    // The notice is untouched: still queued, still not addressable.
+    expect(bus.queue).toHaveLength(1);
+  });
+});

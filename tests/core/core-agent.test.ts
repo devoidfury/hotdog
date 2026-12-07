@@ -790,6 +790,88 @@ describe('Agent — end-to-end loop', () => {
     expect(followUpMsg).toBeTruthy();
   });
 
+  // ── System-notice steering (bus-delivered task completions etc.) ────────
+
+  describe('steered system notices', () => {
+    function noticeFixture() {
+      const mockLLM = new MockLLMClient({
+        responseSequences: [[
+          { type: 'content', content: 'ok' },
+          { type: 'usage', data: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } },
+        ]],
+      });
+      const events: Array<Record<string, unknown>> = [];
+      const { agent } = createFixture({
+        mockLLM,
+        sink: { emit: (e) => { events.push(e as unknown as Record<string, unknown>); } },
+      });
+      return { agent, events };
+    }
+
+    it('reaches context as harness input WITH a transcript echo (queued-path parity)', async () => {
+      const { agent, events } = noticeFixture();
+      const notice = [
+        { type: 'text', text: '## Task t1 completed\n' },
+        { type: 'untrusted', text: 'result' },
+      ];
+      agent.steer(notice, undefined, { source: 'harness', system: true, id: 'q9' });
+      await agent.run('go');
+
+      const ctx = agent.context.log.getAll();
+      const noticeMsg = ctx.find(m => m.role === 'harness');
+      expect(noticeMsg).toBeTruthy();
+      expect(noticeMsg!.source).toBe('harness');
+      // The manager's ruling: the queued path echoed every completion into the
+      // transcript (via run()); a steered one must too, or the live view and
+      // the durable log diverge. The echo rides the system tag, not blanket
+      // harness-silence.
+      const echo = events.find(e => e.type === OUTPUT_EVENT.USER_MESSAGE && String(e.content).includes('## Task t1 completed'));
+      expect(echo).toBeTruthy();
+    });
+
+    it('an untagged harness steer keeps its silent posture (the /skill body)', async () => {
+      const { agent, events } = noticeFixture();
+      agent.steer('SKILL BODY', undefined, { source: 'harness' });
+      await agent.run('go');
+
+      const ctx = agent.context.log.getAll();
+      expect(ctx.find(m => m.role === 'harness')).toBeTruthy();
+      const echo = events.find(e => e.type === OUTPUT_EVENT.USER_MESSAGE && String(e.content).includes('SKILL BODY'));
+      expect(echo).toBeUndefined();
+    });
+
+    it('removeSteering and editSteering refuse a system notice id', () => {
+      const { agent } = createFixture({});
+      agent.steer('## Task t1 completed\nresult', undefined, { source: 'harness', system: true, id: 'a' });
+      agent.steer('plain', undefined, { id: 'b' });
+      // The owner's ruling: not cancellable/editable at all -- the refusal
+      // holds at the Agent seam even though the id would find the entry.
+      expect(agent.removeSteering('a')).toBe(false);
+      expect(agent.editSteering('a', 'x')).toBe(false);
+      expect(agent.steeringQueue.map(i => i.content)).toEqual(['## Task t1 completed\nresult', 'plain']);
+      // An untagged id with the same shape stays addressable.
+      expect(agent.removeSteering('b')).toBe(true);
+      expect(agent.steeringQueue.map(i => i.content)).toEqual(['## Task t1 completed\nresult']);
+    });
+
+    it('the idle-handoff back door carries the tag into the piped re-enqueue', () => {
+      // Route (A) of the run-end race: the steer is delivered AFTER the bus
+      // run ended, so Agent.steer's idle branch hands it to the bus as a
+      // piped turn. The tag must ride that hop too, or the notice re-surfaces
+      // as a cancellable queue row (fresh id, edit button and all).
+      const { agent } = createFixture({});
+      const calls: Array<{ content: unknown; opts?: Record<string, unknown> }> = [];
+      agent.enqueueCallback = (content, opts) => {
+        calls.push({ content, opts: opts as Record<string, unknown> });
+      };
+      agent.steer('## Task t1 completed\nresult', undefined, { source: 'harness', system: true, id: 'q1' });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.opts!.piped).toBe(true);
+      expect(calls[0]!.opts!.source).toBe('harness');
+      expect(calls[0]!.opts!.system).toBe(true);
+    });
+  });
+
   // ── Existing tests (preserved) ────────────────────────────────────────────
 
   describe('context', () => {

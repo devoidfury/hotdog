@@ -309,7 +309,14 @@ export function create(core: CoreContext): ExtensionInstance {
           // Harness provenance is the only way the wrapper parts survive the
           // bus queue boundary (sanitizeQueuedContent); the model-authored
           // pieces ride `untrusted` parts inside it, mangled at the wire.
-          agent.enqueue(message, { source: "harness" });
+          // The system tag keeps the handoff turn out of the user's queue
+          // box (it is a harness transition, not a message they sent). No
+          // steering: this fires at the TURN_END of a turn that just cleared
+          // its context, so the handoff needs a turn of its own. `steering:
+          // true` would not fall through (TURN_END fires inside Agent.run, so
+          // the bus can still be isRunning) -- it would just park in the dying
+          // turn and ride back through takeUndeliveredSteering.
+          agent.enqueue(message, { source: "harness", system: true });
         } catch (e: unknown) {
           // Emit instead of rethrowing so a failure mid-transition doesn't
           // break the agent loop.

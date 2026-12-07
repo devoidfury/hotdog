@@ -423,6 +423,11 @@ export class TaskManager {
    *
    * `delivery` is the delegating session captured at dispatch; with no
    * routable target the result lands on the current agent's context.
+   *
+   * Bus delivery STEERS (the completion joins the running turn instead of
+   * waiting for a run-loop slot) and carries the system tag (never shown in
+   * the user's queue box, never cancel/editable). The no-bus fallback below
+   * appends directly -- no queue, no box.
    */
   deliverTaskCompletion(
     taskId: string | null,
@@ -430,7 +435,7 @@ export class TaskManager {
     delivery: { sessionId: string } | null = null,
   ): void {
     const content: Array<Record<string, unknown>> = [
-      { type: "text", text: `[Task ${taskId} completed]\n` },
+      { type: "text", text: `## Task ${taskId} completed\n` },
       { type: "untrusted", text: result },
     ];
 
@@ -440,7 +445,11 @@ export class TaskManager {
     if (delivery && this.#sessionManager?.getBus) {
       const bus = this.#sessionManager.getBus(delivery.sessionId);
       if (bus) {
-        bus.enqueue(content, { source: "harness" });
+        // Steering: the owner's ruling -- a completion must not wait for the
+        // manager's current run to end end-to-end (the plain-queue slot is
+        // exactly that wait). The system tag keeps the notice out of the
+        // user's queue box; it stays cancel/edit-proof there.
+        bus.enqueue(content, { source: "harness", steering: true, system: true });
         return;
       }
       // The delegating session is gone (deleted, or the delegator owns no
@@ -998,7 +1007,9 @@ export class TaskManager {
     ];
     const bus = this.#sessionManager.getBus(entry.sessionId);
     if (bus) {
-      bus.enqueue(content, { source: "harness" });
+      // Same delivery posture as a completion: steer (no wait for a stop),
+      // system tag (out of the user's queue box, not cancel/editable).
+      bus.enqueue(content, { source: "harness", steering: true, system: true });
     } else {
       logger.warn(
         `[task ${entry.taskId}] delegating session ${entry.sessionId} has no bus; dropping task question`,
@@ -1037,7 +1048,8 @@ export class TaskManager {
     if (!opts.quiet && opts.wake !== false) {
       const bus = this.#sessionManager?.getBus?.(parentSessionId);
       if (bus) {
-        bus.enqueue(content, { source: "harness" });
+        // Same delivery posture as a completion: steer + system tag.
+        bus.enqueue(content, { source: "harness", steering: true, system: true });
         return;
       }
     } else if (opts.quiet) {

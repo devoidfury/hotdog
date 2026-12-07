@@ -17,6 +17,9 @@ import {
 } from "@extensions/webui/ui/composer/queue-box.tsx";
 import { FakeWebSocket, useFakeWebSocket } from "./index.ts";
 import { mount, type DomNode } from "@utils/jsx";
+import { MessageBus } from "@core/session/message-bus.ts";
+import type { OutputEvent } from "@core/context/output.ts";
+import { toS2CMessage } from "@extensions/websocket/wire-messages.ts";
 
 useFakeWebSocket();
 
@@ -114,6 +117,26 @@ describe("queue box rendering", () => {
     pushQueue(ws, [{ id: "q1", mode: "turn", text: "mine" }]);
     ws.fireMessage({ type: "queueUpdate", sessionId: "s2", items: [{ id: "q9", mode: "turn", text: "theirs" }] });
     expect(rows(host).map((r) => r.querySelector(".queue-preview")!.textContent)).toEqual(["mine"]);
+  });
+
+  it("a system notice never becomes a row: bus view -> wire frame -> box", () => {
+    const { ws } = makeChat();
+    const host = mountBox();
+    const emitted: OutputEvent[] = [];
+    const bus = new MessageBus({
+      sessionManager: { getAgent: () => null } as any,
+      sink: { emit: (e) => { emitted.push(e); } },
+    });
+    bus.enqueue("my follow-up");
+    bus.enqueue("## Task t1 completed\nresult", { source: "harness", steering: true, system: true });
+    // Ride the REAL frame the server pushes for this queue state: the bus's
+    // own QUEUE_UPDATE event through the websocket mapping. The tag never
+    // rides the wire (the wire shape is byte-identical); the bus's view
+    // exclusion is the whole reason the notice renders no row.
+    const frame = toS2CMessage(emitted[emitted.length - 1]!, "s1");
+    ws.fireMessage(frame as unknown as Record<string, unknown>);
+    expect(rows(host)).toHaveLength(1);
+    expect(rows(host)[0]!.querySelector(".queue-preview")!.textContent).toBe("my follow-up");
   });
 
   it("the preview is one collapsed line, ellipsized past the cap", () => {

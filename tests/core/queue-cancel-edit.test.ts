@@ -84,6 +84,25 @@ describe("MessageBus.cancelQueued()", () => {
     expect(bus.queueView().map((i) => i.id)).toEqual(["q1", "q3"]);
   });
 
+  it("a harness-sourced untagged item stays visible and cancellable (the webui attachment shape)", () => {
+    // handlers-send.ts enqueues webui sends WITH FILE ATTACHMENTS as
+    // { source: "harness", images } with NO system tag -- the owner's own
+    // message. The exclusion keys on the tag, never on source: if a view
+    // predicate is ever re-keyed on source==="harness", this test fails and
+    // the owner's attachment sends do not silently vanish from the box with
+    // the suite green.
+    const sink = createMockSink();
+    const bus = new MessageBus({ sessionManager: createMockSessionManager(), sink });
+    const images = [{ data: "abc", mimeType: "image/png" }] as never;
+    bus.enqueue([{ type: "untrusted", text: "look at this" }], { source: "harness", images });
+    expect(bus.queueView()).toEqual([{ id: "q1", mode: "turn", text: "look at this" }]);
+    // The emitted frame carries it too: the box ingests frames, not the view.
+    const frames = queueEvents(sink);
+    expect(frames.at(-1)!.items).toEqual([{ id: "q1", mode: "turn", text: "look at this" }]);
+    expect(bus.cancelQueued("q1")).toBe(true);
+    expect(bus.queueView()).toEqual([]);
+  });
+
   it("refuses an id that addresses nothing queued", () => {
     const bus = new MessageBus({ sessionManager: createMockSessionManager(), sink: createMockSink() });
     bus.enqueue("one");

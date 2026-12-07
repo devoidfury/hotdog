@@ -16,7 +16,7 @@ import { createConfigStore } from "@core/config/store.ts";
 /** The harness structure a task result is delivered as. */
 function resultParts(taskId: string, result: string) {
   return [
-    { type: "text", text: `[Task ${taskId} completed]\n` },
+    { type: "text", text: `## Task ${taskId} completed\n` },
     { type: "untrusted", text: result },
   ];
 }
@@ -545,15 +545,18 @@ describe("TaskManager", () => {
   });
 
   describe("deliverTaskCompletion", () => {
-    it("enqueues result via the delegating session's bus without also adding to context", () => {
-      const enqueued: any[] = [];
+    it("steers result via the delegating session's bus without also adding to context", () => {
+      const enqueued: Array<{ content: any; source?: string; steering?: boolean; system?: boolean }> = [];
       const added: any[] = [];
       const manager = createManager();
       manager.setSessionManager({
         getAgent: () => ({
           addMessage(msg: any) { added.push(msg); },
         }) as any,
-        getBus: () => ({ enqueue: (msg: any) => enqueued.push(msg) }) as any,
+        getBus: () => ({
+          enqueue: (msg: any, opts?: { source?: string; steering?: boolean; system?: boolean }) =>
+            enqueued.push({ content: msg, source: opts?.source, steering: opts?.steering, system: opts?.system }),
+        }) as any,
       } as any);
 
       manager.deliverTaskCompletion("task-1", "Result text", { sessionId: "sess-a" });
@@ -562,8 +565,14 @@ describe("TaskManager", () => {
       // the enqueued content to the manager's context via agent.run(), so a
       // direct addMessage() here as well would double it.
       expect(enqueued).toHaveLength(1);
-      const enqueuedText = contentToText(enqueued[0]);
-      expect(enqueuedText).toContain("Task task-1 completed");
+      expect(enqueued[0]!.source).toBe("harness");
+      // The owner's ruling: a completion STEERS into the busy session (the
+      // plain-queue slot makes it wait for the run to end end-to-end) and
+      // carries the system tag (never in the user's queue box).
+      expect(enqueued[0]!.steering).toBe(true);
+      expect(enqueued[0]!.system).toBe(true);
+      const enqueuedText = contentToText(enqueued[0]!.content);
+      expect(enqueuedText).toContain("## Task task-1 completed");
       expect(enqueuedText).toContain("Result text");
       expect(added).toHaveLength(0);
     });
@@ -644,7 +653,7 @@ describe("TaskManager", () => {
 
       expect(enqueued["sess-a"]).toHaveLength(1);
       const routed = contentToText(enqueued["sess-a"]![0]);
-      expect(routed).toContain("Task task-1 completed");
+      expect(routed).toContain("## Task task-1 completed");
       expect(routed).toContain("Result text");
       expect(enqueued["sess-b"]).toHaveLength(0);
     });
@@ -711,7 +720,7 @@ describe("TaskManager", () => {
 
       expect(enqueued["sess-a"]).toHaveLength(1);
       const delivered = contentToText(enqueued["sess-a"]![0]);
-      expect(delivered).toContain("Task task-1 completed");
+      expect(delivered).toContain("## Task task-1 completed");
       expect(delivered).toContain("task done");
       expect(enqueued["sess-b"]).toHaveLength(0);
     });

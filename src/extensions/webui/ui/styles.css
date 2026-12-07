@@ -5536,7 +5536,7 @@ body.workbench-resizing {
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
-    padding: 2px 10px 9px;
+    padding: 2px 0 9px 10px;
 }
 
 /* The resting treatment (queued/cancelled/interrupted -- and any token the

@@ -17,7 +17,7 @@ import {
   queuedFsyncAppend,
 } from "./record-count.ts";
 
-import { LOG_SOURCE, LOG_VERSION, MAX_CONSECUTIVE_AUTO_RESUMES, sessionPath, sessionsDir, type LogEntry } from "@core/session/session-log.ts";
+import { LOG_SOURCE, LOG_VERSION, MAX_CONSECUTIVE_AUTO_RESUMES, isCountedLogEntry, sessionPath, sessionsDir, type LogEntry } from "@core/session/session-log.ts";
 import {
   reconcileSessionIndex,
   syncSessionFromLog,
@@ -28,6 +28,7 @@ import {
   indexSessionProfile,
   indexSessionModel,
   indexTokenUsage,
+  getSessionRow,
 } from "@core/session/session-index.ts";
 
 interface SessionLogMessage {
@@ -387,7 +388,12 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
        */
       [HOOKS.CONTEXT_MESSAGE]: async (payload: {
         message: SessionLogMessage;
-        agent: { sessionId?: string; context?: { getSystemPrompt?: () => string | null } };
+        agent: {
+          sessionId?: string;
+          model?: string;
+          profileName?: string;
+          context?: { getSystemPrompt?: () => string | null };
+        };
       }) => {
         const { message, agent } = payload;
         const seq = hookDispatchSeq(payload);
@@ -400,6 +406,22 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
         const promptWrite = recordSystemPrompt(agent, seq);
         await appendMessageEntry(agent, message, false, seq);
         if (promptWrite) await promptWrite;
+        // Confirm-before-mirror (owner decision): a switch reaches the row
+        // only once a conversation entry proves it real; mirrored
+        // unconditionally it would stick forever under the rebuild's COALESCE.
+        // tool_result does not confirm -- the counted predicate is the read
+        // side's, so both agree on what counts as conversation.
+        if (agent.sessionId && isCountedLogEntry({ source: logSourceForRole(message.role) })) {
+          const { sessionId } = agent;
+          await safeIndex("confirm_switch", async () => {
+            // Update only, never birth: atCommitPoint derives state at birth
+            // and never re-syncs a row that exists, so an early birth pins a
+            // state the log has not reached. A later birth derives it.
+            if (!getSessionRow(sessionId)) return;
+            if (agent.model) await indexSessionModel(sessionId, agent.model);
+            if (agent.profileName) await indexSessionProfile(sessionId, agent.profileName);
+          });
+        }
         // A tool_result closes its mirrored durability call (and can clear
         // awaiting_question). Index-only: no new log record here.
         if (message.role === "tool" && message.toolCallId) {
@@ -497,7 +519,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
         toolCallId?: string;
         toolName: string;
         input: string;
-        agent: { sessionId?: string; profileName?: string; model?: string };
+        agent: { sessionId?: string };
       }) => {
         const { toolCallId, toolName, input, agent } = payload;
         const seq = hookDispatchSeq(payload);
@@ -528,16 +550,12 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
           );
           return;
         }
-        // Commit point: the record is fsynced, so mirror the open call (and
-        // cheap sidebar metadata) in one index transaction. State is NOT
-        // touched -- a live writer mid-tool is not "interrupted", and the
-        // index must never outrank the log.
-        await safeIndex("tool_started", () =>
-          indexToolStarted(sessionId, toolCallId, {
-            profile: agent.profileName,
-            model: agent.model,
-          }),
-        );
+        // Commit point: the record is fsynced, so mirror the open call in
+        // one index transaction. State is NOT touched -- a live writer
+        // mid-tool is not "interrupted", and the index must never outrank
+        // the log. No model/profile stamp either: confirm-before-mirror
+        // owns those columns (indexToolStarted's docstring). Do not re-add.
+        await safeIndex("tool_started", () => indexToolStarted(sessionId, toolCallId));
       },
 
       /**
@@ -673,6 +691,8 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
         );
       },
 
+      /** Profile switch. Audit only -- the row takes it at conversation
+       *  confirmation (CONTEXT_MESSAGE), never here. */
       [HOOKS.PROFILE_SWITCH]: async (payload: {
         agent: { sessionId?: string };
         fromProfile?: string;
@@ -693,7 +713,6 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
           profile: toProfile,
         });
         await queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.PROFILE_SWITCH, seq);
-        await safeIndex("profile_switch", () => indexSessionProfile(sessionId, toProfile));
       },
 
       /**
@@ -702,6 +721,11 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
        * timeline lives only in the index, so an index loss would silently
        * revert a switched session to its session_start model on the next
        * rebuild. Never replayed as a message.
+       *
+       * Audit only -- do NOT re-add a row mirror here. Confirm-before-mirror:
+       * CONTEXT_MESSAGE lands the switch once conversation proves it; a stray
+       * dropdown switch mirrored here would stick forever under the rebuild's
+       * COALESCE.
        */
       [HOOKS.MODEL_CHANGE]: async (payload: {
         agent: { sessionId?: string };
@@ -722,7 +746,6 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
           model: newModel,
         });
         await queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.MODEL_CHANGE, seq);
-        await safeIndex("model_change", () => indexSessionModel(sessionId, newModel));
       },
 
       [HOOKS.OUTPUT_EVENT]: async (payload) => {

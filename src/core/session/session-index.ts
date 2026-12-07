@@ -42,6 +42,7 @@ import {
   collectDurabilityFacts,
   deriveSessionListMetrics,
   epochEntries,
+  isCountedLogEntry,
   readSessionEntries,
   searchableEntryText,
   sessionPath,
@@ -545,25 +546,48 @@ function deriveTitle(entries: Array<{ source: string; content: unknown }>): stri
  * are re-derived from the log's own header/switch records, so a rebuilt
  * index restores what the session ran on instead of silently defaulting.
  * Attested records: session_start (initial model + profile), model_change
- * (runtime model switch), profile_switch (runtime profile switch; last
- * wins, matching replay's profile rule). Null means the log attests nothing
- * -- the column stays absent and resume must warn, not default quietly.
+ * (runtime model switch), profile_switch (runtime profile switch; same
+ * trailing rule as model_change, last wins among confirmed ones).
+ *
+ * A model_change or profile_switch attests only when a conversation message
+ * (the isCountedLogEntry set: input/prompt/llm) follows it. The webui lets
+ * the user switch the model dropdown (or the profile) while sitting in a
+ * session and THEN hit create-new-session -- the reverse of the intended
+ * order -- stranding a switch record on the old session's log that the
+ * session never ran under, so resume falls back to the state it was set to
+ * before the switch. tool_result never rescues a switch: it is not
+ * conversation.
+ *
+ * The scan runs over the FULL log, not the epoch: a RESET truncates the
+ * conversation view but a model/profile survives a clear, so a pre-RESET
+ * switch still attests. Do not scope this per-epoch.
+ *
+ * Null means the log attests nothing -- the column stays absent and resume
+ * must warn, not default quietly.
  */
 export function deriveModelProfileFromLog(
   entries: LogEntry[],
 ): { model: string | null; profile: string | null } {
+  let lastCounted = -1;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (isCountedLogEntry(entries[i]!)) {
+      lastCounted = i;
+      break;
+    }
+  }
   let model: string | null = null;
   let profile: string | null = null;
-  for (const e of entries) {
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]!;
     const m = e.model;
     const p = e.profile;
     if (e.source === LOG_SOURCE.SESSION_START) {
       if (typeof m === "string" && m) model = m;
       if (typeof p === "string" && p) profile = p;
     } else if (e.source === LOG_SOURCE.MODEL_CHANGE) {
-      if (typeof m === "string" && m) model = m;
+      if (i < lastCounted && typeof m === "string" && m) model = m;
     } else if (e.source === LOG_SOURCE.PROFILE_SWITCH) {
-      if (typeof p === "string" && p) profile = p;
+      if (i < lastCounted && typeof p === "string" && p) profile = p;
     }
   }
   return { model, profile };
@@ -1111,25 +1135,20 @@ async function atCommitPoint(
   }
 }
 
-/** tool_started fsynced: mirror the open call; state stays honest (untouched). */
-export async function indexToolStarted(
-  sessionId: string,
-  toolCallId: string,
-  meta?: { profile?: string; model?: string },
-): Promise<void> {
+/**
+ * tool_started fsynced: mirror the open call; state stays honest (untouched).
+ * Deliberately does NOT stamp the row's model/profile columns: under
+ * confirm-before-mirror the CONTEXT_MESSAGE handler is the ONLY writer of
+ * those columns, so a mid-turn switch cannot reach the row through a tool
+ * dispatch (the R2 gap). Do not re-add a live-state stamp here.
+ */
+export async function indexToolStarted(sessionId: string, toolCallId: string): Promise<void> {
   await atCommitPoint(sessionId, 1, (d) => {
     d.run(
       `INSERT INTO open_calls (session_id, tool_call_id, kind) VALUES (?, ?, ?)
        ON CONFLICT(session_id, tool_call_id) DO NOTHING`,
       [sessionId, toolCallId, OPEN_CALL_KIND.STARTED],
     );
-    if (meta) {
-      d.run(
-        `UPDATE sessions SET profile = COALESCE(?, profile), model = COALESCE(?, model)
-         WHERE session_id = ?`,
-        [meta.profile ?? null, meta.model ?? null, sessionId],
-      );
-    }
   }, true);
 }
 
@@ -1174,7 +1193,12 @@ export async function indexToolResult(sessionId: string, toolCallId: string): Pr
   }, true);
 }
 
-/** Mirror the session's active model in the index so cold-log resume picks it up. */
+/**
+ * Mirror a session's model into the row. Callers confirm before mirroring:
+ * production writes only at conversation confirmation (the session-log
+ * extension's CONTEXT_MESSAGE handler), because an unconfirmed mirror is
+ * sticky -- the rebuild's COALESCE keeps an existing row value forever.
+ */
 export async function indexSessionModel(
   sessionId: string,
   model: string,
@@ -1187,7 +1211,8 @@ export async function indexSessionModel(
   }, true);
 }
 
-/** Mirror the session's active profile in the index so cold-log resume picks it up. */
+/** Mirror a session's profile into the row. Same confirm-before-mirror
+ *  contract as indexSessionModel. */
 export async function indexSessionProfile(
   sessionId: string,
   profile: string,

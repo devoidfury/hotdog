@@ -236,18 +236,25 @@ describe("reconcile", () => {
 
 describe("writer commit-point hooks", () => {
   it("question asked -> awaiting_question; result -> idle; never declares interrupted", async () => {
-    const sid = fixtureLog(uniqueId("writer"), [line({ content: "go" })]);
+    // session_start attests m1/default so the row carries a derived value;
+    // tool_started must leave the model/profile columns alone (the
+    // confirm-before-mirror gate), not stamp or clear them.
+    const sid = fixtureLog(uniqueId("writer"), [
+      line({ source: LOG_SOURCE.SESSION_START, content: "", model: "m1", profile: "default" }),
+      line({ content: "go" }),
+    ]);
     const logPath = join(SESSIONS_DIR, `${sid}.jsonl`);
 
     await syncSessionFromLog(sid);
     expect(getSessionRow(sid)?.state).toBe(SESSION_STATE.IDLE);
 
     appendFileSync(logPath, line({ source: LOG_SOURCE.TOOL_STARTED, content: "run", tool_call_id: "t1" }));
-    await indexToolStarted(sid, "t1", { profile: "default", model: "m1" });
+    await indexToolStarted(sid, "t1");
     const afterStarted = getSessionRow(sid);
-    // Honest row for a live mid-tool session: state untouched, position fresh.
+    // Honest row for a live mid-tool session: state untouched, position fresh,
+    // log-attested model/profile preserved.
     expect(afterStarted?.state).toBe(SESSION_STATE.IDLE);
-    expect(afterStarted?.last_seq).toBe(2);
+    expect(afterStarted?.last_seq).toBe(3);
     expect(afterStarted?.model).toBe("m1");
     expect(afterStarted?.profile).toBe("default");
 
@@ -263,7 +270,7 @@ describe("writer commit-point hooks", () => {
     appendFileSync(logPath, line({ source: LOG_SOURCE.TOOL_RESULT, content: "ans", tool_call_id: "q1" }));
     await indexToolResult(sid, "q1");
     expect(getSessionRow(sid)?.state).toBe(SESSION_STATE.IDLE);
-    expect(getSessionRow(sid)?.last_seq).toBe(5);
+    expect(getSessionRow(sid)?.last_seq).toBe(6);
   });
 
   it("index deleted mid-session: next commit point rebuilds from the log, no double-count", async () => {

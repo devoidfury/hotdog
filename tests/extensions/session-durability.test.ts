@@ -448,6 +448,14 @@ describe.skipIf(!WAL_REOPEN_OK)(
       };
       const agent = { sessionId, profileName: "prof", model: "mod" };
 
+      // The log attests the session's model/profile up front: with the
+      // confirm-before-mirror gate, tool_started no longer stamps the live
+      // agent onto the row, so a birth must find the attestation in the log.
+      await ext.hooks[HOOKS.SESSION_CREATE]!({
+        sessionId,
+        config: { model: "mod", profileName: "prof" },
+      });
+
       await ext.hooks[HOOKS.CONTEXT_MESSAGE]!({
         message: { sessionId, role: "user", content: "go", getTextContent: () => "go" },
         agent,

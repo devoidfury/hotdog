@@ -20,7 +20,7 @@ import { HOOKS, createHooks } from "@core/hooks.ts";
 import { OUTPUT_EVENT } from "@core/context/output.ts";
 import type { ForkCut } from "@core/context/rewind.ts";
 import { SessionManager, type AgentLike } from "@core/session/index.ts";
-import { indexSessionModel, indexUserInput, getSessionRow } from "@core/session/session-index.ts";
+import { indexUserInput, getSessionRow } from "@core/session/session-index.ts";
 import { formatError } from "@core/error.ts";
 import { logger } from "@utils/logger.ts";
 import { trySessionPath } from "@core/session/session-log.ts";
@@ -498,13 +498,16 @@ export class AgentSessions {
     return { sessionId: newSessionId, agent };
   }
 
+  // In-memory only, by owner decision: the sidebar follows a switch at once
+  // (the agent IS on it), the durable row waits for confirmation. Accepted
+  // boundary -- after a stray switch a HOT session reports the new model, a
+  // COLD resume the old one. Do NOT reconcile by mirroring the row here.
   #trackModelChanges(sessionId: string): void {
     const agent = this.#sessionManager.getAgentBySessionId(sessionId);
     if (!agent || !agent.hooks || typeof agent.hooks.on !== "function") return;
-    agent.hooks.on(HOOKS.MODEL_CHANGE, async ({ newModel }: { newModel: string }) => {
+    agent.hooks.on(HOOKS.MODEL_CHANGE, ({ newModel }: { newModel: string }) => {
       const meta = this.#metadata.get(sessionId);
       if (meta) meta.model = newModel;
-      await indexSessionModel(sessionId, newModel);
     });
   }
 
@@ -938,9 +941,10 @@ export class AgentSessions {
    * Switch the session's profile. Context is preserved -- switching never
    * clears the message log (applyProfile rebuilds the system prompt and tool
    * defs without touching messages; `/clear` stays the explicit wipe). Fires
-   * PROFILE_SWITCH so the session-log extension mirrors the switch into the
-   * log and the index -- without it a webui switch would be invisible to a
-   * future cold resume.
+   * PROFILE_SWITCH so the session-log extension records the switch in the
+   * log -- the index row takes it at the first conversation entry
+   * (confirm-before-mirror); without the record a webui switch would be
+   * invisible to a future cold resume.
    */
   async switchProfile({
     sessionId,

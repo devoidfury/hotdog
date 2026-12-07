@@ -220,6 +220,7 @@ describe("model-faithful rebuild", () => {
       line({ session_id: sessionId, source: LOG_SOURCE.MODEL_CHANGE, content: "", model: "m2" }),
       line({ session_id: sessionId, content: "u2" }),
       line({ session_id: sessionId, source: LOG_SOURCE.PROFILE_SWITCH, content: "", from_profile: "p1", profile: "p2" }),
+      line({ session_id: sessionId, content: "u3" }),
     ]);
     await syncSessionFromLog(sessionId);
     const row = getSessionRow(sessionId);
@@ -264,16 +265,294 @@ describe("model-faithful rebuild", () => {
   });
 });
 
+describe("trailing model_change / profile_switch is ignored on read-back (dropdown-then-new-session)", () => {
+  // Owner scenario: the user switches the model (or profile) in the webui
+  // while sitting in session A, then hits create-new-session (meant the
+  // reverse order). The switch record strands on A's log with no message
+  // after it -- A never ran on that state. Read-back ignores trailing
+  // switches and attests the state from before the switch; the record still
+  // rides the log as audit.
+  //
+  // The WRITE side no longer mirrors switches into the row at all (owner
+  // decision: confirm-before-mirror), so a stray switch never reaches the
+  // row in the first place -- see the confirm-before-mirror describe below.
+  // This describe pins the read side: what a rebuild DERIVES when the row
+  // carries nothing (index loss), for logs that still hold a stranded
+  // record (written before the write-side fix, or by an old process).
+
+  const sessionStart = (model: string) =>
+    ({ ts: "t", session_id: "s", source: LOG_SOURCE.SESSION_START, content: "", model }) as unknown as LogEntry;
+  const modelChange = (model: string) =>
+    ({ ts: "t", session_id: "s", source: LOG_SOURCE.MODEL_CHANGE, content: "", model }) as unknown as LogEntry;
+  const profileSwitch = (profile: string) =>
+    ({ ts: "t", session_id: "s", source: LOG_SOURCE.PROFILE_SWITCH, content: "", profile }) as unknown as LogEntry;
+  const conversation = (source: string) =>
+    ({ ts: "t", session_id: "s", source, content: "x" }) as unknown as LogEntry;
+
+  beforeEach(() => {
+    resetIndex();
+  });
+
+  it("(a) a log ending in model_change attests the PRIOR model, not the stranded switch", () => {
+    expect(
+      deriveModelProfileFromLog([sessionStart("m1"), conversation(LOG_SOURCE.INPUT), modelChange("m2")]),
+    ).toEqual({ model: "m1", profile: null });
+  });
+
+  it("(a, integration) index-loss rebuild (no pre-existing row) attests the prior model -- NOT the owner's sticky-row sequence", async () => {
+    const sessionId = uniqueId("trailing-switch");
+    fixtureLog(sessionId, [
+      line({ session_id: sessionId, source: LOG_SOURCE.SESSION_START, content: "", model: "m1" }),
+      line({ session_id: sessionId, content: "u1" }),
+      line({ session_id: sessionId, source: LOG_SOURCE.MODEL_CHANGE, content: "", model: "m2" }),
+    ]);
+    await syncSessionFromLog(sessionId);
+    expect(getSessionRow(sessionId)!.model).toBe("m1");
+  });
+
+  it("(a2, integration) the owner's sticky-row sequence: a row already carrying the stranded model is NOT corrected by a rebuild", async () => {
+    const sessionId = uniqueId("sticky-row");
+    fixtureLog(sessionId, [
+      line({ session_id: sessionId, source: LOG_SOURCE.SESSION_START, content: "", model: "m1" }),
+      line({ session_id: sessionId, content: "u1" }),
+      line({ session_id: sessionId, source: LOG_SOURCE.MODEL_CHANGE, content: "", model: "m2" }),
+    ]);
+    await syncSessionFromLog(sessionId);
+    // The stranded value in the row is what the OLD write-side mirror left
+    // there (or a pre-upgrade index). The rebuild's COALESCE keeps an
+    // existing row value -- the derived m1 is discarded. Pinned so a future
+    // edit cannot "repair" this by letting derivation overwrite the row:
+    // the fix is that stray switches never reach the row (confirm-before-
+    // mirror), not that rebuilds correct them.
+    await indexSessionModel(sessionId, "m2");
+    expect(getSessionRow(sessionId)!.model).toBe("m2");
+    await syncSessionFromLog(sessionId);
+    expect(getSessionRow(sessionId)!.model).toBe("m2");
+  });
+
+  it("(b) regression guard: a mid-log model_change followed by a user message still wins", () => {
+    expect(
+      deriveModelProfileFromLog([
+        sessionStart("m1"),
+        conversation(LOG_SOURCE.INPUT),
+        modelChange("m2"),
+        conversation(LOG_SOURCE.INPUT),
+      ]),
+    ).toEqual({ model: "m2", profile: null });
+  });
+
+  it("(b) regression guard: a mid-log model_change followed by a model message still wins", () => {
+    expect(
+      deriveModelProfileFromLog([sessionStart("m1"), modelChange("m2"), conversation(LOG_SOURCE.LLM)]),
+    ).toEqual({ model: "m2", profile: null });
+  });
+
+  it("(b) tool_result does not rescue a trailing switch (not conversation)", () => {
+    expect(
+      deriveModelProfileFromLog([sessionStart("m1"), modelChange("m2"), conversation(LOG_SOURCE.TOOL_RESULT)]),
+    ).toEqual({ model: "m1", profile: null });
+  });
+
+  it("(c) multiple trailing model_changes in a row are all ignored", () => {
+    expect(
+      deriveModelProfileFromLog([
+        sessionStart("m1"),
+        conversation(LOG_SOURCE.INPUT),
+        modelChange("m2"),
+        modelChange("m3"),
+      ]),
+    ).toEqual({ model: "m1", profile: null });
+  });
+
+  it("(c) a mid-log switch above trailing ones still attests the mid-log one", () => {
+    expect(
+      deriveModelProfileFromLog([
+        sessionStart("m1"),
+        conversation(LOG_SOURCE.INPUT),
+        modelChange("m2"),
+        conversation(LOG_SOURCE.INPUT),
+        modelChange("m3"),
+        modelChange("m4"),
+      ]),
+    ).toEqual({ model: "m2", profile: null });
+  });
+
+  it("(d) no counted entry at all: session_start + a trailing switch falls back to the header", () => {
+    expect(deriveModelProfileFromLog([sessionStart("m1"), modelChange("m2")])).toEqual({
+      model: "m1",
+      profile: null,
+    });
+  });
+
+  it("(e) the only model attestation is a trailing switch: null, not a default", () => {
+    expect(deriveModelProfileFromLog([modelChange("m2")])).toEqual({ model: null, profile: null });
+  });
+
+  it("(e, integration) a rebuild of such a log leaves the row's model NULL (resume must warn)", async () => {
+    const sessionId = uniqueId("trailing-only");
+    fixtureLog(sessionId, [
+      line({ session_id: sessionId, source: LOG_SOURCE.MODEL_CHANGE, content: "", model: "m2" }),
+    ]);
+    await syncSessionFromLog(sessionId);
+    expect(getSessionRow(sessionId)!.model).toBeNull();
+  });
+
+  it("(a) a log ending in profile_switch attests the PRIOR profile, not the stranded switch", () => {
+    expect(
+      deriveModelProfileFromLog([sessionStart("m1"), conversation(LOG_SOURCE.INPUT), profileSwitch("p2")]),
+    ).toEqual({ model: "m1", profile: null });
+  });
+
+  it("(b) regression guard: a mid-log profile_switch followed by a user message still wins", () => {
+    expect(
+      deriveModelProfileFromLog([
+        sessionStart("m1"),
+        conversation(LOG_SOURCE.INPUT),
+        profileSwitch("p2"),
+        conversation(LOG_SOURCE.INPUT),
+      ]),
+    ).toEqual({ model: "m1", profile: "p2" });
+  });
+
+  it("(b) tool_result does not rescue a trailing profile_switch (not conversation)", () => {
+    expect(
+      deriveModelProfileFromLog([sessionStart("m1"), profileSwitch("p2"), conversation(LOG_SOURCE.TOOL_RESULT)]),
+    ).toEqual({ model: "m1", profile: null });
+  });
+});
+
+describe("confirm-before-mirror (write side): a switch reaches the row only once conversation confirms it", () => {
+  // Owner decision: MODEL_CHANGE / PROFILE_SWITCH write the log record
+  // (audit) but do NOT touch the row. The row mirrors the agent's CURRENT
+  // state when a conversation entry lands -- the moment the switch is proven
+  // real. A stray switch (switch, then create-new-session, no conversation
+  // after) never reaches the row at all.
+
+  beforeEach(() => {
+    resetIndex();
+  });
+
+  const startExt = async (): Promise<{
+    hooks: Record<string, (p: unknown) => Promise<void>>;
+  }> =>
+    (await createSessionLogExtension(createMockCore() as never)) as unknown as {
+      hooks: Record<string, (p: unknown) => Promise<void>>;
+    };
+
+  it("a confirmed model switch lands in the row when the next conversation entry arrives", async () => {
+    const sessionId = uniqueId("confirm-model");
+    fixtureLog(sessionId, [
+      line({ session_id: sessionId, source: LOG_SOURCE.SESSION_START, content: "", model: "m1", profile: "p1" }),
+      line({ session_id: sessionId, content: "u1" }),
+    ]);
+    await syncSessionFromLog(sessionId);
+    try {
+      const ext = await startExt();
+      await ext.hooks[HOOKS.MODEL_CHANGE]!({ agent: { sessionId }, oldModel: "m1", newModel: "m2" });
+      // Stray so far: the row has not seen the switch.
+      expect(getSessionRow(sessionId)!.model).toBe("m1");
+      // Conversation lands: the switch is real, the row takes the live state.
+      await ext.hooks[HOOKS.CONTEXT_MESSAGE]!({
+        message: { role: "user", content: "u2" },
+        agent: { sessionId, model: "m2", profileName: "p1" },
+      });
+      expect(getSessionRow(sessionId)!.model).toBe("m2");
+    } finally {
+      dropLog(sessionId);
+    }
+  });
+
+  it("a confirmed profile switch lands in the row too", async () => {
+    const sessionId = uniqueId("confirm-profile");
+    fixtureLog(sessionId, [
+      line({ session_id: sessionId, source: LOG_SOURCE.SESSION_START, content: "", model: "m1", profile: "p1" }),
+      line({ session_id: sessionId, content: "u1" }),
+    ]);
+    await syncSessionFromLog(sessionId);
+    try {
+      const ext = await startExt();
+      await ext.hooks[HOOKS.PROFILE_SWITCH]!({ agent: { sessionId }, fromProfile: "p1", toProfile: "p2" });
+      expect(getSessionRow(sessionId)!.profile).toBe("p1");
+      await ext.hooks[HOOKS.CONTEXT_MESSAGE]!({
+        message: { role: "user", content: "u2" },
+        agent: { sessionId, model: "m1", profileName: "p2" },
+      });
+      expect(getSessionRow(sessionId)!.profile).toBe("p2");
+    } finally {
+      dropLog(sessionId);
+    }
+  });
+
+  it("a tool_result entry does not confirm a switch (not conversation)", async () => {
+    const sessionId = uniqueId("confirm-tool");
+    fixtureLog(sessionId, [
+      line({ session_id: sessionId, source: LOG_SOURCE.SESSION_START, content: "", model: "m1" }),
+      line({ session_id: sessionId, content: "u1" }),
+    ]);
+    await syncSessionFromLog(sessionId);
+    try {
+      const ext = await startExt();
+      await ext.hooks[HOOKS.MODEL_CHANGE]!({ agent: { sessionId }, oldModel: "m1", newModel: "m2" });
+      await ext.hooks[HOOKS.CONTEXT_MESSAGE]!({
+        message: { role: "tool", content: "result", toolCallId: "c1" },
+        agent: { sessionId, model: "m2" },
+      });
+      expect(getSessionRow(sessionId)!.model).toBe("m1");
+    } finally {
+      dropLog(sessionId);
+    }
+  });
+
+  it("a session with no conversation at all keeps its session_start model and profile", async () => {
+    const sessionId = uniqueId("confirm-noconv");
+    fixtureLog(sessionId, [
+      line({ session_id: sessionId, source: LOG_SOURCE.SESSION_START, content: "", model: "m1", profile: "p1" }),
+    ]);
+    await syncSessionFromLog(sessionId);
+    try {
+      const ext = await startExt();
+      await ext.hooks[HOOKS.MODEL_CHANGE]!({ agent: { sessionId }, oldModel: "m1", newModel: "m2" });
+      await ext.hooks[HOOKS.PROFILE_SWITCH]!({ agent: { sessionId }, fromProfile: "p1", toProfile: "p2" });
+      expect(getSessionRow(sessionId)!.model).toBe("m1");
+      expect(getSessionRow(sessionId)!.profile).toBe("p1");
+    } finally {
+      dropLog(sessionId);
+    }
+  });
+
+  it("the mirror updates the row; it does not birth one (no row -> no mirror)", async () => {
+    const sessionId = uniqueId("confirm-norow");
+    // No fixture log and no row: the session exists only in the hook stream.
+    // Row birth belongs to the durability writers / rebuild path (pinned by
+    // session-durability's state-derivation test); a later birth derives the
+    // confirmed switch from the log anyway.
+    try {
+      const ext = await startExt();
+      await ext.hooks[HOOKS.MODEL_CHANGE]!({ agent: { sessionId }, oldModel: "m1", newModel: "m2" });
+      await ext.hooks[HOOKS.CONTEXT_MESSAGE]!({
+        message: { role: "user", content: "u1" },
+        agent: { sessionId, model: "m2" },
+      });
+      expect(getSessionRow(sessionId)).toBeNull();
+    } finally {
+      dropLog(sessionId);
+    }
+  });
+});
+
 describe("session-log MODEL_CHANGE record (model timeline rides the log)", () => {
   beforeEach(() => {
     resetIndex();
   });
 
-  it("appends a model_change record and mirrors the index; an empty model writes nothing", async () => {
+  it("appends a model_change record but never mirrors the row; an empty model writes nothing", async () => {
     const sessionId = uniqueId("model-change");
     fixtureLog(sessionId, [
       line({ session_id: sessionId, source: LOG_SOURCE.SESSION_START, content: "", model: "m1" }),
+      line({ session_id: sessionId, content: "u1" }),
     ]);
+    await syncSessionFromLog(sessionId);
+    expect(getSessionRow(sessionId)!.model).toBe("m1");
     try {
       const ext = (await createSessionLogExtension(createMockCore() as never)) as unknown as {
         hooks: Record<string, (p: unknown) => Promise<void>>;
@@ -286,9 +565,12 @@ describe("session-log MODEL_CHANGE record (model timeline rides the log)", () =>
       const changes = entries.filter((e) => e.source === LOG_SOURCE.MODEL_CHANGE);
       expect(changes).toHaveLength(1);
       expect(changes[0]!.model).toBe("m2");
-      // The live mirror follows the switch immediately (row-truth stays fresh;
-      // the record keeps it re-derivable after index loss).
-      expect(getSessionRow(sessionId)?.model).toBe("m2");
+      // The record rides the log as audit; the row is NOT mirrored here. A
+      // stray dropdown switch must not strand a value in the row, because
+      // the rebuild's COALESCE keeps an existing row value forever. The row
+      // takes a switch only when conversation confirms it (confirm-before-
+      // mirror describe below).
+      expect(getSessionRow(sessionId)?.model).toBe("m1");
     } finally {
       dropLog(sessionId);
     }
@@ -445,14 +727,14 @@ describe.skipIf(!CLEAN_CLOSE)(
     // loud failures is not "best effort").
     const logged = captureLoggedErrors();
     try {
-      await indexToolStarted(sessionId, "tc-1", { model: "m-w2", profile: "p-w" });
+      await indexToolStarted(sessionId, "tc-1");
 
       // The row is back (log-rebuilt during recovery), not silently absent,
-      // and the pending idempotent mirror meta was applied on top of the log
-      // attestation (live truth outranks a rebuild, per the COALESCE rule).
+      // and it carries the log's attestation: tool_started no longer stamps
+      // live state over a rebuild (confirm-before-mirror owns those columns).
       const row = getSessionRow(sessionId);
       expect(row).not.toBeNull();
-      expect(row!.model).toBe("m-w2");
+      expect(row!.model).toBe("m-w");
 
       // Guard against a vacuous pass: prove recovery actually fired (the
       // corruption surfaced on the writer's query and was quarantined).

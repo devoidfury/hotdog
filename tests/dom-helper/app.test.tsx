@@ -3056,7 +3056,9 @@ describe("subagents sidebar and main-view transcript", () => {
     });
     await tick();
     clearSent();
-    els(".subagent-row")[0]!.click();
+    // Settled tasks render as deck badges since the step-6 rework; the
+    // badge press routes through the same openTargetFor (cold path intact).
+    els(".subagent-badge")[0]!.click();
     await tick();
     // The cold route: the durable log read, ZERO attach frames.
     expect(sent<{ logId: string }>("viewLog").map((m) => m.logId)).toEqual(["wsess-1"]);
@@ -3096,7 +3098,7 @@ describe("subagents sidebar and main-view transcript", () => {
     await attach();
     ws.fireMessage({ type: "taskList", tasks: [task({ status: "completed", inRun: false, endedAt: Date.now() })] });
     await tick();
-    els(".subagent-row")[0]!.click();
+    els(".subagent-badge")[0]!.click();
     await tick();
     settledWorkerLog({ currentModel: undefined, effectiveReasoningEffort: undefined });
     await tick();

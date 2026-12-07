@@ -999,6 +999,24 @@ body.sidebar-resizing {
 .session-item.joined {
     margin-bottom: 0;
     border-bottom-left-radius: 0;
+    position: relative; /* anchor for the hanging line's card-side run */
+}
+
+/* The hanging line runs up the card too while a worker of this board is the
+   pane's subject (owner ask 2026-12-07): the strip starts at the card's OWN
+   top edge -- following its rounded corner -- so the wash reads as one
+   continuous line from the manager down to the section's bottom rule. Scoped
+   :not(.active): the active card's own wash IS the strip's color, and the
+   run exists for the worker-selected state, where the card carries no wash. */
+.session-item.joined:not(.active)::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 6px;
+    background: var(--accent-soft);
+    border-top-left-radius: var(--radius);
 }
 
 /* Rows are keyboard-focusable (role=listitem tabindex=0); inset accent ring
@@ -5215,10 +5233,12 @@ body.workbench-resizing {
 }
 
 /* ── Subagents sidebar section (nested under the manager card) ────────────
-   Collapsible list of delegated tasks: header ("Subagents" + chevron, the
-   .logs-toggle idiom), then one row per task -- status glyph, step label,
-   elapsed clock, shared .row-menu-btn kebab (same context menu as
-   right-click). Rows focusable; full task id and status on native title. */
+   The deck (deck.html column 2): collapsible, with the header ("Subagents"
+   + "N live" meta while tasks are live + chevron, the .logs-toggle idiom),
+   then LIVE tasks as cards (step label, question pill, elapsed clock, meta
+   line, shared .row-menu-btn kebab) in a .subagent-deck well, then a
+   "Settled · N" group label over a field of small status badges. Cards and
+   badges are focusable; full task id and status on native title. */
 
 .subagents-section {
     /* Children of the card, not a third-level indent: NO left margin -- the
@@ -5295,20 +5315,20 @@ body.workbench-resizing {
 }
 
 .subagent-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
+    /* The deck's card (deck.html's .deck-card): a bordered chip with a top
+       line and a meta line. Border grammar: 1px --border all around with the
+       2px status edge riding the status-* rules below; the surface sits one
+       rung above the sidebar so the deck reads as its own layer. */
+    display: block;
     width: 100%;
-    /* 10px: the .session-item content inset again -- the status-glyph column
-       stacks under the section label, both under the card's title text. */
-    padding: 3px 8px 3px 10px;
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    background: none;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-surface-3);
+    padding: 7px 9px;
+    margin-bottom: 6px;
     color: var(--text-primary);
     font-size: 14px;
     text-align: left;
-    white-space: nowrap;
     cursor: pointer;
 }
 
@@ -5323,19 +5343,19 @@ body.workbench-resizing {
     outline-offset: -1px;
 }
 
-/* Deck-card border grammar (deck.html option 2): the LIVE rows -- the deck's
-   cards -- wear a 2px LEFT border against 1px on the other three sides, the
-   left edge carrying the status (accent while moving, muted while parked).
-   Settled rows keep the flat treatment: the border vocabulary belongs to the
-   moving work. Placed BEFORE .subagent-row.active so the selection box
-   still wins the whole border; the 3-class parked rule keeps the left edge
-   on its own regardless of order. */
+/* Deck-card border grammar (deck.html option 2): the LIVE cards wear a 2px
+   LEFT border against 1px on the other three sides, the left edge carrying
+   the status (accent while moving, muted while parked); settled work has
+   left the row vocabulary for the badge field. Placed BEFORE
+   .subagent-row.active so the selection box still wins the whole border;
+   the 3-class parked rule keeps the left edge on its own regardless of
+   order. */
 .subagent-row.status-running,
 .subagent-row.status-queued {
     border-color: var(--border);
     border-left-width: 2px;
-    /* The wider left border would push the label 1px right of the settled
-       rows' text edge; shave the padding so both read on one line. */
+    /* The 9px inset the card's own padding rides (kept explicit here: the
+       2px edge must not push the top line off the card's text edge). */
     padding-left: 9px;
 }
 
@@ -5355,6 +5375,9 @@ body.workbench-resizing {
 
 .subagent-row-label {
     font-family: var(--font-mono);
+    /* The mockup's deck-name. */
+    font-size: 13px;
+    font-weight: 600;
     color: var(--text-primary);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -5401,15 +5424,16 @@ body.workbench-resizing {
     margin-left: auto;
     flex-shrink: 0;
     font-family: var(--font-mono);
-    font-size: 13px;
+    /* The mockup's deck-clock: one step under the card's name. */
+    font-size: 11.5px;
     color: var(--text-secondary);
 }
 
 .subagent-glyph {
-    /* Sizing is the svg's own attrs; the column never shrinks under a long
-       label; the tint flows into the stroke via currentColor. */
+    /* Sizing is the svg's own attrs; the chip never shrinks the glyph; the
+       tint flows into the stroke via currentColor -- the owning container
+       (a settled badge) sets `color`, nothing here forces a tint. */
     flex-shrink: 0;
-    color: var(--text-muted);
 }
 
 .subagent-row.status-running .subagent-glyph {
@@ -5453,6 +5477,110 @@ body.workbench-resizing {
 
 .subagent-row-elapsed.waiting {
     color: var(--text-muted);
+}
+
+/* ── The deck's structure (deck.html column 2): the cards' well, the top
+   line, the meta line, the header's "N live" meta, the settled group label,
+   and the badge field. Geometry and colors ride the mockup; the names ride
+   the real idiom. ─────────────────────────────────────────────────────────── */
+
+/* The cards' well: the 10px side insets clear the hung section's 6px hanging
+   line with the same gutter the header and the badge field ride. */
+.subagent-deck {
+    padding: 6px 10px 2px;
+}
+
+.subagent-row-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+/* The meta line: the task's description -- the only per-task metadata the
+   wire carries (no model/token counts exist on TaskInfoWire). */
+.subagent-row-meta {
+    margin-top: 3px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* The header's "N live" meta, rendered only while live tasks exist (the
+   resting state stays unbadged, the session rows' own rule). */
+.subagents-meta {
+    margin-left: auto;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--accent);
+}
+
+.subagents-settled-label {
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--text-muted);
+    padding: 6px 10px 3px;
+}
+
+.subagent-badge-field {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 2px 10px 9px;
+}
+
+/* The resting treatment (queued/cancelled/interrupted -- and any token the
+   map has no tint for) is the muted trio; the status variants tint the wash,
+   the glyph ink (via currentColor), and the border. The border alphas ride
+   color-mix over the theme's own status vars: the mockup's hardcoded rgba
+   values are purple-only, and the themes recipe forbids restating per-theme
+   colors. */
+.subagent-badge {
+    width: 25px;
+    height: 25px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface-4);
+    color: var(--text-muted);
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.subagent-badge.status-completed {
+    background: var(--success-soft);
+    color: var(--success);
+    border-color: color-mix(in srgb, var(--success) 28%, transparent);
+}
+
+.subagent-badge.status-failed {
+    background: var(--error-soft);
+    color: var(--error);
+    border-color: color-mix(in srgb, var(--error) 28%, transparent);
+}
+
+.subagent-badge.status-running {
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+/* The viewed pane's badge carries the selection like every other row. */
+.subagent-badge.active {
+    border-color: var(--accent);
+}
+
+/* Hover and focus share one accent outline (the mockup's .d-badge:hover);
+   focus-visible keeps it for the keyboard. */
+.subagent-badge:hover,
+.subagent-badge:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: 1px;
 }
 
 /* The task row's kebab: shared .row-menu-btn treatment -- revealed with the

@@ -3442,11 +3442,12 @@ describe("subagents sidebar and main-view transcript", () => {
       else delete (globalThis as Record<string, unknown>).navigator;
     }
 
-    // Settled tasks lose Cancel (zero dead menu items).
+    // Settled tasks lose Cancel (zero dead menu items). DECK REWORK: the
+    // settled pair rides the badge field now; the menu grammar follows them.
     ws.fireMessage({ type: "taskUpdate", task: task({ taskId: "task-1", status: "completed", inRun: false, endedAt: Date.now() }) });
     ws.fireMessage({ type: "taskUpdate", task: task({ taskId: "task-2", status: "completed", inRun: false, endedAt: Date.now() }) });
     await tick();
-    els(".subagent-row")[0]!.dispatchEvent(new Event("contextmenu"));
+    els(".subagent-badge")[0]!.dispatchEvent(new Event("contextmenu"));
     await tick();
     expect(menuItems()).toEqual(["Open", "Copy task id", "Export"]);
     key(el(".context-menu"), "Escape");
@@ -3457,9 +3458,11 @@ describe("subagents sidebar and main-view transcript", () => {
 
   it("the row menu grows Export/Copy-log-path on the worker session and Reveal on runDir (matrix)", async () => {
     const menuItems = () => els(".context-menu-item").map((b) => b.textContent);
-    // Address rows by their data-task-id (the section re-sorts live-first).
+    // Address tasks by their data-task-id (the section re-sorts: live cards
+    // first, settled badges after -- DECK REWORK: settled tasks ride the
+    // badge field; the menu grammar follows them onto the badges).
     const rowOf = (taskId: string): HTMLElement =>
-      els(".subagent-row").find((r) => r.getAttribute("data-task-id") === taskId)! as HTMLElement;
+      els(".subagent-row, .subagent-badge").find((r) => r.getAttribute("data-task-id") === taskId)! as HTMLElement;
     const openMenu = async (taskId: string): Promise<void> => {
       rowOf(taskId).dispatchEvent(new Event("contextmenu"));
       await tick();
@@ -3671,12 +3674,16 @@ describe("subagents sidebar and main-view transcript", () => {
     await sleep(1100); // the once-per-second nowAtom tick while a task is live
     expect(el(".subagent-row-elapsed").textContent).not.toBe(before);
 
-    // Settle the task: the tick timer stops and the row freezes.
+    // Settle the task: the tick timer stops and the deck freezes. DECK
+    // REWORK: the settled task leaves the card vocabulary for the badge
+    // field -- its frozen duration rides the badge tooltip now.
     ws.fireMessage({ type: "taskUpdate", task: task({ status: "done", endedAt: Date.now(), inRun: false }) });
     await tick();
-    const after = el(".subagent-row-elapsed").textContent;
+    expect(document.querySelector(".subagent-row")).toBeNull(); // the card is gone
+    const badge = document.querySelector(".subagent-badge")!;
+    const after = badge.getAttribute("title");
     await sleep(1100);
-    expect(el(".subagent-row-elapsed").textContent).toBe(after); // no more ticking
+    expect(badge.getAttribute("title")).toBe(after); // no more ticking
   });
 
   it("the strip and the popup path are gone from the DOM", async () => {
@@ -3793,11 +3800,12 @@ describe("subagents sidebar and main-view transcript", () => {
 
     // Settled NOW: leaving and re-clicking routes to the durable log (once),
     // and the fold REPLACES the pane wholesale -- the steer row exists exactly
-    // once, because the log's user lane is its only carrier.
+    // once, because the log's user lane is its only carrier. (DECK REWORK:
+    // the settled task rides the badge field now.)
     els(".session-item")[0]!.click();
     await attach();
     clearSent();
-    els(".subagent-row")[0]!.click();
+    els(".subagent-badge")[0]!.click();
     await tick();
     expect(sent<{ logId: string }>("viewLog").map((m) => m.logId)).toEqual(["wsess-1"]);
     expect(sent("switchSession")).toHaveLength(0);
@@ -3837,9 +3845,9 @@ describe("subagents sidebar and main-view transcript", () => {
     await tick();
     clearSent();
 
-    // The settled row (live-first sort: L is row 0, S row 1): the durable
-    // log route, whatever this client watched before.
-    els(".subagent-row")[1]!.click();
+    // The settled task (DECK REWORK: S rides the badge field, L the only
+    // card): the durable log route, whatever this client watched before.
+    els(".subagent-badge")[0]!.click();
     await tick();
     expect(sent<{ logId: string }>("viewLog").map((m) => m.logId)).toEqual(["wsess-settled"]);
     ws.fireMessage({
@@ -3855,7 +3863,7 @@ describe("subagents sidebar and main-view transcript", () => {
     els(".session-item")[0]!.click();
     await attach();
     clearSent();
-    els(".subagent-row")[1]!.click();
+    els(".subagent-badge")[0]!.click();
     await tick();
     expect(sent("viewLog")).toHaveLength(1);
     ws.fireMessage({
@@ -3898,7 +3906,7 @@ describe("subagents sidebar and main-view transcript", () => {
     });
     await tick();
     clearSent();
-    els(".subagent-row")[0]!.click();
+    els(".subagent-badge")[0]!.click(); // DECK REWORK: settled -> badge
     await tick();
     expect(sent("viewLog")).toHaveLength(1);
     ws.fireMessage({ type: "logViewed", logId: "wsess-1", entries: [] });
@@ -3922,7 +3930,7 @@ describe("subagents sidebar and main-view transcript", () => {
       tasks: [task({ taskId: T, status: "completed", inRun: false, endedAt: Date.now() })],
     });
     await tick();
-    els(".subagent-row")[0]!.click();
+    els(".subagent-badge")[0]!.click(); // DECK REWORK: settled -> badge
     await tick();
     const head = "THE HEAD OF A VERY LONG TRANSCRIPT";
     ws.fireMessage({
@@ -4017,7 +4025,7 @@ describe("subagents sidebar and main-view transcript", () => {
       tasks: [task({ taskId: T, status: "completed", inRun: false, endedAt: Date.now() })],
     });
     await tick();
-    els(".subagent-row")[0]!.click();
+    els(".subagent-badge")[0]!.click(); // DECK REWORK: settled -> badge
     await tick();
     ws.fireMessage({
       type: "logViewed",
@@ -4086,9 +4094,10 @@ describe("subagents sidebar and main-view transcript", () => {
 
     // Re-view as a settled row: the fold leads with the log's own prompt row,
     // and the wholesale replace keeps ONE prompt row -- the log's version.
+    // (DECK REWORK: the settled task rides the badge field now.)
     els(".session-item")[0]!.click();
     await attach();
-    els(".subagent-row")[0]!.click();
+    els(".subagent-badge")[0]!.click();
     await tick();
     ws.fireMessage({
       type: "logViewed",
@@ -4173,9 +4182,10 @@ describe("subagents sidebar and main-view transcript", () => {
     });
     await tick();
     // Scope to the cold list: the previous test's LIVE task feed keeps its
-    // own .subagent-row under the attached card.
+    // own .subagent-row under the attached card. DECK REWORK: the cold
+    // lineage is settled work -- it rides the badge field.
     const coldRows = Array.from(
-      el("#log-list").querySelectorAll(".subagent-row"),
+      el("#log-list").querySelectorAll(".subagent-badge"),
     ) as unknown as HTMLElement[];
     expect(coldRows).toHaveLength(1);
     clearSent();
@@ -4246,6 +4256,11 @@ describe("worker view keeps the parent's Subagents section", () => {
     expect(viewed.getAttribute("class")).toContain("active");
     expect(viewed.getAttribute("aria-current")).toBe("true");
     expect(els('.subagent-row[data-task-id="task-sib"]')[0]!.getAttribute("class")).not.toContain("active");
+    // The join survives the worker view (owner ask 2026-12-07): while a
+    // worker of this board is the pane's subject, the manager card stays
+    // joined and the section keeps its hung borders.
+    expect(el("#session-list .session-item").getAttribute("class")).toContain("joined");
+    expect(el(".subagents-section").getAttribute("class")).toContain("hung");
     // Leave back to the manager: a NON-worker attach re-attests the board
     // wholesale exactly as before (the guard rides the worker view only).
     el("#close-subagent-view-btn").click();

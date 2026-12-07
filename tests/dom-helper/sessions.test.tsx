@@ -777,11 +777,13 @@ describe("Recent Logs titlebar", () => {
 
 // ── Subagents section (nested under the manager card) ───────────────────────
 // The collapsible disclosure under a live session row: header "Subagents" +
-// chevron (#logs-toggle grammar), one row per task agent with a status glyph,
-// a chipLabel idiom label, and an elapsed clock. Rows are the task feed
-// scoped to that manager; clicking a row asks the app to open the worker
-// (B4: live rows become the session view, settled rows its durable log;
-// openTargetFor decides, the row just routes the task id).
+// "N live" meta + chevron (#logs-toggle grammar), then the deck -- live
+// tasks as cards (chipLabel idiom label, question pill, elapsed clock, meta
+// line) longest-running first, settled tasks as a "Settled · N" badge field.
+// Cards and badges are the task feed scoped to that manager; pressing one
+// asks the app to open the worker (B4: live ones become the session view,
+// settled ones its durable log; openTargetFor decides, the element just
+// routes the task id).
 
 const subTask = (over: Partial<TaskInfoWire> & { taskId: string }): TaskInfoWire => ({
   description: `task ${over.taskId}`,
@@ -822,8 +824,10 @@ describe("Subagents section", () => {
     // chipLabel: the step name after the last ':', the clock right-aligned.
     expect(rows[0]!.querySelector(".subagent-row-label")!.textContent).toBe("chrome#1");
     expect(rows[0]!.querySelector(".subagent-row-elapsed")!.textContent).toBe("2s");
-    // The glyph slot reuses the subagent status vocabulary (running here).
-    expect(rows[0]!.querySelector("svg")!.getAttribute("class")).toContain("subagent-glyph-running");
+    // DECK REWORK: the card carries no status glyph -- the live tell is the
+    // 2px status edge behind the status-* class (the glyph vocabulary moved
+    // to the settled badges; see the deck describe below).
+    expect(rows[0]!.getAttribute("class")).toContain("status-running");
     // No card text leaks the raw task id (title only); sessions keep their
     // data-sid anchors, rows ride data-task-id (scrollHitIntoView stays
     // session-id-only).
@@ -864,13 +868,17 @@ describe("Subagents section", () => {
     expect(root.querySelector('[data-task-id="run:both#1"]')!.getAttribute("title"))
       .toContain("feed copy");
     // Wall-since-spawn clock, not the banked previous-lifetime number.
+    // (DECK REWORK: the glyph pin left with the card -- both tasks are live,
+    // so both ride as cards and the status class is the tell.)
     const snap = root.querySelector('[data-task-id="run:snap#1"]')!;
     expect(snap.getAttribute("class")).toContain("status-running");
-    expect(snap.querySelector("svg")!.getAttribute("class")).toContain("subagent-glyph-running");
     expect(snap.querySelector(".subagent-row-elapsed")!.textContent).toBe("5s");
   });
 
-  it("live tasks lead, settled ones trail newest-first; one run needs no prefix", () => {
+  // DECK REWORK: the settled half of this pin moves off the row vocabulary
+  // -- settled tasks compress into the badge field (newest-first, the
+  // section's own settled order), the cards stay the live tasks only.
+  it("live cards hold the deck, settled badges trail newest-first; one run needs no prefix", () => {
     const root = render({
       sessions: [liveSession()],
       tasks: [
@@ -880,11 +888,13 @@ describe("Subagents section", () => {
       ],
       now: STAMP,
     });
-    const ids = Array.from(root.querySelectorAll(".subagent-row")).map((r) => r.getAttribute("data-task-id"));
-    expect(ids).toEqual(["runx:liveNow", "runx:doneNew", "runx:doneOld"]);
-    // Single run: labels are bare step names (no discriminator prefix).
+    const cards = Array.from(root.querySelectorAll(".subagent-row")).map((r) => r.getAttribute("data-task-id"));
+    expect(cards).toEqual(["runx:liveNow"]);
+    const badges = Array.from(root.querySelectorAll(".subagent-badge")).map((b) => b.getAttribute("data-task-id"));
+    expect(badges).toEqual(["runx:doneNew", "runx:doneOld"]);
+    // Single run: the card labels are bare step names (no discriminator prefix).
     const labels = Array.from(root.querySelectorAll(".subagent-row-label")).map((n) => n.textContent);
-    expect(labels).toEqual(["liveNow", "doneNew", "doneOld"]);
+    expect(labels).toEqual(["liveNow"]);
   });
 
   it("two runs in one list get the shortest discriminating prefix", () => {
@@ -913,7 +923,9 @@ describe("Subagents section", () => {
     expect(row.getAttribute("class")).toContain("waiting");
     expect(row.querySelector(".subagent-row-elapsed")!.getAttribute("class")).toContain("waiting");
     expect(row.querySelector(".subagent-row-elapsed")!.textContent).toBe("12s"); // frozen
-    expect(row.querySelector("svg")!.getAttribute("class")).toContain("subagent-glyph-parked");
+    // DECK REWORK: the parked dashed-ring glyph left the card -- the card's
+    // parked tell is the waiting class (muted 2px edge + muted frozen clock).
+    expect(row.querySelector(".subagent-glyph")).toBeNull();
 
     const header = root.querySelector(".subagents-header")!;
     expect(header.textContent).toContain("Subagents");
@@ -942,9 +954,17 @@ describe("Subagents section", () => {
     expect(badge.textContent).toBe("?");
     expect(badge.getAttribute("title")).toBe("worker has an unanswered question");
     expect(badge.getAttribute("aria-label")).toBe("worker has an unanswered question");
-    // Slot order: glyph, label, pill, clock, kebab.
-    const kids = Array.from(asked.children).map((n) => (n.getAttribute("class") || n.tagName).split(" ")[0]);
-    expect(kids).toEqual(["subagent-glyph", "subagent-row-label", "subagent-row-question", "subagent-row-elapsed", "row-menu-btn"]);
+    // DECK REWORK: the card is a top line plus the meta line (the glyph left
+    // the card for the settled badges); the top line runs label, pill, clock,
+    // kebab -- the pill still sits between label and clock.
+    expect(Array.from(asked.children).map((n) => n.getAttribute("class"))).toEqual([
+      "subagent-row-top",
+      "subagent-row-meta",
+    ]);
+    const kids = Array.from(asked.querySelector(".subagent-row-top")!.children).map((n) =>
+      (n.getAttribute("class") || n.tagName).split(" ")[0],
+    );
+    expect(kids).toEqual(["subagent-row-label", "subagent-row-question", "subagent-row-elapsed", "row-menu-btn"]);
     const parkedAsk = root.querySelector('[data-task-id="q:parkedAsk#1"]')!;
     expect(parkedAsk.getAttribute("class")).toContain("waiting");
     expect(parkedAsk.getAttribute("class")).toContain("question");
@@ -955,7 +975,10 @@ describe("Subagents section", () => {
     expect(quiet.querySelector(".subagent-row-question")).toBeNull();
   });
 
-  it("rows carry their status-* class (the label-tint hook); settled rows earn no attention class", () => {
+  // DECK REWORK: settled tasks are badges now, so the status-* token rides
+  // the badge (the tint hook) instead of a row; the attention classes
+  // (question/waiting) belong to the live cards alone.
+  it("badges carry their status-* class (the tint hook); the all-settled board renders no cards", () => {
     const root = render({
       sessions: [liveSession()],
       tasks: [
@@ -965,17 +988,19 @@ describe("Subagents section", () => {
       ],
       now: STAMP,
     });
-    // A settled row carries ONLY its status-<status> token.
+    // No live tasks: no cards, the section IS the badge field.
+    expect(root.querySelectorAll(".subagent-row")).toHaveLength(0);
+    expect(root.querySelectorAll(".subagent-badge")).toHaveLength(3);
     for (const [id, cls] of [
       ["s:done#1", "status-completed"],
       ["s:failed#1", "status-failed"],
       ["s:cancelled#1", "status-cancelled"],
     ] as const) {
-      const row = root.querySelector(`[data-task-id="${id}"]`)!;
-      expect(row.getAttribute("class")).toContain(cls);
-      expect(row.getAttribute("class")).not.toContain("question");
-      expect(row.getAttribute("class")).not.toContain("waiting");
-      expect(row.querySelector(".subagent-row-question")).toBeNull();
+      const badge = root.querySelector(`.subagent-badge[data-task-id="${id}"]`)!;
+      expect(badge.getAttribute("class")).toContain(cls);
+      expect(badge.getAttribute("class")).not.toContain("question");
+      expect(badge.getAttribute("class")).not.toContain("waiting");
+      expect(badge.querySelector(".subagent-row-question")).toBeNull();
     }
   });
 
@@ -1514,22 +1539,24 @@ describe("Cold-row Subagents section", () => {
     });
     // Exactly one section: only the row WITH lineage gets one.
     expect(root.querySelectorAll("#log-list .subagents-section")).toHaveLength(1);
-    const rows = root.querySelectorAll("#log-list .subagent-row");
-    expect(rows).toHaveLength(2);
-    // All-durable lists are settled: newest-first (the section's own sort).
-    expect(Array.from(rows).map((r) => r.getAttribute("data-task-id"))).toEqual([
+    // DECK REWORK: an all-durable board is all settled -- the section's body
+    // IS the badge field (newest-first, the section's own settled sort).
+    const badges = root.querySelectorAll("#log-list .subagent-badge");
+    expect(badges).toHaveLength(2);
+    expect(Array.from(badges).map((b) => b.getAttribute("data-task-id"))).toEqual([
       "run:two#2",
       "run:one#1",
     ]);
-    // The interrupted row: status class, its own broken-ring glyph, the FROZEN
-    // sidecar clock (activeMs, no live tick), and the honest status word.
-    const interrupted = rows[1]!;
+    // The interrupted badge: status class, its own broken-ring glyph, and the
+    // FROZEN sidecar duration (activeMs, no live tick) + honest status word
+    // in the tooltip -- the badge carries no clock of its own.
+    const interrupted = badges[1]!;
     expect(interrupted.getAttribute("class")).toContain("status-interrupted");
     expect(interrupted.querySelector("svg")!.getAttribute("class")).toContain("subagent-glyph-interrupted");
-    expect(interrupted.querySelector(".subagent-row-elapsed")!.textContent).toBe("1m 30s");
+    expect(interrupted.getAttribute("title")).toContain("1m 30s");
     expect(interrupted.getAttribute("title")).toContain("interrupted");
-    // The completed row keeps its recorded outcome as its badge.
-    expect(rows[0]!.getAttribute("class")).toContain("status-completed");
+    // The completed badge keeps its recorded outcome as its tint.
+    expect(badges[0]!.getAttribute("class")).toContain("status-completed");
     // The disclosure anchors on the log id (the live cards' grammar).
     expect(root.querySelector("#subagent-list-cold-mgr")).toBeTruthy();
     // The cold rows themselves are untouched: both stay plain selectable rows.
@@ -1562,21 +1589,30 @@ describe("Cold-row Subagents section", () => {
       },
       calls,
     );
-    const rows = root.querySelectorAll(".subagent-row");
+    // DECK REWORK: both records are settled -- they ride as badges.
+    const rows = root.querySelectorAll(".subagent-badge");
     expect(rows).toHaveLength(2);
     (rows[0] as HTMLElement).click();
     expect(calls).toEqual(["openTask:joined#1"]);
     // A pre-join record (no transcript key): the click does nothing, Enter is
-    // swallowed, and the title says why; the row keeps its menu (the kebab
-    // still reaches the task context menu with its honest items).
+    // swallowed, and the title says why.
     (rows[1] as HTMLElement).click();
     expect(calls).toHaveLength(1);
     expect(keyOn(rows[1]!, "Enter")).toBe(false); // prevented, never forwarded
     expect(calls).toHaveLength(1);
     expect(rows[1]!.getAttribute("title")).toContain("transcript not on record");
     expect(rows[0]!.getAttribute("title")).not.toContain("transcript not on record");
-    (rows[1]!.querySelector(".row-menu-btn") as HTMLElement).click();
+    // The badge carries no kebab (a 25px chip owns no menu trigger), but the
+    // task menu stays one right-click -- or one keyboard twin -- away.
+    expect(rows[1]!.querySelector(".row-menu-btn")).toBeNull();
+    rows[1]!.dispatchEvent({
+      type: "contextmenu",
+      currentTarget: rows[1],
+      preventDefault: () => {},
+    } as unknown as Event);
     expect(calls).toEqual(["openTask:joined#1", "taskMenu:prejoin#2"]);
+    keyOn(rows[1]!, "ContextMenu");
+    expect(calls).toEqual(["openTask:joined#1", "taskMenu:prejoin#2", "taskMenu:prejoin#2"]);
   });
 });
 
@@ -1716,7 +1752,11 @@ describe("Subagents section follows the pane's subject", () => {
     expect(rows[1]!.getAttribute("class")).not.toContain("active");
   });
 
-  it("a selected COLD subagent row carries the live rows' selected treatment (parity)", () => {
+  // DECK REWORK: the settled side of this parity rides a BADGE now (the
+  // cold lineage is settled work); the live side stays a card. The parity
+  // itself -- identical aria-current + the shared house active class -- is
+  // the pin.
+  it("a selected COLD subagent badge carries the live cards' selected treatment (parity)", () => {
     const lineage = coldLog({
       id: "cold-mgr",
       subagents: [
@@ -1735,17 +1775,17 @@ describe("Subagents section follows the pane's subject", () => {
       tasks: [liveTask()],
       activeSessionId: "worker-live",
     });
-    const coldRow = cold.querySelector('#log-list .subagent-row[data-task-id="run:done#1"]')!;
+    const coldRow = cold.querySelector('#log-list .subagent-badge[data-task-id="run:done#1"]')!;
     const liveRow = live.querySelector('#session-list .subagent-row[data-task-id="run:live#1"]')!;
     // THE parity: identical aria-current, and the shared house active class
-    // (the .subagent-row.active rule) on both.
+    // (the .subagent-badge.active / .subagent-row.active rules) on both.
     expect(liveRow.getAttribute("aria-current")).toBe("true");
     expect(liveRow.getAttribute("class")).toContain("active");
     expect(coldRow.getAttribute("aria-current")).toBe(liveRow.getAttribute("aria-current"));
     expect(coldRow.getAttribute("class")).toContain("active");
-    // The cold row's untouched sibling stays unselected (the mark follows the
+    // The badge's untouched sibling stays unselected (the mark follows the
     // subject, not the section).
-    const other = cold.querySelector('#log-list .subagent-row[data-task-id="run:gone#2"]')!;
+    const other = cold.querySelector('#log-list .subagent-badge[data-task-id="run:gone#2"]')!;
     expect(other.getAttribute("class")).not.toContain("active");
     expect(other.getAttribute("aria-current")).toBeNull();
   });
@@ -1754,7 +1794,9 @@ describe("Subagents section follows the pane's subject", () => {
 // ── Deck join (deck.html option 2) ─────────────────────────────────────────
 // The CSS that paints the join is pinned structurally in
 // tests/extensions/webui-sidebar-deck.test.ts; here the class wiring is the
-// contract -- who carries joined/hung, and only when the board is real.
+// contract -- who carries joined/hung, and only when the board is real AND
+// the pane holds the card's session or one of the board's workers (owner ask
+// 2026-12-07: a selected subagent keeps its manager's borders up).
 
 describe("deck join: the active card hangs its section", () => {
   it("joined lands on the active card only when it has a non-empty board", () => {
@@ -1803,6 +1845,54 @@ describe("deck join: the active card hangs its section", () => {
     expect(section.getAttribute("class")).toContain("hung");
   });
 
+  it("a worker on screen keeps its manager's card joined and its section hung", () => {
+    // The pane holds the worker (its session attached): the manager card is
+    // NOT the active card anymore, yet the deck stays one shape -- the
+    // selected subagent keeps the manager's borders up.
+    const root = render({
+      sessions: [liveSession()],
+      tasks: [subTask({ taskId: "a#1" })], // agentSessionId "w-a#1"
+      activeSessionId: "w-a#1",
+    });
+    const card = root.querySelector("#session-list .session-item")!;
+    const section = root.querySelector("#session-list .subagents-section")!;
+    expect(card.getAttribute("class")).not.toContain("active");
+    expect(card.getAttribute("class")).toContain("joined");
+    expect(section.getAttribute("class")).toContain("hung");
+    // The selected worker's own card carries the selection mark (the join
+    // and the selection are distinct marks on distinct elements).
+    expect(root.querySelector('.subagent-row[data-task-id="a#1"]')!.getAttribute("aria-current")).toBe("true");
+  });
+
+  it("a selected worker's durable log keeps the join too (the log pane's subject)", () => {
+    // The pane holds the worker's durable LOG (activeLogId): same rule --
+    // the board's worker is the subject, so the manager's deck stays joined.
+    const root = render({
+      sessions: [liveSession()],
+      tasks: [subTask({ taskId: "a#1", status: "completed", inRun: false, turnStartedAt: null })],
+      activeSessionId: "s-unrelated",
+      activeLogId: "w-a#1",
+    });
+    const card = root.querySelector("#session-list .session-item")!;
+    const section = root.querySelector("#session-list .subagents-section")!;
+    expect(card.getAttribute("class")).toContain("joined");
+    expect(section.getAttribute("class")).toContain("hung");
+    // The settled worker rides the badge field -- and its badge is selected.
+    expect(root.querySelector('.subagent-badge[data-task-id="a#1"]')!.getAttribute("aria-current")).toBe("true");
+  });
+
+  it("an unrelated pane drops the join: the card keeps its floating shape", () => {
+    const root = render({
+      sessions: [liveSession()],
+      tasks: [subTask({ taskId: "a#1" })],
+      activeSessionId: "s-unrelated",
+    });
+    const card = root.querySelector("#session-list .session-item")!;
+    const section = root.querySelector("#session-list .subagents-section")!;
+    expect(card.getAttribute("class")).not.toContain("joined");
+    expect(section.getAttribute("class")).not.toContain("hung");
+  });
+
   it("cold rows never join or hang (the mockup's join is the live card's)", () => {
     // deck.html only ever joins the ACTIVE LIVE manager card; the cold list
     // keeps the flat treatment even when its row is the pane's subject
@@ -1813,5 +1903,151 @@ describe("deck join: the active card hangs its section", () => {
     });
     expect(root.querySelector("#log-list .log-item")!.getAttribute("class")).not.toContain("joined");
     expect(root.querySelector("#log-list .subagents-section")!.getAttribute("class")).not.toContain("hung");
+  });
+});
+
+// ── The deck: cards, meta, and the settled field (deck.html column 2) ───────
+// The reworked section: LIVE tasks ride as cards in duration order under the
+// header's "N live" meta (only while live tasks exist); settled tasks
+// compress into a "Settled · N" badge field. The CSS that paints the deck is
+// pinned in tests/extensions/webui-sidebar-deck.test.ts; this file pins the
+// structure and the routing.
+
+describe("the deck: cards, meta, and the settled field", () => {
+  it("live cards render longest-running first (the mockup's sort)", () => {
+    const root = render({
+      sessions: [liveSession()],
+      tasks: [
+        subTask({ taskId: "run:s-short", activeMs: 2_000, inRun: false, turnStartedAt: null }),
+        subTask({ taskId: "run:s-long", activeMs: 300_000, inRun: false, turnStartedAt: null }),
+        subTask({ taskId: "run:s-mid", activeMs: 65_000, inRun: false, turnStartedAt: null }),
+      ],
+      now: STAMP,
+    });
+    const cards = Array.from(root.querySelectorAll(".subagent-row")).map((c) =>
+      c.getAttribute("data-task-id"),
+    );
+    expect(cards).toEqual(["run:s-long", "run:s-mid", "run:s-short"]);
+    // The clocks read the same order -- the sort key IS the clock.
+    expect(texts(root, ".subagent-row-elapsed")).toEqual(["5m 0s", "1m 5s", "2s"]);
+  });
+
+  it("the settled field groups the settled tasks under its counted label", () => {
+    const root = render({
+      sessions: [liveSession()],
+      tasks: [
+        subTask({ taskId: "run:l1" }),
+        subTask({ taskId: "run:d1", status: "completed", inRun: false, turnStartedAt: null, createdAt: STAMP - 3000 }),
+        subTask({ taskId: "run:d2", status: "failed", inRun: false, turnStartedAt: null, createdAt: STAMP - 2000 }),
+        subTask({ taskId: "run:d3", status: "cancelled", inRun: false, turnStartedAt: null, createdAt: STAMP - 1000 }),
+      ],
+      now: STAMP,
+    });
+    const label = root.querySelector(".subagents-settled-label")!;
+    expect(label.textContent).toBe("Settled · 3");
+    // Presentation-role: the badges stay the field's items (the
+    // log-section-label idiom).
+    expect(label.getAttribute("role")).toBe("presentation");
+    const badges = root.querySelectorAll(".subagent-badge");
+    expect(badges).toHaveLength(3);
+    // Newest first (the section's settled order).
+    expect(Array.from(badges).map((b) => b.getAttribute("data-task-id"))).toEqual([
+      "run:d3",
+      "run:d2",
+      "run:d1",
+    ]);
+    // The one live task holds the deck, never the field.
+    expect(root.querySelectorAll(".subagent-row")).toHaveLength(1);
+    // The all-settled end (the mockup's third column): no cards, the section
+    // IS the field, and the label counts what it shows.
+    const quiet = render({
+      sessions: [liveSession()],
+      tasks: [subTask({ taskId: "run:d4", status: "completed", inRun: false, turnStartedAt: null })],
+      now: STAMP,
+    });
+    expect(quiet.querySelectorAll(".subagent-row")).toHaveLength(0);
+    expect(quiet.querySelector(".subagents-settled-label")!.textContent).toBe("Settled · 1");
+  });
+
+  it("badges carry their status class and a step -- status, duration tooltip", () => {
+    const root = render({
+      sessions: [liveSession()],
+      tasks: [
+        subTask({ taskId: "run:ok#1", status: "completed", inRun: false, turnStartedAt: null, activeMs: 90_000 }),
+        subTask({ taskId: "run:bad#2", status: "failed", inRun: false, turnStartedAt: null, activeMs: 45_000 }),
+        durableRow({ taskId: "run:dead#3", sessionId: FULL_ID, createdAt: STAMP - 500_000, activeMs: 33_000, agentSessionId: "w-dead" }),
+      ],
+      now: STAMP,
+    });
+    const ok = root.querySelector('.subagent-badge[data-task-id="run:ok#1"]')!;
+    expect(ok.getAttribute("class")).toContain("status-completed");
+    expect(ok.getAttribute("title")).toBe("ok#1 -- completed, 1m 30s");
+    const bad = root.querySelector('.subagent-badge[data-task-id="run:bad#2"]')!;
+    expect(bad.getAttribute("class")).toContain("status-failed");
+    expect(bad.getAttribute("title")).toBe("bad#2 -- failed, 45s");
+    // The restart survivor: its recorded token and the frozen sidecar time;
+    // the glyph system rides the badge (the map the mockup's SHAPES matches).
+    const dead = root.querySelector('.subagent-badge[data-task-id="run:dead#3"]')!;
+    expect(dead.getAttribute("class")).toContain("status-interrupted");
+    expect(dead.getAttribute("title")).toBe("dead#3 -- interrupted, 33s");
+    expect(dead.querySelector("svg")!.getAttribute("class")).toContain("subagent-glyph-interrupted");
+  });
+
+  it("the header's 'N live' meta appears only while live tasks exist", () => {
+    const busy = render({
+      sessions: [liveSession()],
+      tasks: [subTask({ taskId: "run:a#1" }), subTask({ taskId: "run:b#2" }), subTask({ taskId: "run:c#3" })],
+      now: STAMP,
+    });
+    expect(busy.querySelector(".subagents-meta")!.textContent).toBe("3 live");
+    // The meta rides between the label and the toggle (the mockup's header).
+    const headerKids = Array.from(busy.querySelector(".subagents-header")!.children).map((n) =>
+      n.getAttribute("class")?.split(" ")[0],
+    );
+    expect(headerKids).toEqual(["subagents-label", "subagents-meta", "subagents-toggle"]);
+    // At rest: no meta at all -- and no "0 live" text anywhere (the resting
+    // state is the default, the session rows' own rule).
+    const quiet = render({
+      sessions: [liveSession()],
+      tasks: [subTask({ taskId: "run:d#1", status: "completed", inRun: false, turnStartedAt: null })],
+      now: STAMP,
+    });
+    expect(quiet.querySelector(".subagents-meta")).toBeNull();
+    expect(quiet.querySelector(".subagents-header")!.textContent).toContain("Subagents");
+    expect(quiet.textContent).not.toContain("0 live");
+  });
+
+  it("pressing a card or a badge routes openTask; the badge's keyboard twins match the rows'", () => {
+    const calls: string[] = [];
+    const root = renderInteractive(
+      {
+        sessions: [liveSession()],
+        tasks: [
+          subTask({ taskId: "run:card#1" }),
+          subTask({ taskId: "run:chip#2", status: "completed", inRun: false, turnStartedAt: null }),
+        ],
+        now: STAMP,
+      },
+      calls,
+    );
+    // A card opens its worker's session...
+    clickable(root, '.subagent-row[data-task-id="run:card#1"]').click();
+    expect(calls).toEqual(["openTask:run:card#1"]);
+    // ...a badge opens the settled worker's durable log through the SAME
+    // routing; Enter/Space are its twins (the row's listitem grammar).
+    const badge = clickable(root, '.subagent-badge[data-task-id="run:chip#2"]');
+    expect(badge.getAttribute("role")).toBe("listitem");
+    expect(badge.getAttribute("tabindex")).toBe("0");
+    badge.click();
+    expect(calls).toEqual(["openTask:run:card#1", "openTask:run:chip#2"]);
+    expect(keyOn(badge, "Enter")).toBe(false); // prevented
+    expect(keyOn(badge, " ")).toBe(false);
+    // Click + Enter + Space: the badge routes all three.
+    expect(calls).toEqual([
+      "openTask:run:card#1",
+      "openTask:run:chip#2",
+      "openTask:run:chip#2",
+      "openTask:run:chip#2",
+    ]);
   });
 });

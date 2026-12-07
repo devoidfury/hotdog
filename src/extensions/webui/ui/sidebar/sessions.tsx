@@ -680,10 +680,16 @@ export function Sidebar(p: SidebarProps) {
             s.subagents,
           );
           // The deck join (deck.html option 2): the card and its section
-          // read as one shape only when THIS is the active manager and it
-          // actually has a board to hang -- same board the section's own
-          // render condition reads, so the two can never disagree.
-          const joined = s.id === p.activeSessionId && board.length > 0;
+          // read as one shape when THIS is the active manager -- or when the
+          // pane holds one of its workers (a selected subagent keeps the
+          // manager's borders up, owner ask 2026-12-07) -- and it actually
+          // has a board to hang. Same board the section's own render
+          // condition reads, so the two can never disagree.
+          const workerOnScreen = board.some(
+            (t) => t.agentSessionId !== undefined && t.agentSessionId === viewedSubjectId,
+          );
+          const joined =
+            (s.id === p.activeSessionId || workerOnScreen) && board.length > 0;
           return [
             <SidebarRow
               key={s.id}

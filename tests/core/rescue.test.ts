@@ -832,3 +832,160 @@ describe("enumHintsFromValidationErrors", () => {
     expect(enumHintsFromValidationErrors(["root: must be 1"])).toEqual([]);
   });
 });
+// ── rescue: the access rule-set surface (stage 3) ────────────────────────────
+// The new keys ride the unified schema (never flagged unknown), and the
+// selected rule-set file is diagnosed through the stage-2 loader's own
+// findings -- rescue maps them onto its idiom, it does not re-validate.
+
+const ACCESS_FIXTURES = path.join(import.meta.dir, "../fixtures/access");
+
+describe("main rescue: the access rule-set surface", () => {
+  it("the new keys are known: ask list, accessRules and the profile access fields are not flagged", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rescue-access-keys-"));
+    try {
+      await fs.mkdir(path.join(dir, "access"));
+      await fs.cp(path.join(ACCESS_FIXTURES, "strict.json"), path.join(dir, "access", "strict.json"));
+      await fs.writeFile(
+        path.join(dir, "defaults.json"),
+        JSON.stringify({
+          userGate: {
+            enabled: true,
+            default: "ask",
+            allow: [],
+            ask: ["bash.cmd=make"],
+            deny: [],
+            accessRules: "strict",
+          },
+          profiles: { myProf: { accessRules: "team", accessAllow: ["bash.cmd=make"] } },
+        }),
+      );
+      const { exitCode, stdout } = await runMain(["--config-dir", dir, "rescue"]);
+      expect(exitCode).toBe(0);
+      expect(stdout).toContain("No problems found.");
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a selection naming a missing file is diagnosed, and the envelope carries the finding", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rescue-access-missing-"));
+    try {
+      await fs.writeFile(
+        path.join(dir, "defaults.json"),
+        JSON.stringify({ userGate: { default: "ask", deny: [], accessRules: "nonexistent" } }),
+      );
+      const { exitCode, stdout } = await runMain(["--config-dir", dir, "rescue"]);
+      expect(exitCode).toBe(1);
+      expect(stdout).toContain("RULE SET:");
+      expect(stdout).toContain("rule-set file not found");
+      expect(stdout).toContain(path.join(dir, "access", "nonexistent.json"));
+
+      const json = await runMain(["--config-dir", dir, "rescue", "--json"]);
+      const env = JSON.parse(json.stdout);
+      expect(env.problems).toBe(1);
+      const finding = env.findings.find((f: any) => f.type === "access-rule-set");
+      expect(finding).toBeDefined();
+      expect(finding.key).toBe("userGate.accessRules");
+      expect(finding.message).toContain("rule-set file not found");
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("the loader's located findings surface through rescue's idiom", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rescue-access-bad-"));
+    try {
+      await fs.mkdir(path.join(dir, "access"));
+      await fs.cp(path.join(ACCESS_FIXTURES, "unknown-field.json"), path.join(dir, "access", "bad.json"));
+      await fs.writeFile(
+        path.join(dir, "defaults.json"),
+        JSON.stringify({ userGate: { default: "ask", deny: [], accessRules: "bad" } }),
+      );
+      const { exitCode, stdout } = await runMain(["--config-dir", dir, "rescue"]);
+      expect(exitCode).toBe(1);
+      // The message is the loader's, located: file, field, line.
+      expect(stdout).toContain('RULE SET: "' + path.join(dir, "access", "bad.json") + '"');
+      expect(stdout).toContain('field "allows"');
+      expect(stdout).toContain("(line 3)");
+      expect(stdout).toContain("unknown field");
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("an unreadable selection is diagnosed exactly the way the loader reads it", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rescue-access-type-"));
+    try {
+      await fs.writeFile(
+        path.join(dir, "defaults.json"),
+        JSON.stringify({ userGate: { default: "ask", deny: [], accessRules: 42 } }),
+      );
+      const { exitCode, stdout } = await runMain(["--config-dir", dir, "rescue"]);
+      expect(exitCode).toBe(1);
+      expect(stdout).toContain('RULE SET: "userGate.accessRules"');
+      expect(stdout).toContain("must be a rule-set name string, got: 42");
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("an empty-string selection does not select: the loader's reading, silent", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rescue-access-empty-"));
+    try {
+      await fs.writeFile(
+        path.join(dir, "defaults.json"),
+        JSON.stringify({ userGate: { default: "ask", deny: [], accessRules: "" } }),
+      );
+      const { exitCode, stdout } = await runMain(["--config-dir", dir, "rescue"]);
+      expect(exitCode).toBe(0);
+      expect(stdout).toContain("No problems found.");
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rescue fix does not touch the config for an access finding and still reports it", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rescue-access-fix-"));
+    try {
+      const cfg = path.join(dir, "defaults.json");
+      const text = JSON.stringify({ userGate: { default: "ask", deny: [], accessRules: "nonexistent" } });
+      await fs.writeFile(cfg, text);
+      const { exitCode, stdout } = await runMain(["--config-dir", dir, "rescue", "fix"]);
+      expect(exitCode).toBe(1);
+      expect(stdout).toContain("rule-set file not found");
+      // Nothing in defaults.json is broken, so `fix` splices nothing: the
+      // fault is the selection's target, and repairing it is not rescue's write.
+      expect(await fs.readFile(cfg, "utf-8")).toBe(text);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("the first run migrates an old-shape config before diagnosing, then reports clean", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rescue-access-migrate-"));
+    try {
+      const cfg = path.join(dir, "defaults.json");
+      await fs.writeFile(
+        cfg,
+        JSON.stringify({ userGate: { enabled: true, default: "ask", allow: ["bash.cmd=git"] } }, null, 2),
+      );
+      const { exitCode, stdout } = await runMain(["--config-dir", dir, "rescue"]);
+      expect(exitCode).toBe(0);
+      expect(stdout).toContain("No problems found.");
+      // main()'s early config load is where the migration rides: by the time
+      // rescue diagnoses, the pre-redesign default is explicit in the file.
+      const after = JSON.parse(await fs.readFile(cfg, "utf-8"));
+      expect(after.userGate.deny).toEqual([
+        "bash.cmd=rm",
+        "bash.cmd=curl",
+        "bash.cmd=wget",
+        "bash.cmd=nc",
+        "bash.cmd=sudo",
+        "bash.cmd=dd",
+      ]);
+      expect(after.userGate.allow).toEqual(["bash.cmd=git"]);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});

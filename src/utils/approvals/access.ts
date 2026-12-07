@@ -239,12 +239,14 @@ export interface AccessResolution {
 }
 
 /** A readable selection string, or a finding for an unreadable one. An absent
- *  field (undefined/null/empty) is neither: it simply does not select. */
+ *  field (undefined/null/empty) is neither: it simply does not select.
+ *  Exported for `hotdog rescue`: the diagnostic must read a selection exactly
+ *  the way the gate does, never re-guess the semantics. */
 type SelectionRead =
   | { ok: true; value: string }
   | { ok: false; finding?: AccessFinding };
 
-function readSelection(value: unknown, from: string): SelectionRead {
+export function readSelection(value: unknown, from: string): SelectionRead {
   if (value === undefined || value === null) return { ok: false };
   if (typeof value !== "string") {
     return {

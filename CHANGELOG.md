@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **userGate - the first run migrates the pre-redesign deny default.** A config
+  carrying a `userGate` block with no explicit `deny` was relying on the
+  pre-redesign schema default: the dangerous six (rm, curl, wget, nc, sudo, dd)
+  hard-blocked. The first run that reads such a file writes the six into
+  `userGate.deny`, preserving what the config did -- the boot notice names the
+  file and the opt-out (`deny: []` is the new built-in posture, the six prompt).
+  The edit rides the settings editor's surgical locator, then temp + rename with
+  read-back verification and rollback on doubt; a failure is never fatal -- the
+  file stays untouched and the run continues on the built-in posture, warned.
+  An explicit `deny` (including `[]`) is the user's word and never touched, and
+  configs inside the package checkout (the bundled examples) are never rewritten.
+  `hotdog rescue` learns the access surface: the selected rule-set file is
+  diagnosed through the stage-2 loader's own located findings (`RULE SET:` lines;
+  `access-rule-set` findings in the `--json` envelope), and `fix` splices nothing
+  for them -- the fault is the selection's target, not the config's grammar.
+
 - **userGate - named rule sets in `config/access/`.** `userGate.accessRules`
   selects a rule-set file -- `<configDir>/access/<name>.json`, holding
   `{ mode, allow[], ask[], deny[] }` -- which supplies the mode and all three

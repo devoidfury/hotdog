@@ -13,6 +13,7 @@ import path from "node:path";
 import { resolveConfigDirChain, DEFAULT_CONFIG_FILENAME, DEFAULT_SYSTEM_PROMPT_FILENAME } from "./defaults.ts";
 import { interpolateEnvVars, normalizeConfigKeys, validateConfig } from "./index.ts";
 import { CONFIG_SCHEMA, extractConfigLayerKeys } from "./schema-loader.ts";
+import { ACCESS_SUBPATH, readAccessRuleSet, readSelection, type AccessFinding } from "@utils/approvals/access.ts";
 import { camelCase, suggestCandidates } from "@utils/strings.ts";
 import {
   errorExcerpt,
@@ -464,7 +465,15 @@ export interface RescueOptions {
 
 /** One structured problem from the key/schema stages (file-level state lives in RescueFileEntry). */
 export interface RescueFinding {
-  type: "missing-config-dir" | "config-file-missing" | "unknown-key" | "duplicate-key" | "removed-key" | "schema" | "enum";
+  type:
+    | "missing-config-dir"
+    | "config-file-missing"
+    | "unknown-key"
+    | "duplicate-key"
+    | "removed-key"
+    | "schema"
+    | "enum"
+    | "access-rule-set";
   message: string;
   key?: string;
   line?: number;
@@ -690,6 +699,7 @@ export async function runRescue(opts: RescueOptions): Promise<number> {
   if (usableText !== null) {
     problems += await checkKeys(usableText, opts.configParams ?? [], log, findings);
     problems += checkSchema(usableText, opts.configParams ?? [], log, findings);
+    problems += checkAccessRuleSets(usableText, configDir, log, findings);
     log();
   }
 
@@ -877,6 +887,65 @@ function caretExcerptAtKey(text: string, key: string, line: number): string {
   const col = snippet.indexOf(`"${key}"`);
   if (col < 0) return "";
   return `\n  ${snippet}\n  ${" ".repeat(Math.max(0, col))}^`;
+}
+
+/**
+ * The access rule set the in-use config selects. The stage-2 loader owns the
+ * file's validation; this stage maps its findings onto rescue's idiom (one
+ * located finding per problem) instead of re-validating anything, reading the
+ * selection through the gate's own readSelection. Resolution-level findings
+ * (a set replacing inline lists, profile overrides) are the gate's boot-log
+ * beat -- rescue diagnoses the FILE the selection names, and the boot profile
+ * is session state this pre-config pass cannot know.
+ */
+function checkAccessRuleSets(
+  text: string,
+  configDir: string,
+  log: (s?: string) => void,
+  findings?: RescueFinding[],
+): number {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return 0; // already reported by the syntax stage
+  }
+  const normalized = normalizeConfigKeys(raw);
+  const block =
+    normalized && typeof normalized === "object" && !Array.isArray(normalized)
+      ? (normalized as Record<string, unknown>).userGate
+      : undefined;
+  if (!block || typeof block !== "object" || Array.isArray(block)) return 0;
+
+  const sel = readSelection((block as Record<string, unknown>).accessRules, "userGate.accessRules");
+  const hits: AccessFinding[] = [];
+  if (!sel.ok) {
+    if (sel.finding) hits.push(sel.finding);
+  } else {
+    const load = readAccessRuleSet(path.join(configDir, ACCESS_SUBPATH), sel.value);
+    if (!load.ok) hits.push(...load.findings);
+  }
+
+  let count = 0;
+  for (const f of hits) {
+    count++;
+    const loc = f.file ?? f.field ?? "userGate.accessRules";
+    const fieldNote = f.file && f.field ? ` field "${f.field}"` : "";
+    const pos =
+      f.line !== undefined
+        ? ` (line ${f.line}${f.column !== undefined ? `, column ${f.column}` : ""})`
+        : "";
+    const message = `RULE SET: "${loc}"${fieldNote}${pos}: ${f.message}`;
+    findings?.push({
+      type: "access-rule-set",
+      message,
+      key: "userGate.accessRules",
+      ...(f.line !== undefined ? { line: f.line } : {}),
+      ...(f.column !== undefined ? { column: f.column } : {}),
+    });
+    log(message);
+  }
+  return count;
 }
 
 function checkSchema(

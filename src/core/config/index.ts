@@ -7,6 +7,7 @@ import { validate as validateSchema, castAs } from "@utils/json-schema.ts";
 import { camelCase } from "@utils/strings.ts";
 import { expandWorkspacePaths, DEFAULT_DENY_PATTERNS } from "@utils/workspace.ts";
 import { findRemovedKeyHit, normalizeRemovedKey } from "./removed-keys.ts";
+import { migrateUserGateDenyDefault } from "./migration.ts";
 import { logger } from "@utils/logger.ts";
 
 export * from "./defaults.ts";
@@ -197,7 +198,11 @@ export async function loadConfig(
 
   try {
     const content = await fsPromises.readFile(configPathToUse, "utf-8");
-    const raw = JSON.parse(content);
+    // First-run migration rides every read of the file: an old-shape userGate
+    // (no explicit deny) gets the pre-redesign default written in, and THIS
+    // run merges the migrated shape. Idempotent -- after the write the file
+    // carries `deny` and detection is a no-op.
+    const raw = await migrateUserGateDenyDefault(configPathToUse, content, JSON.parse(content));
     warnRemovedConfigKeys(raw);
     return deepMerge(
       getDefaultConfig(extParams),

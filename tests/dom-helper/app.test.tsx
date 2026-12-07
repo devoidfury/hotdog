@@ -8617,13 +8617,13 @@ describe("workbench editor (real app wiring)", () => {
       await tick(); // copyText's writeText lands on the microtask queue
       expect(copied).toEqual(["two\nlines"]);
       expect(taValue()).toBe("");
-      // An EMPTY selection stays inert (the shipped Ctrl+X doctrine): no
-      // copyText call, NO preventDefault, buffer untouched.
+      // With NO selection the caret's whole line is the payload, so the chord
+      // is claimed here too (the line-clip rule) -- and the textarea stays clean.
       key("End");
       await tick();
-      expect(key("c", { ctrlKey: true })).toBe(true);
+      expect(key("c", { ctrlKey: true })).toBe(false);
       await tick();
-      expect(copied).toEqual(["two\nlines"]);
+      expect(copied).toEqual(["two\nlines", "lines"]);
       expect(codeText()).toBe("two");
       // onCopy survives as the residue cleaner it now actually is: a stray
       // copy event over composition residue still restores the invariant.
@@ -8736,7 +8736,7 @@ describe("workbench editor (real app wiring)", () => {
     expect(sent("readFile")).toHaveLength(1);
   });
 
-  it("Ctrl+X with an EMPTY selection is inert: no char eaten, no dirty, no line join", async () => {
+  it("Ctrl+X with an EMPTY selection cuts the caret's whole line; a selection still cuts the selection", async () => {
     await openFile(CUT_PATH);
     await loadComplete(CUT_PATH, "ab\ncd"); // caret at (0,0); two lines, trailing NL
     key("End");
@@ -8745,27 +8745,30 @@ describe("workbench editor (real app wiring)", () => {
     clearSent();
     key("x", { ctrlKey: true }); // caret at End of line 1, NOTHING selected
     await tick();
-    // The cut is a copy THEN a delete: with no range it deletes nothing --
-    // NOT the character left of the caret (the pre-fix caret-backspace leak).
-    expect(codeText()).toBe("ab");
-    expect(els(".editor-line").length).toBe(2);
-    expect(document.querySelector(".workbench-dirty")).toBeNull();
-    // No undo step was recorded, so Ctrl+Z stays inert too.
+    // The line IS the selection: it goes whole -- NOT the character left of
+    // the caret (the pre-fix caret-backspace leak), and the next line moves up.
+    expect(codeText()).toBe("cd");
+    expect(els(".editor-line").length).toBe(1);
+    expect(document.querySelector(".workbench-dirty")).toBeTruthy();
+    // ONE undo step puts the line back, and the buffer reads clean again.
     key("z", { ctrlKey: true });
     await tick();
+    expect(els(".editor-line").map((r) => r.getAttribute("data-line"))).toEqual(["1", "2"]);
     expect(codeText()).toBe("ab");
     expect(document.querySelector(".workbench-dirty")).toBeNull();
 
-    // At column 0 the same chord must NOT join the two lines.
+    // Column 0 is no different: the line still goes, the tail still moves up.
     key("Home");
     await tick();
     key("x", { ctrlKey: true });
     await tick();
+    expect(codeText()).toBe("cd");
+    expect(els(".editor-line").length).toBe(1);
+    key("z", { ctrlKey: true });
+    await tick();
     expect(els(".editor-line").length).toBe(2);
-    expect(els(".editor-line").map((r) => r.getAttribute("data-line"))).toEqual(["1", "2"]);
-    expect(document.querySelector(".workbench-dirty")).toBeNull();
-    // A REAL selection still cuts (the guard returns only when nothing is
-    // staged): select-all then Ctrl+X empties the buffer and dirties it.
+    // A REAL selection still cuts the SELECTION: the line rule never takes
+    // over. Select-all then Ctrl+X empties the buffer and dirties it.
     key("a", { ctrlKey: true });
     await tick();
     key("x", { ctrlKey: true });

@@ -17,6 +17,7 @@ import {
   colForX,
   confirmDiscard,
   contentOf,
+  cutLines,
   dedentChars,
   dedentLines,
   deleteForward,
@@ -26,6 +27,7 @@ import {
   forwardWordCol,
   indentTab,
   insertText,
+  lineCopyText,
   markSaved,
   moveWordHorizontal,
   pressEnter,
@@ -33,6 +35,8 @@ import {
   redo,
   selectAll,
   selectInsideQuotes,
+  selText,
+  selectRange,
   selectWordAt,
   setCaret,
   smartEnd,
@@ -44,6 +48,7 @@ import {
   colAtVisual,
   wordRange,
   xForCol,
+  WRAP_OPENERS,
   type EditorSession,
   type TextBuffer,
 } from "@extensions/webui/ui/files/editor/editor-buffer.ts";
@@ -688,5 +693,237 @@ describe("HOT EXIT: bufferFromStash (preserved text over the disk baseline)", ()
     c = undo(c);
     expect(contentOf(c)).toBe("kept\n"); // ONE step back onto the preserved text
     expect(c.dirty).toBe(true); // still unsaved: the disk baseline never moved
+  });
+});
+// ── Line clip (Ctrl+C / Ctrl+X with no selection) ──────────────────────────
+describe("line clip: the whole line as the selection (Ctrl+C / Ctrl+X, no selection)", () => {
+  const at = (text: string, line: number, col: number): TextBuffer => caretAt(bufferFromContent(text), line, col);
+  const sels = (b: TextBuffer, lines: number[]): TextBuffer => ({
+    ...b,
+    sels: lines.map((l) => ({ anchor: { line: l, col: 0 }, head: { line: l, col: 0 } })),
+    primary: 0,
+  });
+
+  it("lineCopyText takes the caret's line verbatim -- indentation kept, no newline", () => {
+    expect(lineCopyText(at("    indented body\nnext\n", 0, 3))).toBe("    indented body");
+    expect(lineCopyText(at("one\ntwo\n", 1, 0))).toBe("two");
+    // A blank line has no text: the payload is empty (the chord stays inert).
+    expect(lineCopyText(at("one\n\nthree\n", 1, 0))).toBe("");
+  });
+
+  it("carets share a line once; carets on separate lines join with \\n", () => {
+    expect(lineCopyText(sels(at("ab\ncd\nef\n", 0, 0), [1, 1]))).toBe("cd");
+    expect(lineCopyText(sels(at("ab\ncd\nef\n", 0, 0), [0, 2]))).toBe("ab\nef");
+  });
+
+  it("cutLines removes the line and the newline BEFORE it, in ONE undo step", () => {
+    let b = cutLines(at("one\ntwo\nthree\n", 1, 2), 10);
+    expect(contentOf(b)).toBe("one\nthree\n"); // the line is GONE, not blanked
+    expect(b.undo).toHaveLength(1); // one step, not one per line
+    const back = undo(b);
+    expect(contentOf(back)).toBe("one\ntwo\nthree\n");
+    expect(back.dirty).toBe(false);
+    expect(contentOf(redo(back))).toBe("one\nthree\n");
+    // The caret sits at the deletion point: the end of the line above.
+    expect(b.sels[b.primary]!.head).toEqual({ line: 0, col: 3 });
+  });
+
+  it("the FIRST line takes the newline AFTER it (there is nothing before it)", () => {
+    expect(contentOf(cutLines(at("one\ntwo\nthree\n", 0, 1), 10))).toBe("two\nthree\n");
+    expect(cutLines(at("one\ntwo\n", 0, 0), 10).sels[0]!.head).toEqual({ line: 0, col: 0 });
+  });
+
+  it("the LAST line takes the newline before it -- the trailing newline is never eaten", () => {
+    // endsNL is fixed for the life of the buffer (no edit moves it), so the
+    // last line's own newline cannot go: the preceding one does instead.
+    const b = cutLines(at("one\ntwo\nthree\n", 2, 5), 10);
+    expect(b.lines).toEqual(["one", "two"]);
+    expect(b.endsNL).toBe(true);
+    expect(contentOf(b)).toBe("one\ntwo\n");
+    expect(contentOf(undo(b))).toBe("one\ntwo\nthree\n");
+  });
+
+  it("a one-line file keeps its endsNL fact: the text goes, the line empties", () => {
+    const bare = cutLines(at("solo", 0, 2), 10);
+    expect(contentOf(bare)).toBe("");
+    expect(bare.endsNL).toBe(false);
+    const nl = cutLines(at("solo\n", 0, 2), 10);
+    expect(contentOf(nl)).toBe("\n"); // the trailing newline outlives its line
+    expect(nl.endsNL).toBe(true);
+  });
+
+  it("a lone empty line is a dead key, but a blank line inside a file still cuts", () => {
+    const b = at("", 0, 0);
+    expect(cutLines(b, 10)).toBe(b);
+    expect(lineCopyText(b)).toBe("");
+    // Nothing to copy, but the line IS the selection: Ctrl+X takes it.
+    const blank = cutLines(at("one\n\nthree\n", 1, 0), 10);
+    expect(contentOf(blank)).toBe("one\nthree\n");
+    expect(lineCopyText(blank)).toBe("one"); // the caret stayed on line 1
+  });
+
+  it("adjacent carets cut both lines; the landings stay in range and merge", () => {
+    const b = cutLines(sels(at("a\nb\nc\n", 0, 0), [1, 2]), 10);
+    expect(contentOf(b)).toBe("a\n");
+    for (const r of b.sels) {
+      expect(r.head.line).toBeLessThan(b.lines.length);
+      expect(r.head.col).toBeLessThanOrEqual(b.lines[r.head.line]!.length);
+    }
+    // Both carets cut into the same gap: one caret survives, or the next
+    // keystroke would type twice at the shared point.
+    expect(b.sels).toHaveLength(1);
+    expect(contentOf(undo(b))).toBe("a\nb\nc\n");
+  });
+
+  it("a cut never merges into a neighbouring typing step", () => {
+    let b = typeChar(at("one\ntwo\n", 1, 0), "!", 1);
+    b = cutLines(b, 1 + COALESCE_MS); // inside the coalescing window
+    expect(b.undo).toHaveLength(2);
+  });
+});
+
+// ── Delimiter wrap (an opener typed over a selection) ──────────────────────
+describe("delimiter wrap (opener typed over a selection)", () => {
+  const sel = (text: string, a: [number, number], b: [number, number]): TextBuffer =>
+    selectRange(bufferFromContent(text), { line: a[0], col: a[1] }, { line: b[0], col: b[1] });
+
+  it("the wrap set is exactly the pair table -- nothing invented beside it", () => {
+    expect([...WRAP_OPENERS].sort()).toEqual(['"', "'", "(", "[", "`", "{"]);
+  });
+
+  it("an opener wraps the selection and the selection SURVIVES around the wrapped text", () => {
+    const b = typeChar(sel("foo", [0, 0], [0, 3]), "(", 10);
+    expect(contentOf(b)).toBe("(foo)");
+    // Spec change (owner): the wrap preserves the selection -- the range
+    // covers the original text at its new offsets, instead of the caret
+    // collapsing one code unit inside the opener.
+    expect(b.sels[b.primary]).toEqual({ anchor: { line: 0, col: 1 }, head: { line: 0, col: 4 } });
+    expect(selText(b, b.sels[b.primary]!)).toBe("foo");
+    expect(b.undo).toHaveLength(1);
+    expect(contentOf(undo(b))).toBe("foo");
+  });
+
+  it("quotes wrap too; a reversed selection wraps in document order", () => {
+    expect(contentOf(typeChar(sel("foo", [0, 0], [0, 3]), '"', 10))).toBe('"foo"');
+    expect(contentOf(typeChar(sel("foo", [0, 3], [0, 0]), "'", 10))).toBe("'foo'");
+    expect(contentOf(typeChar(sel("x = 1", [0, 4], [0, 5]), "{", 10))).toBe("x = {1}");
+  });
+
+  it("a multi-line selection wraps whole, the selection spans the wrapped text", () => {
+    const b = typeChar(sel("a\nb", [0, 0], [1, 1]), "[", 10);
+    expect(contentOf(b)).toBe("[a\nb]");
+    // Spec change (owner): the selection survives across the line break --
+    // head was pinned at (0,1) (the caret-after-opener behavior).
+    expect(b.sels[b.primary]).toEqual({ anchor: { line: 0, col: 1 }, head: { line: 1, col: 1 } });
+    expect(selText(b, b.sels[b.primary]!)).toBe("a\nb");
+  });
+
+  it("a closer-only key keeps REPLACING the selection (no `)foo)`)", () => {
+    for (const ch of [")", "]", "}"]) {
+      expect(contentOf(typeChar(sel("foo", [0, 0], [0, 3]), ch, 10))).toBe(ch);
+    }
+  });
+
+  it("a caret never wraps: auto-close keeps its own one-pair shape", () => {
+    const b = typeChar(caretAt(bufferFromContent("ab"), 0, 2), "(", 10);
+    expect(contentOf(b)).toBe("ab()");
+    expect(b.sels[b.primary]!.head).toEqual({ line: 0, col: 3 });
+  });
+
+  it("wrap rides per caret: a caret beside a selection keeps plain-inserting", () => {
+    const b: TextBuffer = {
+      ...selectRange(bufferFromContent("foo\nbar"), { line: 0, col: 0 }, { line: 0, col: 3 }),
+      sels: [
+        { anchor: { line: 0, col: 0 }, head: { line: 0, col: 3 } },
+        { anchor: { line: 1, col: 1 }, head: { line: 1, col: 1 } },
+      ],
+      primary: 0,
+    };
+    const next = typeChar(b, "(", 10);
+    expect(contentOf(next)).toBe("(foo)\nb(ar");
+    expect(next.sels[0]).toEqual({ anchor: { line: 0, col: 1 }, head: { line: 0, col: 4 } });
+    expect(next.sels[1]).toEqual({ anchor: { line: 1, col: 2 }, head: { line: 1, col: 2 } });
+  });
+
+  it("MULTI-CARET: every wrapped selection survives independently", () => {
+    const b: TextBuffer = {
+      ...bufferFromContent("foo\nbar"),
+      sels: [
+        { anchor: { line: 0, col: 0 }, head: { line: 0, col: 3 } },
+        { anchor: { line: 1, col: 0 }, head: { line: 1, col: 3 } },
+      ],
+      primary: 1,
+    };
+    const next = typeChar(b, "(", 10);
+    expect(contentOf(next)).toBe("(foo)\n(bar)");
+    expect(next.sels).toEqual([
+      { anchor: { line: 0, col: 1 }, head: { line: 0, col: 4 } },
+      { anchor: { line: 1, col: 1 }, head: { line: 1, col: 4 } },
+    ]);
+    expect(next.primary).toBe(1);
+  });
+
+  it("a selection ending AT a line boundary wraps with the boundary intact", () => {
+    const b = typeChar(sel("ab\ncd", [0, 0], [1, 0]), "(", 10);
+    expect(contentOf(b)).toBe("(ab\n)cd");
+    expect(b.sels[b.primary]).toEqual({ anchor: { line: 0, col: 1 }, head: { line: 1, col: 0 } });
+    expect(selText(b, b.sels[b.primary]!)).toBe("ab\n");
+  });
+
+  it("a reversed selection keeps its direction after the wrap", () => {
+    const b = typeChar(sel("foo", [0, 3], [0, 0]), "'", 10);
+    expect(contentOf(b)).toBe("'foo'");
+    expect(b.sels[b.primary]).toEqual({ anchor: { line: 0, col: 4 }, head: { line: 0, col: 1 } });
+  });
+
+  it("a reversed range that is NOT the primary keeps its direction", () => {
+    const b: TextBuffer = {
+      ...bufferFromContent("zz\nqq ww"),
+      sels: [
+        { anchor: { line: 0, col: 0 }, head: { line: 0, col: 2 } },
+        { anchor: { line: 1, col: 2 }, head: { line: 1, col: 0 } }, // reversed, secondary
+        { anchor: { line: 1, col: 3 }, head: { line: 1, col: 3 } },
+      ],
+      primary: 0,
+    };
+    const next = typeChar(b, "[", 10);
+    expect(contentOf(next)).toBe("[zz]\n[qq] [ww");
+    expect(next.sels).toEqual([
+      { anchor: { line: 0, col: 1 }, head: { line: 0, col: 3 } },
+      { anchor: { line: 1, col: 3 }, head: { line: 1, col: 1 } },
+      { anchor: { line: 1, col: 6 }, head: { line: 1, col: 6 } },
+    ]);
+    expect(next.primary).toBe(0);
+  });
+
+  it("a caret sitting exactly at a selection's END types the same either way the list orders it", () => {
+    const zzRev = { anchor: { line: 0, col: 2 }, head: { line: 0, col: 0 } };
+    const qq = { anchor: { line: 1, col: 0 }, head: { line: 1, col: 2 } };
+    const caret = { anchor: { line: 1, col: 2 }, head: { line: 1, col: 2 } };
+    const at = (sels: TextBuffer["sels"]): TextBuffer =>
+      typeChar({ ...bufferFromContent("zz\nqq ww"), sels, primary: 0 }, "[", 10);
+    const caretAfter = at([zzRev, qq, caret]);
+    const caretBefore = at([zzRev, caret, qq]);
+    // The wrap owns the text; the caret's pair lands after it, inside itself.
+    expect(contentOf(caretAfter)).toBe("[zz]\n[qq][] ww");
+    expect(caretAfter.sels).toEqual([
+      { anchor: { line: 0, col: 3 }, head: { line: 0, col: 1 } },
+      { anchor: { line: 1, col: 1 }, head: { line: 1, col: 3 } },
+      { anchor: { line: 1, col: 5 }, head: { line: 1, col: 5 } },
+    ]);
+    expect(contentOf(caretBefore)).toBe(contentOf(caretAfter));
+    expect(caretBefore.sels).toEqual(caretAfter.sels);
+  });
+
+  it("undo restores the original selection; redo restores the wrapped one", () => {
+    const before = sel("foo", [0, 0], [0, 3]);
+    const b = typeChar(before, "(", 10);
+    const u = undo(b);
+    expect(contentOf(u)).toBe("foo");
+    expect(u.sels).toEqual(before.sels);
+    expect(u.primary).toBe(before.primary);
+    const r = redo(u);
+    expect(contentOf(r)).toBe("(foo)");
+    expect(r.sels[r.primary]).toEqual({ anchor: { line: 0, col: 1 }, head: { line: 0, col: 4 } });
   });
 });

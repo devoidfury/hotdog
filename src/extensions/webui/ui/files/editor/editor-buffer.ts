@@ -256,6 +256,10 @@ export function allSelText(buf: TextBuffer): string {
 
 const hasSelection = (r: SelRange): boolean => !eqPos(r.anchor, r.head);
 
+/** True when nothing is selected: Ctrl+C/Ctrl+X then treat each caret's line
+ *  as the selection. */
+export const allCarets = (buf: TextBuffer): boolean => !buf.sels.some(hasSelection);
+
 // ── Edit application (the one primitive) ────────────────────────────────────
 
 /** Apply `edit` (coordinates against `lines`) to a COPY of lines and return
@@ -1012,13 +1016,23 @@ const CLOSERS = new Set([")", "]", "}", '"', "'", "`"]);
 const QUOTES = new Set(['"', "'", "`"]);
 const isWordChar = (ch: string | undefined): boolean => ch !== undefined && /\w/.test(ch);
 
+/** The delimiters that WRAP a typed-over selection. The set IS the pair
+ *  table: auto-close and wrap read one source and cannot drift apart.
+ *  Non-opener closers (`)` `]` `}`) keep replacing. `<`/`>` are deliberately
+ *  OUT: in code they are overwhelmingly a comparison operator, and
+ *  mis-wrapping there is louder than the win. */
+export const WRAP_OPENERS: ReadonlySet<string> = new Set(Object.keys(PAIR_OF));
+
 /** What typing `ch` at empty-caret position `p` should do; undefined =
  *  plain insert. `over` = pure skip-over (no text change, caret walks one
  *  char right). `caretOffset` = caret lands this many code units INTO the
- *  inserted text (inside the pair). */
+ *  inserted text (inside the pair). `sel` = the inserted text between these
+ *  code-unit offsets (same offset-into-`insert` space) stays SELECTED. Each
+ *  producer sets exactly one of the two. */
 export interface TypeOutcome {
   insert: string;
   caretOffset?: number;
+  sel?: { from: number; to: number };
   over?: boolean;
 }
 
@@ -1040,14 +1054,39 @@ export function braceTypeAt(lines: string[], p: Pos, ch: string): TypeOutcome | 
   return { insert: ch + closer, caretOffset: 1 };
 }
 
-/** Type one character with the brace rules applied PER caret. Non-empty
- *  ranges plain-insert (replacing) -- auto-close is a caret-only
- *  affordance. A pure skip-over (every caret only walks over its closer) is
- *  a selection move: no text edit, no undo step, no dirty -- VS Code's
- *  overtype is not an undoable edit either. */
+/** An opener typed over a selection wraps it and KEEPS THE WRAPPED TEXT
+ *  SELECTED, so the next keystroke replaces the wrap rather than typing
+ *  inside it. Non-empty ranges only -- auto-close is a caret-only
+ *  affordance, so the two can never stack into a doubled pair. */
+function wrapTypeAt(buf: TextBuffer, r: SelRange, ch: string): TypeOutcome | undefined {
+  const closer = WRAP_OPENERS.has(ch) ? PAIR_OF[ch] : undefined;
+  if (closer === undefined) return undefined;
+  const text = selText(buf, r);
+  return { insert: ch + text + closer, sel: { from: 1, to: 1 + text.length } };
+}
+
+/** Walk `n` code units forward from `p` through `lines` -- a newline costs
+ *  one unit, so the walk crosses lines. */
+function advancePos(lines: string[], p: Pos, n: number): Pos {
+  let { line, col } = p;
+  let left = n;
+  while (left > 0) {
+    const room = lines[line]!.length - col;
+    if (left <= room) return { line, col: col + left };
+    left -= room + 1;
+    line += 1;
+    col = 0;
+  }
+  return { line, col };
+}
+
+/** Type one character with the brace rules applied PER caret. A pure
+ *  skip-over (every caret only walks over its closer) is a selection move:
+ *  no text edit, no undo step, no dirty -- VS Code's overtype is not an
+ *  undoable edit either. */
 export function typeChar(buf: TextBuffer, ch: string, time: number): TextBuffer {
   const outcomes = buf.sels.map((r) =>
-    cmpPos(r.anchor, r.head) === 0 ? braceTypeAt(buf.lines, clampPos(buf.lines, r.head), ch) : undefined,
+    cmpPos(r.anchor, r.head) === 0 ? braceTypeAt(buf.lines, clampPos(buf.lines, r.head), ch) : wrapTypeAt(buf, r, ch),
   );
   if (outcomes.every((o) => o === undefined)) return insertText(buf, ch, { kind: "typing", time });
   if (outcomes.every((o) => o?.over === true)) {
@@ -1066,7 +1105,12 @@ export function typeChar(buf: TextBuffer, ch: string, time: number): TextBuffer 
     return { ...buf, sels };
   }
   // Mixed: text edits apply descending; overtype carets just walk right.
-  const ordered = buf.sels.map((r, i) => ({ r, i })).sort((x, y) => cmpPos(normTo(y.r), normTo(x.r)));
+  // A tie is a caret sitting exactly at a RANGE's end -- collapseSels keeps
+  // that legal. Narrower first: an insert AT p leaves the range that ENDS at
+  // p addressable; the reverse order aims the caret inside what was written.
+  const ordered = buf.sels
+    .map((r, i) => ({ r, i }))
+    .sort((x, y) => cmpPos(normTo(y.r), normTo(x.r)) || cmpPos(normFrom(y.r), normFrom(x.r)));
   let lines = buf.lines;
   const entries: TxEntry[] = [];
   const after: SelRange[] = new Array(buf.sels.length);
@@ -1088,17 +1132,25 @@ export function typeChar(buf: TextBuffer, ch: string, time: number): TextBuffer 
     // Carets recorded so far belong to higher ranges: they follow this edit.
     for (const j of recorded) after[j] = remapSel(after[j]!, entry);
     entries.push(entry);
-    const p =
-      o?.caretOffset !== undefined
-        ? { line: entry.edit.from.line, col: entry.edit.from.col + o.caretOffset }
-        : entry.inverse.to;
-    after[i] = { anchor: p, head: p };
+    if (o?.sel !== undefined) {
+      // Reselect the payload at its new offsets; direction is preserved,
+      // not normalized (a reversed selection stays reversed).
+      const a = advancePos(lines, entry.edit.from, o.sel.from);
+      const h = advancePos(lines, entry.edit.from, o.sel.to);
+      after[i] = cmpPos(r.anchor, r.head) > 0 ? { anchor: h, head: a } : { anchor: a, head: h };
+    } else {
+      const p =
+        o?.caretOffset !== undefined
+          ? { line: entry.edit.from.line, col: entry.edit.from.col + o.caretOffset }
+          : entry.inverse.to;
+      after[i] = { anchor: p, head: p };
+    }
     recorded.push(i);
     if (buf.sels.indexOf(r) === buf.primary) primaryAfter = i;
   }
-  // Every range became a zero-width caret; identical landings (an over-walk
-  // onto a replaced selection's caret) collapse so the list keeps its
-  // distinct-caret invariant.
+  // Landings are MIXED now (wrap ranges beside carets), so the collapse still
+  // runs: identical carets merge, and a caret landing inside a wrap range
+  // merges into it.
   const collapsed = collapseSels(after, after[primaryAfter]);
   const step: UndoStep = {
     entries,
@@ -1528,6 +1580,81 @@ export function duplicateLine(buf: TextBuffer, time: number): TextBuffer {
     time,
   };
   return stampDirty({ ...buf, lines, sels: selsAfter, primary: buf.primary, undo: [...buf.undo, step], redo: [] });
+}
+
+// ── The line clip (Ctrl+C / Ctrl+X with NO selection) ───────────────────────
+// "As if the whole line were selected": the caret's line is the payload and
+// Ctrl+X also removes it. The payload is the line VERBATIM -- indentation
+// kept, no newline -- because copy and cut must carry the same bytes.
+//
+// The cut takes ONE newline along with the line: the one BEFORE it, so the
+// line always disappears whole and a file's trailing newline is never eaten
+// (endsNL is fixed for a buffer's life; no edit moves it). The first line has
+// nothing before it, so it takes the newline after.
+
+const caretLines = (buf: TextBuffer): number[] =>
+  [...new Set(buf.sels.map((r) => clampPos(buf.lines, r.head).line))].sort((x, y) => x - y);
+
+/** Ctrl+C/Ctrl+X payload with no selection: every caret's whole line joined
+ *  with \n (the multicaret clipboard contract). */
+export function lineCopyText(buf: TextBuffer): string {
+  return caretLines(buf).map((l) => buf.lines[l]!).join("\n");
+}
+
+/** The span Ctrl+X removes for line `l`: the line plus the newline before it
+ *  (the first line takes the one after; a lone line takes its own text). */
+function cutSpan(lines: string[], l: number): { from: Pos; to: Pos } {
+  if (l === 0) {
+    return lines.length > 1
+      ? { from: { line: 0, col: 0 }, to: { line: 1, col: 0 } }
+      : { from: { line: 0, col: 0 }, to: { line: 0, col: lines[0]!.length } };
+  }
+  return { from: { line: l - 1, col: lines[l - 1]!.length }, to: { line: l, col: lines[l]!.length } };
+}
+
+/** Ctrl+X with no selection: every caret's line goes, caret landing at the
+ *  deletion point. Returns `buf` ITSELF when there is nothing to remove, so
+ *  the caller can keep the chord inert. */
+export function cutLines(buf: TextBuffer, time: number): TextBuffer {
+  // A lone empty line has no span to remove, so it is not a target at all.
+  const targets = caretLines(buf).filter((l) => {
+    const { from, to } = cutSpan(buf.lines, l);
+    return !eqPos(from, to);
+  });
+  if (targets.length === 0) return buf;
+  const selsAfter: SelRange[] = new Array(targets.length);
+  let lines = buf.lines;
+  const entries: TxEntry[] = [];
+  // Descending: the lines above the one being cut keep their pre-state cols
+  // (and every target's own two lines are still standing when its turn comes).
+  for (let n = targets.length - 1; n >= 0; n--) {
+    const { from, to } = cutSpan(lines, targets[n]!);
+    const { lines: next, entry } = applyEdit(lines, from, to, "");
+    lines = next;
+    // Carets already placed for HIGHER lines follow this edit.
+    for (let j = n + 1; j < targets.length; j++) selsAfter[j] = remapSel(selsAfter[j]!, entry);
+    entries.push(entry);
+    selsAfter[n] = { anchor: entry.edit.from, head: entry.edit.from };
+  }
+  // Cut carets sit on line boundaries and a cut below can strand one past the
+  // last line, so every landing clamps into the post-edit buffer. Two carets
+  // that cut into the same gap then land on one point: collapseSels merges
+  // them, because two identical carets left behind would type twice.
+  const landings = selsAfter.map((r) => {
+    const p = clampPos(lines, r.head);
+    return { anchor: p, head: p };
+  });
+  const { sels: landed, primary } = collapseSels(landings, landings[targets.indexOf(primarySel(buf).head.line)]);
+  const step: UndoStep = {
+    entries,
+    selsBefore: buf.sels,
+    primaryBefore: buf.primary,
+    selsAfter: landed,
+    primaryAfter: primary,
+    kind: "block",
+    time,
+  };
+  return stampDirty({ ...buf, lines, sels: landed, primary, undo: [...buf.undo, step], redo: [] });
 }
 
 // ── Matched-bracket highlight ──────────────────────────────────────────────

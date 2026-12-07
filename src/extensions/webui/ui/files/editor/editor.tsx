@@ -83,10 +83,12 @@ import {
   addCaretVertical,
   allSelText,
   altClickCaret,
+  allCarets,
   backspaceSmart,
   boxSelect,
   collapseSelections,
   colForX,
+  cutLines,
   dedentLines,
   deleteForward,
   deleteWord,
@@ -95,6 +97,7 @@ import {
   duplicateLine,
   indentTab,
   insertText,
+  lineCopyText,
   matchBracket,
   moveHorizontal,
   moveVertical,
@@ -1848,23 +1851,25 @@ function onKeyDown(
       // old stage-the-textarea-and-let-the-native-copy-fire trick was
       // self-defeated: our own onCopy handler cleared the value inside the
       // copy event, before the default action could read it, so nothing
-      // reached the clipboard. Empty selection stays inert (Ctrl+X
-      // doctrine), and un-prevented.
-      const text = stagedCopyText(buf);
+      // reached the clipboard. With no selection the caret's whole line is
+      // the payload; an empty line stays inert (and un-prevented).
+      const text = allCarets(buf) ? lineCopyText(buf) : stagedCopyText(buf);
       if (text === "") return;
       e.preventDefault();
       void copyText(text);
       return;
     }
     if (k === "x") {
-      // A cut is a copy THEN a delete: with nothing selected it is inert
-      // (like Ctrl+C), NOT a caret-backspace -- an empty-selection Ctrl+X
-      // must not eat the character left of the caret or join lines.
-      const text = stagedCopyText(buf);
-      if (text === "") return;
+      // A cut is a copy THEN a delete under one rule: a selection cuts the
+      // selection, an empty selection cuts the caret's whole line. Still
+      // never a caret-backspace.
+      const carets = allCarets(buf);
+      const text = carets ? lineCopyText(buf) : stagedCopyText(buf);
+      const next = carets ? cutLines(buf, now) : backspaceSmart(buf, now);
+      if (next === buf) return; // no line to cut and nothing staged: inert
       e.preventDefault();
-      void copyText(text);
-      act(backspaceSmart(buf, now)); // selection delete rides the undo seam
+      if (text !== "") void copyText(text); // a blank line cuts without copying
+      act(next);
       return;
     }
     if (k === "v") return; // native paste event

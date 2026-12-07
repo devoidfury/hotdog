@@ -20,7 +20,9 @@
  *    a rewritten rule element flips the verdict of the very next gated call
  *    (both directions), a scalar rule field claims `live` in the reply, an
  *    accessRules selection re-resolves through the rule-set loader on the
- *    swap, in-memory session grants survive a swap, and a write under the same
+ *    swap -- and its FIELD write, the one the settings panel edits, claims
+ *    `live` too, so the row's restart badge does not understate the swap --
+ *    in-memory session grants survive a swap, and a write under the same
  *    root that moves none of the fields the compile reads recompiles nothing
  *    and logs nothing.
  * The swap's audit line carries who wrote it and the shape of what changed.
@@ -69,6 +71,13 @@ const gateSeed = () => ({
     ask: ["bash.cmd=make"],
     deny: ["bash.cmd=rm"],
     shellTools: {},
+    // Present and empty = no selection, so the boot posture is untouched. It is
+    // here because this harness mirrors no userGate schema (see the note above),
+    // and the file gate writes a key it has no schema for only when the file
+    // already holds one: a real host carries the key in the schema and can
+    // create it, this host has to start with it. The selection row below writes
+    // over this value.
+    accessRules: "",
     // Explicit and minimal: the shadow row below rewrites element 0, and a
     // replace-semantics list of one says exactly what this host shadows.
     execEnvVars: ["LD_PRELOAD"],
@@ -382,6 +391,44 @@ describe("user-gate live: the swap reaches the rules the next call is decided by
     const back = await write("userGate.default", { value: "ask" });
     expect(back.res.ok, back.res.ok ? "" : back.res.error).toBe(true);
     expect((await verdict(uptime())).blocked).toBe(true);
+  });
+
+  it("an accessRules selection is attested live and the next call obeys the selected set", async () => {
+    // The panel writes this key as ONE scalar field, so the reply's class is the
+    // badge the user sees on the row: the selection re-resolves through the
+    // loader on the swap, and a restart-required claim would understate what the
+    // transaction just did. The set FILE is not a write target (the transaction
+    // writes config keys), so it is seeded here the way the hook row above seeds
+    // it -- a test never touches the user's real config dir.
+    mkdirSync(join(env.dir, "access"), { recursive: true });
+    writeFileSync(
+      join(env.dir, "access", "open.json"),
+      readFileSync(join(import.meta.dir, "../../fixtures/access/open.json"), "utf-8"),
+    );
+    // No rule matches it (not the boot allow rule's `git`, not the boot ask
+    // element's `make`, not safe, not dangerous), so it lives or dies by the
+    // selected set's mode, and there is nobody at the keyboard.
+    const uncovered = () => call("bash", { command: "uptime" });
+    expect((await verdict(uncovered())).blocked).toBe(true); // control: the boot ask mode
+
+    const { res, notices: audit } = await write("userGate.accessRules", { value: "open" }, "panel-gate-set");
+    expect(res.ok, res.ok ? "" : res.error).toBe(true);
+    if (res.ok) {
+      expect(res.applied).toBe("live");
+      expect(res.needsRestart).toBe(false);
+    }
+    // The set decided the next call: open = allow mode with no lists, so the
+    // uncovered call runs on the mode default instead of blocking.
+    expect((await verdict(uncovered())).blocked).toBe(false);
+    const line = userGateLines(audit)[0];
+    expect(line, `the swap logged an audit line: ${JSON.stringify(audit)}`).toBeDefined();
+    expect(line).toContain("via ruleset open");
+
+    // Restored for the rows that follow: an empty selection selects nothing (the
+    // loader's reading, which rescue mirrors), so the inline block governs again.
+    const back = await write("userGate.accessRules", { value: "" });
+    expect(back.res.ok, back.res.ok ? "" : back.res.error).toBe(true);
+    expect((await verdict(uncovered())).blocked).toBe(true);
   });
 
   it("an in-memory session grant survives a good swap", async () => {

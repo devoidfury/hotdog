@@ -1200,6 +1200,10 @@ The `profiles` key allows you to define profile configurations directly in `defa
 | `model` | `string` | `null` | Model override for this profile (e.g. `"provider/model-name"`). |
 | `group` | `string` | `null` | Model-group name (see [`modelGroups`](#modelgroups)) binding task-worker placement to group fanout. Mutually exclusive with `model` (group wins, warned at spawn); worker-only -- session turns ignore it with a warning. |
 | `reasoningEffort` | `string` | `null` | Reasoning effort this profile pins (same values as a model's [`reasoning_effort`](#model-object-inside-providersmodels)): it beats the model entry's own effort, and a live `/reasoning` beats it. Snake-case `reasoning_effort` and kebab-case work too. |
+| `accessRules` | `string` | `null` | Name of the approval rule-set file in `<configDir>/access/` this profile selects. Wins over [`userGate.accessRules`](#usergate) when both are present; the two are never merged. |
+| `accessAllow` | `string[]` | — | Approval rules this profile allows on top of the selected rule set. REPLACES the effective allow list (same grammar as `userGate.allow`). |
+| `accessAsk` | `string[]` | — | Same, for the ask list. |
+| `accessDeny` | `string[]` | — | Same, for the deny list. |
 | `blacklistTools` | `array` | `[]` | Tool names to disable in this profile. |
 | `whitelistTools` | `array` | `null` | If set, only these tools are available. `null` means no restriction. |
 | `manager` | `boolean` | `false` | Whether this profile enables subagent management. |
@@ -1264,7 +1268,7 @@ The effective effort and the rung that answers it are labeled, never silently me
 | `userGate.enabled` | `true` | `true` | `true` |
 | `userGate.default` | `"deny"` | `"allow"` | `"allow"` |
 | `userGate.allow` | curated allow list (read/grep/find, `git`/`bun`/`ls`, edits under `src`/`docs`/`tests`) | omitted | omitted |
-| `userGate.deny` | shipped list restated verbatim | omitted (= the shipped list) | shipped list + `mkfs`/`shutdown`/`reboot`/`ssh`/`scp`/`aws` + `.env*`/`.ssh`/`.aws` floors over `bash.path` and every file-tool param (`read`/`write`/`edit`/`append.paths`) |
+| `userGate.deny` | the six restated verbatim (a hard floor: they block, they do not prompt) | omitted -- the built-in dangerous tier PROMPTS instead of blocking when booted directly; adopting the block trips the first-run migration, which freezes the six into `deny` | the six + `mkfs`/`shutdown`/`reboot`/`ssh`/`scp`/`aws` + `.env*`/`.ssh`/`.aws` floors over `bash.path` and every file-tool param (`read`/`write`/`edit`/`append.paths`) |
 | `workspace.deny` | default | default | shipped list restated verbatim (freezes the enforcement floor) |
 | `toolExec` | `"worker"` | `"worker"` | `"worker"` |
 | `execFence` | `"probe"` | `"probe"` | `"probe"` |
@@ -1273,16 +1277,16 @@ The effective effort and the rung that answers it are labeled, never silently me
 How these knobs compose, and where they stop composing:
 
 - **`execFence` composes only with `toolExec: "worker"`.** The fence jails pooled executor entries; under `"inline"` nothing is pooled and `execFence` is inert. All three presets ship `worker` + `probe`. A failed probe spawns plain and the posture line says so (`bun bin/hotdog info` prints `fence: none -- probe failed`) -- a preset never claims a jail that is not there.
-- **`default: "deny"` makes every prompt-side knob moot.** A deny verdict never reaches the question seam, so `websocket.questionStrategy` and any prompt-wait behavior cannot stall `locked-down`. This is the headless shape: the config *is* the capability list, and a block carries the exact `allow` line that would have matched, so an unattended transcript is self-diagnosing. Pin `extensions`/`mcpServers` alongside it -- an allow list goes stale when a server connects mid-session.
-- **`default: "allow"` composes with a deny list, and it is silent.** Allow runs whatever deny did not refuse -- including the calls the analyzer could not read -- so `baseline` has nothing to answer and `headless-automated` has nothing to stall on. What you veto is what you get: name the tools and variables in `deny` (`agent_browser`, `codemode`, `bash.env=LD_PRELOAD=*`) because no prompt is coming to catch them. Switch a preset to `default: "ask"` if you want the capability-list-and-prompt shape instead. `locked-down` restates the shipped deny list verbatim so its floor stays frozen even if the shipped default later drifts; `baseline` omits `deny` so it tracks the shipped list instead of freezing it.
+- **`default: "deny"` keeps the prompt-side knobs mostly moot.** An unmatched call never reaches the question seam, so `websocket.questionStrategy` and any prompt-wait behavior cannot stall `locked-down` -- except for the two things that still ask by design: the built-in dangerous six and any `ask` rule. That prompt is the escape hatch of a deny posture WITHOUT a restated floor; `locked-down` restates the six in `deny`, so `rm` hard-blocks instead of prompting and an unattended run parks on nothing. This is the headless shape: the config *is* the capability list, and a block carries the exact `allow` line that would have matched, so an unattended transcript is self-diagnosing. Pin `extensions`/`mcpServers` alongside it -- an allow list goes stale when a server connects mid-session.
+- **`default: "allow"` composes with a deny list, and it is quiet, not silent.** Allow runs whatever deny did not refuse -- including the calls the analyzer could not read -- and the built-in safe set is inert in this mode. The exception to "runs" is the built-in dangerous six, which prompt in this mode UNLESS your `deny` list already blocks them: `baseline` (no deny list) prompts on the six and nothing else; `headless-automated` restates the six in `deny`, so they block and the run stalls on nothing. What you veto is what you get: name the tools and variables in `deny` (`agent_browser`, `codemode`, `bash.env=LD_PRELOAD=*`) because no prompt is coming to catch them. Switch a preset to `default: "ask"` if you want the capability-list-and-prompt shape instead. `locked-down` restates the six verbatim so its floor is a hard block that survives a later `default: "allow"` flip; `baseline` omits `deny` entirely, which under the current model means the six prompt -- it tracks the shipped posture, it no longer freezes a veto list.
 - **The two path layers are complementary.** `workspace.deny` stops file tools inside `resolveSafe`; `userGate` path rules (`read`/`write`/`edit`/`append.paths`, `bash.path`) are the same dialect over the call surface the gate sees -- file-tool params and bash argv/redirection targets that never pass through `resolveSafe`. `headless-automated` bundles both floors on `.env*`/`.ssh`/`.aws` (and restates the shipped `workspace.deny` verbatim so its floor freezes like `locked-down`'s deny list), so one posture sets both planes.
 - **A `/profile` switch does not move the gate.** Profile switching applies body, model, and tool filters; `userGate`/`toolExec`/`execFence` were resolved at boot. For that reason the preset profile files are deliberately not `visible-worker`: delegating a task to a posture-named profile must not imply a security posture that did not move with it.
 
 Why each preset is safe to ship as bundled:
 
-- **`locked-down`** fails closed on everything the list does not name -- including unrecognized tools and commands the bash analyzer bailed on. The restated deny floor survives a later `default: "allow"` flip, and the fence degrades loudly, never silently.
-- **`baseline`** is byte-for-byte the shipped defaults. Adopting it changes no behavior; its whole job is to name that default so the other two are reviewable diffs.
-- **`headless-automated`** never pends a human and never trusts blindly: the `question` tool is blacklisted at the profile (nothing to stall on) and the `"allow"` posture issues no asks, so the run cannot park -- the deny additions refuse credential-carrying egress (`ssh`, `scp`, `aws`), host-state damage (`mkfs`, `shutdown`, `reboot`), and the secret directories -- on the gate side for every file tool param (`read`/`write`/`edit`/`append.paths`) and bash, on the enforcement side via the verbatim-frozen `workspace.deny` -- while a build/test loop (`git`, `bun`) stays unimpeded. `codeMode: false` opts the profile out of model-authored JS that could only ever block headless anyway.
+- **`locked-down`** fails closed on everything the list does not name -- including unrecognized tools and commands the bash analyzer bailed on -- with two designed exceptions: the built-in safe set runs unprompted, and the dangerous six prompt instead of blocking. The restated deny floor survives a later `default: "allow"` flip, and the fence degrades loudly, never silently.
+- **`baseline`** is byte-for-byte the shipped defaults. Its whole job is to name that default so the other two are reviewable diffs. Booted directly it is "allow, with the dangerous six prompting" (the checkout guard keeps the first-run migration off the product's own files); adopting the block into your own config trips that migration, which writes the six into `userGate.deny` for you and keeps the old hard-block verdicts -- write `deny: []` for the prompt posture (see [`userGate`](#usergate)).
+- **`headless-automated`** never pends a human and never trusts blindly: the `question` tool is blacklisted at the profile (nothing to stall on) and the `"allow"` posture asks on nothing this preset does not already block -- the dangerous six sit in its deny list, and allow mode prompts on no other builtin -- so the run cannot park -- the deny additions refuse credential-carrying egress (`ssh`, `scp`, `aws`), host-state damage (`mkfs`, `shutdown`, `reboot`), and the secret directories -- on the gate side for every file tool param (`read`/`write`/`edit`/`append.paths`) and bash, on the enforcement side via the verbatim-frozen `workspace.deny` -- while a build/test loop (`git`, `bun`) stays unimpeded. `codeMode: false` opts the profile out of model-authored JS that could only ever block headless anyway.
 
 ---
 
@@ -1647,20 +1651,26 @@ Also registers a `TOOL_CALL` gate fence that hard-blocks hallucinated file-proxy
 
 [User Gate](../src/extensions/user-gate) — Tool-call approvals: whether a tool call runs at all. Registers a `TOOL_CALL`
 gate handler that allows the call, blocks it, or asks the human through the existing question-tool input seam (no second
-prompt channel). **On by default, posture `default: "allow"` with a shipped deny list**: the deny list is the whole
-mediation surface of that posture. Everything else runs -- a command the analyzer could not read, a newly connected MCP
-tool, and model-authored code (`agent_browser` `evaluate`, `codemode`). Set `default: "ask"` to want those calls at the
-prompt instead: under `"ask"` and `"deny"` a blanket tool-level allow is never consent to model-authored code, and only a
-matching PARAM rule admits it. Set `enabled: false` to load nothing: the gate registers no hooks,
-so no prompts and no deny enforcement either. A disabled extension has no effects; the exec fence and `workspace.deny`
-are the enforcement planes.
+prompt channel). The gate is **mode-relative**: `default` picks one verdict and `allow`/`ask`/`deny` are the other two
+lists, so no list is ever redundant with the mode. Two built-in tiers sit under the user lists and **never deny** --
+they only relax toward the mode's answer or escalate to a prompt. The full model (the matrix, the two tiers, the
+rule-set files, the first-run migration): [access-control.md](access-control.md). **On by default, mode `default: "allow"`**:
+everything runs except the built-in dangerous six (`rm`, `curl`, `wget`, `nc`, `sudo`, `dd`), which prompt. Set
+`default: "ask"` to put everything else at the prompt while the built-in safe set just runs; set `"deny"` for an
+allowlist-only run where the safe set still works and the six still prompt. Under `"ask"` and `"deny"` a blanket
+tool-level allow is never consent to model-authored code, and only a matching PARAM rule admits it. Set
+`enabled: false` to load nothing: the gate registers no hooks, so no prompts and no enforcement either -- not even the
+built-in tiers. A disabled extension has no effects; the exec fence and `workspace.deny` are the enforcement planes.
 
 It sits ABOVE the spawn boundary. **This is convenience triage over what the model is about to do, not an
 enforcement boundary.** The bash analysis is best-effort by construction (see the bail list below): everything it cannot
 read becomes a prompt, and a caller that wants to be misread can be. Nothing enforces below it -- the kernel sandbox that
-once did is removed (`docs/postmortems/sysbox.md` explains why nothing mediates a running command).
+once did is removed (`docs/postmortems/sysbox.md` explains why nothing mediates a running command). A gate that blocks
+`rm` does not prevent the deletion, it moves it somewhere invisible: an agent that cannot `rm` reaches for
+`git clean -f`, which matches no rule. That is the reason the built-in tiers escalate to a prompt instead of
+hard-blocking, and the reason a hard veto is your word in `deny`, not the product's.
 
-Rule grammar, for `allow` and `deny` entries:
+Rule grammar, for `allow`, `ask` and `deny` entries:
 
 | Entry | Matches |
 |-------|---------|
@@ -1674,17 +1684,33 @@ Rule grammar, for `allow` and `deny` entries:
 Malformed entries are a startup `ConfigError`, and while the config stays malformed **every** tool call is blocked -- a
 rule that silently vanished from a deny list would be worse than a broken session.
 
-Precedence is **deny > allow > `default`**. A deny blocks with no prompt and no mid-run override. Everything else falls to
-`default`, and the three values are three different products:
+Precedence, most explicit first: **user deny > user ask > user allow > built-in DANGEROUS > built-in SAFE > the mode**.
+Within the user lists deny beats ask beats allow. A user deny blocks with no prompt and no mid-run override; a user ask
+prompts; a user allow runs, and it is also the lever that lifts a built-in verdict -- user config always beats builtins,
+so `allow: ["bash.cmd=rm"]` under `"deny"` means `rm` runs.
 
-| `default` | Unmatched call | Unrecognized tool | Bash analysis bailed | Use |
-|-----------|----------------|-------------------|----------------------|-----|
-| `"ask"` | prompt | prompt | prompt | interactive sessions, prompt on everything uncovered |
-| `"allow"` (default) | run | run | run | deny-list-only: blanket trust, specific vetoes |
-| `"deny"` | block, no prompt | block | block | allowlist-only, and the only shape that works with nobody at the keyboard |
+The mode picks the default verdict; the three lists are the other two:
+
+| mode (`default`) | unmatched | user allow | user ask | user deny | built-in SAFE | built-in DANGEROUS |
+|------------------|-----------|------------|----------|-----------|---------------|--------------------|
+| `"allow"` | run | lifts builtins | prompts | blocks | inert | **ask** |
+| `"ask"` | prompt | allows | redundant | blocks | **allow** | inert |
+| `"deny"` | block, no prompt | allows | prompts | redundant | **allow** | **ask** |
+
+The invariant is **builtins never deny**: they only relax toward the mode's answer or escalate to a prompt. Every mode
+is usable with zero user config -- `"allow"` runs everything but the six, `"ask"` prompts on everything but the safe
+set, `"deny"` runs the safe set and prompts on the six.
+
+Two shapes the mode alone does not settle, because a built-in tier outranks the mode's answer:
+
+| mode | unrecognized tool | bash analysis bailed |
+|------|------------------|----------------------|
+| `"allow"` | run | run -- unless the built-in DANGEROUS tier recognizes the carried argv0, which asks |
+| `"ask"` | prompt | prompt -- unless the SAFE analyzer vouched for the whole line, which runs |
+| `"deny"` | block | block -- same two built-in overrides |
 
 (`"allow"` is blanket trust, deliberately: a newly connected MCP server inherits it. Veto what you do not want it to
-have with a deny rule -- `"deny": ["mcp__*"]`, `["agent_browser"]`, `["codemode"]` -- rather than expecting the posture to
+have with a deny rule -- `"deny": ["mcp__*"]`, `["agent_browser"]`, `["codemode"]` -- rather than expecting the mode to
 ask first. The withholds for unreadable calls belong to `"ask"` and `"deny"`.)
 
 So with `"deny"` the config *is* the capability list, and the block text carries the exact `allow` line that would have
@@ -1713,7 +1739,9 @@ saved allow already covers -- revoking removes the *prompt suppression*, it neve
 already ran. `allow and save rule` is the one answer that DOES write config: it appends the rule the prompt printed
 (`to persist:`) into `userGate.allow` through the webui panel's own write chain (edit lock, compile-before-write,
 verify, rollback) plus the live re-resolve/apply, so the saved rule decides the NEXT call without a restart, and the
-verdict log prints the file it landed in. The offer is withheld unless the rule is safe to persist: never for
+verdict log prints the file it landed in. The offer is withheld unless the rule is safe to persist: never while a named
+rule set or a profile list override decides (the inline `userGate.allow` it would append to is the list the resolution
+REPLACES, so the saved rule would land where nothing reads it -- see [access-control.md](access-control.md)), never for
 model-authored code (`codemode`, `agent_browser` `evaluate` -- what would persist is a wildcard over code), never a
 bare tool- or `cmd`-level rule whose program is on the banned list (`sh`, `bash`, `zsh`, `python`, `python3`, `node`,
 `bun`, `npm`, `sudo`, `env` -- the basename is not consent when its arguments pick the program), never for a compound
@@ -1723,8 +1751,9 @@ runs the already-approved call (as allow-once) and says so plainly. Fail-closed 
 seam, a non-interactive session, a throwing/rejecting UI, a cancelled run, an expired window, or an empty answer all
 block, carrying the reason and that config line so the model can tell the human what to add. Only the interactive CLI
 and the websocket front ends provide that seam, so on a one-shot run (`-p`) every tool call that reaches the prompt
-blocks -- that is the fail-closed rule working, not a missing prompt. Under the default `"allow"` posture that is the
-deny list and nothing else; under `"ask"` it is every uncovered call, including the calls the layer cannot read. Every ask is also *evented* (the same question event the `question` tool emits, carrying the tool-call
+blocks -- that is the fail-closed rule working, not a missing prompt. Under the default `"allow"` mode that is the
+built-in dangerous tier and your `ask`/`deny` lists and nothing else; under `"ask"` it is every uncovered call,
+including the calls the layer cannot read. Every ask is also *evented* (the same question event the `question` tool emits, carrying the tool-call
 id): a webui sees the approval card on first hold, and the session log journals it durably. Every verdict the gate
 actively renders follows on an `approval` output event with the same tool-call id -- tool, targets, the rule
 and layer that decided, `allow`/`deny`, and the answer scope (`once` / `session` / `persisted`) -- which the session
@@ -1749,7 +1778,8 @@ bail like the plain flag. A bailed line still faces the deny floor: analyzed seg
 and a line the tokenizer refuses outright (globs, expansions, groups, an unbalanced quote) SALVAGES each segment's
 leading argv0 from the raw bytes -- quote-aware, heredoc bodies skipped (an `rm` line inside a `cat <<EOF` script is
 data, not this call's program), always denyOnly (a salvaged name can never demand an allow or lift a withhold). That is
-how the shipped `bash.cmd=rm` vetoes `rm -rf *` instead of letting the `*` erase the floor; the floor stays basename-scoped --
+how a `bash.cmd=rm` deny vetoes `rm -rf *` instead of letting the `*` erase the floor, and how the built-in dangerous
+tier still recognizes `sudo reboot` on a line it could not read; the floor stays basename-scoped --
 words behind wrappers, flags, or redirections stay invisible. Flags and non-path words never demand an allow. A glued
 `--flag=/path` hides an operand: its value splits at the first `=` and gets path treatment. An EXEC-shaped flag -- `-c`,
 `--rcfile`, `-exec`, tar's `-x*`, bare or glued (`--rcfile=x`) -- is an exec shadow: under `"ask"`/`"deny"` an allow earned
@@ -1759,6 +1789,18 @@ its value is data, and a check that fired on any `=` would hold half of all comm
 (a word with no `/`) is not an allow-demanded path -- `git checkout main` needs no rule for `main` -- but it IS matched,
 resolved against the segment's directory, by `bash.path` deny rules: deny is the one verdict that must never miss a file
 name.
+
+The built-in SAFE tier is a **second, narrower analyzer with the opposite contract**: the triage above refuses what it
+cannot read, while SAFE vouches for the whole line or disqualifies it. `ls` is safe; `ls > out`, `ls | tee out` and
+`$(ls > out)` are not. Output redirection disqualifies at ANY depth (inside a subshell or command substitution too),
+input redirection is fine, here-documents are not, and pipes, lists, subshells and substitutions compose -- safe exactly
+when every operation inside is. Unknown is unsafe: an expansion, glob, tilde, brace group, command-position assignment,
+control structure, a path-shaped command word (`/bin/ls`, `./ls`), or any name outside the set disqualifies the line.
+find's executing, deleting and file-writing words (`-exec`, `-execdir`, `-ok`, `-okdir`, `-delete`, `-fprint`,
+`-fprint0`, `-fprintf`, `-fls`) disqualify on top of the name, and a line that runs nothing earns no claim. The set is
+small on purpose -- 22 names in `src/utils/approvals/safe.ts`: a construct miss costs a prompt, but a vouched NAME is
+vouched whole, so a name with an unaudited write path stays out (`tree` left the set for its `-o`). A SAFE verdict
+outranks the mode's answer for a bailed call in `"ask"`/`"deny"`; it is inert in `"allow"`.
 
 A `NAME=value` word in **command position** is the environment, not the program: bash runs the first word after the
 assignments with those variables set, and the analysis agrees. It consumes the assignments (they never demand an allow, so
@@ -1784,8 +1826,8 @@ as in bash.
 `shellCall` descriptor (built-in `bash`, or any tool declared via `shellTools`
 or registry metadata) is a SHELL call, and its targets speak bash's vocabulary
 (`cmd`, `path`, `arg`, `env`). A PARAM rule whose tool part matches the `bash`
-anchor therefore decides EVERY shell call, not just `bash`: the shipped
-`bash.cmd=rm` vetoes a direct-spawn `exec {command:"rm"}`, and `allow:
+anchor therefore decides EVERY shell call, not just `bash`: a
+`bash.cmd=rm` deny vetoes a direct-spawn `exec {command:"rm"}`, and `allow:
 ["bash.cmd=git"]` admits it -- a second door onto the same programs cannot
 escape the rules that cover the first, and no overlay pattern can make a
 sibling self-scoping. The aliasing is deliberately **asymmetric**:
@@ -1813,22 +1855,33 @@ never spawns.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `enabled` | `boolean` | `true` | Gate on. Set `false` to load nothing: no prompts, no deny enforcement, no hooks. Boot-owned: toggling it is restart-required. |
-| `default` | `string` | `"allow"` | The posture after deny and allow: `allow` runs everything the deny list does not veto (the default, nothing prompts), `ask` prompts on everything the allow list does not cover (and on anything unreadable), `deny` blocks it without prompting (allowlist-only; also denies unrecognized tools and unanalyzable bash). |
+| `default` | `string` | `"allow"` | The mode: it picks one default verdict, and `allow`/`ask`/`deny` are the other two lists (the matrix above). `"allow"` runs everything except the built-in dangerous six, which prompt; `"ask"` prompts on everything the built-in safe set does not cover, including anything unreadable; `"deny"` blocks without prompting (allowlist-only; also blocks unrecognized tools and unanalyzable bash) while the safe set runs and the six prompt. |
 | `tools` | `object` | `{}` | Extra tool patterns and which of their params are approval targets, e.g. `{ "mcp__db__query": ["statement"] }`. Naming a tool also marks it recognized, so it follows `default` instead of always asking. |
 | `shellTools` | `object` | `{}` | Mark a tool pattern as a SHELL call for tools whose registry you do not own (argv-shaped MCP runners and the like), e.g. `{ "mcp__powershell__*": { "shape": "argv", "commandParam": "command", "argsParam": "arguments" } }`. Tools with a registry `shellCall` descriptor (`bash`: text; the codemode `exec` tool: argv) need no entry -- this overlay is only for registry-less tools, and it outranks metadata. `shape: "text"` reads `commandParam` as a shell command line through the bash triage; `"argv"` reads `commandParam` as a program name + `argsParam` as a string array + a plain-object env read from `envParam` (default `env`; name the real key if the runner spells it otherwise, or its env values stay invisible to approvals), triaged WITHOUT a tokenizer and never rejoined into shell text (an argument containing `;` is one argument, never a compound); the bash bail doctrine still rides element-wise (inline-code flags bail). A shell call shares bash's target vocabulary, so bash-anchored rules decide it (see below). First matching pattern wins. `envSpawnGated: true` (argv only) marks a door that refuses env names outside its own allowlist at spawn (the codemode `exec` tool); its env values skip the `execEnvVars` shadow -- leave it out for MCP runners, which nothing else gates. A malformed entry is a startup `ConfigError`, never a silently ignored overlay. |
 | `execEnvVars` | `string[]` | `["LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "PATH", "BASH_ENV", "ENV", "PROMPT_COMMAND", "NODE_OPTIONS", "PYTHONPATH", "PERL5OPT", "RUBYOPT", "GIT_SSH_COMMAND", "GIT_CONFIG_GLOBAL", "GIT_EXEC_PATH"]` | The env variable NAMES whose command-position assignment is an exec shadow (see above): the value selects code or a trust path, so a tool-/`cmd`-level allow steps back to one ask. Exact names, case-sensitive. **Replacing the list replaces the base** -- adding one of your own means restating the shipped names you still want, and `[]` switches the demotion off. UNGATED argv doors consult this set too (`env: { LD_PRELOAD: ... }` on an MCP runner demotes just like the shell assignment); only a door declaring `envSpawnGated` -- the codemode `exec` tool, whose env is refused at spawn unless named by `execModelEnv.allow` -- skips it, and there a name that appears on BOTH lists behaves oppositely on the two doors: bash holds it at the prompt, the gated spawn accepts it. A spelling that could never be an assignment is a startup `ConfigError`. |
 | `askTimeoutSecs` | `number` | `0` | How long an approval prompt holds for a human before it expires into a deny ("approval window expired (no human answer within Ns)"; never an allow, never a grant). `0` holds forever. Precedence vs `websocket.questionStrategy`/`questionTimeoutSecs`: the gate timer applies on **every** surface and the two race -- whichever fires first settles the hold, and both settle toward deny (`questionStrategy: "default"` resolves the question with its default, which for an approval is `deny`; `"cancel"` additionally interrupts the session). The timer is live-configurable under the `userGate` root. |
-| `allow` | `string[]` | `[]` | Rules that silence the ask. |
-| `deny` | `string[]` | `["bash.cmd=rm", "bash.cmd=curl", "bash.cmd=wget", "bash.cmd=nc", "bash.cmd=sudo", "bash.cmd=dd"]` | Rules that block without prompting; deny beats allow. Ships with a default list vetoing the classic destructive/exfiltrating commands; `[]` restores broad trust. |
+| `allow` | `string[]` | `[]` | Rules that run without a prompt. Never redundant with the mode: in `"allow"` mode an allow rule's whole job is lifting a built-in verdict (`"bash.cmd=rm"` here means `rm` runs with no prompt), and in `"ask"`/`"deny"` it outranks both built-ins. A selected rule set or a profile override REPLACES this list. |
+| `ask` | `string[]` | `[]` | Rules that escalate a call to a prompt regardless of mode. ask beats allow; deny beats ask. Redundant with the mode default in `"ask"` mode -- it exists so a rule-set file carries the same three lists in every mode. A selected rule set or a profile override REPLACES this list. |
+| `deny` | `string[]` | `[]` | Rules that block without prompting and cannot be overridden mid-run; deny beats ask beats allow. **Empty by default**: the classic destructive/exfiltrating six (`rm`, `curl`, `wget`, `nc`, `sudo`, `dd`) are a built-in tier that PROMPTS, never blocks, so the empty list IS the shipped posture. Write your own entries when you want a hard veto. A selected rule set or a profile override REPLACES this list. |
+| `accessRules` | `string` | `null` (`null` = no selection) | Name (a stem; `.json` is appended) of a rule-set file in `<configDir>/access/` holding `{ mode, allow[], ask[], deny[] }`. A cleanly loaded set supplies the mode and all three lists wholesale, REPLACING the inline ones (a boot warning names them); a selection that cannot be honored (missing, broken, or unreadable file) refuses the set and runs the most restrictive fallback -- mode `"deny"` over your inline lists, safe set still running, six still prompting -- with every finding logged. Strict JSON: comments, trailing commas, unknown fields and duplicate keys are refused, never guessed. The active profile's [`accessRules`](#profile-object) field wins over this key. |
 
 Keys of the two pattern maps (`tools`, `shellTools`) are TOOL NAME patterns, not config keys, and they survive config
 key normalization verbatim: `mcp__db__query` stays `mcp__db__query` (the same rule that keeps `env` variable names and
 `modelPricing` model ids intact). The block's own members still normalize -- `shell_tools` reads as `shellTools`, and a
 `command_param` spelling inside an entry reads as `commandParam`.
 
-The default posture is the second shape below: broad trust, specific vetoes.
+**The first run migrates an old shape.** A config carrying a `userGate` block with NO `deny` member was relying on the
+pre-redesign schema default, where an absent `deny` silently meant the six hard-blocking. The first run that reads such
+a file writes those six into `userGate.deny` explicitly, so the verdicts an old config had are the verdicts it keeps,
+and the written key is its own idempotence marker (every later run is a byte no-op). The boot notice names the file and
+the opt-out. An explicit `deny` -- including `deny: []` -- is the user's word and is never touched, but the upgrade
+changes its meaning under you: an old `deny: []` meant "restore broad trust, the six run", and it now
+means "no veto list", so the six PROMPT (the mode rows above are the other silent delta). Configs inside the package checkout (the bundled examples) are never rewritten.
 
-Interactive -- prompt on everything uncovered, name the commands you trust to run without a prompt (`default: "ask"`):
+The default mode is the second shape below: broad trust, the built-in six prompting.
+
+Interactive -- prompt on everything the safe set does not cover, name the commands you trust to run without a prompt
+(`default: "ask"`):
 
 ```json
 {
@@ -1840,22 +1893,23 @@ Interactive -- prompt on everything uncovered, name the commands you trust to ru
 }
 ```
 
-The default -- broad trust, a deny list of specific vetoes (`default: "allow"`). Nothing prompts in this posture, so the
-list is doing all the work; `agent_browser`/`codemode` are vetoed by naming them (`"deny": ["codemode"]`) rather than by
-waiting for a prompt:
+The default -- broad trust, with the built-in dangerous tier prompting and your own vetoes on top (`default: "allow"`).
+The built-in six are NOT in this list (they prompt); name what you want hard-blocked instead, and `agent_browser`/
+`codemode` by naming them (`"deny": ["codemode"]`) rather than by waiting for a prompt:
 
 ```json
 {
   "userGate": {
     "enabled": true,
     "default": "allow",
-    "deny": ["bash.cmd=rm", "bash.cmd=curl", "edit.paths=.env", "mcp__*"]
+    "deny": ["bash.cmd=mkfs", "edit.paths=.env", "mcp__*"]
   }
 }
 ```
 
 Allowlist-only, for a run nobody is watching (CI, `-p`): everything the list omits blocks with the line to add in its own
-failure text.
+failure text. The built-in safe set still runs unprompted and the six still prompt -- "exactly one command" means
+exactly one command the ALLOW list admits.
 
 ```json
 {
@@ -1866,6 +1920,22 @@ failure text.
   }
 }
 ```
+
+Named rule sets, for a posture you keep in its own file and select by name -- `<configDir>/access/strict.json`:
+
+```json
+{ "mode": "deny", "allow": ["bash.cmd=git", "read", "grep"], "ask": [], "deny": [] }
+```
+
+```json
+{ "userGate": { "accessRules": "strict" } }
+```
+
+The file holds the mode and all three lists; the selection replaces the inline ones wholesale. A profile can pick a
+different set (`"accessRules": "team"` in its config entry or `.profile.md` front matter, and it wins over this key) or
+override one list on top of either (`accessAllow`, `accessAsk`, `accessDeny`), each override REPLACING the effective
+list rather than appending to it. File format, validation refusals, the failure posture and the merge semantics:
+[access-control.md](access-control.md).
 
 ### `skills`
 

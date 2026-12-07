@@ -1109,6 +1109,15 @@ const LIVE_APPLIED_KEYS: Readonly<Record<string, LiveAppliedRow>> = {
   "webui.sessionTokenTtlMin": { hook: "webui" },
   "webui.trustedProxy": { hook: "webui" },
   "userGate.allow": { hook: "userGate" },
+  // accessRules is the rule-set selection, and it moves the compiled rules the
+  // gate's root-granular hook recompiles on the swap, so a field write claiming
+  // restart-required would understate what the transaction just did (the
+  // panel's badge follows this class). It is the one NEW gate field a field
+  // write can actually reach: `ask` is array-list chrome, which the file gate
+  // refuses as a whole-field target (the elements are their own rows), so a row
+  // for it would be unreachable -- the same reason no array element spelling is
+  // in this table.
+  "userGate.accessRules": { hook: "userGate" },
   "userGate.deny": { hook: "userGate" },
   "userGate.default": { hook: "userGate" },
   "userGate.tools": { hook: "userGate" },

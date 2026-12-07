@@ -114,6 +114,7 @@ All error catches must use `formatError()` from `src/core/error.ts`:
 | `docs/supply-chain.md` | Supply-chain posture write-up (README carries the summary) |
 | `docs/config-reference.md` | Complete `defaults.json` config reference — all settings, extensions, providers |
 | `docs/config-live.md` | Live config application: what a settings-panel save does without restart, reply attestation, the restart-required list |
+| `docs/access-control.md` | The approvals gate's model: the mode matrix, the SAFE/DANGEROUS builtins, named rule-sets in `config/access/`, profile selection and overrides, the first-run migration |
 | `docs/hook-lifecycle.md` | Hook system lifecycle and extension registration patterns |
 | `docs/machine-rpc.md` | Machine interface: `hotdog rpc` JSONL protocol + one-shot `--json-events` |
 | `docs/git-status.md` | git-status extension: webui workspace-status badges/tab tones/gutter marks, the vocabulary, and the known limitations |

@@ -168,8 +168,9 @@ export type ShellToolsConfig = Record<
 
 export interface ApprovalRules {
   /**
-   * What an unmatched call does. `deny` is the allowlist-only mode: nothing prompts,
-   * so it is the shape that works headless (one-shot, CI).
+   * What an unmatched call does. `deny` is the allowlist-only mode: the
+   * built-in safe set runs and the dangerous six (plus any ask rule) prompt,
+   * so it is the shape that works headless (one-shot, CI) without parking.
    */
   default: ApprovalDefault;
   /** userGate.tools: extra recognized tools + which of their params are targets. */

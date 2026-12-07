@@ -4,9 +4,9 @@ Three boot postures that bundle the approval gate (`userGate.*`) with the execut
 
 | Preset | Shape | For |
 |--------|-------|-----|
-| `locked-down` | `default: "deny"` + a small allow list, shipped deny list restated, `execFence: "probe"` | Untrusted work, anything that should see only what the list names |
-| `baseline` | hotdog's shipped defaults (`default: "allow"`, deny list omitted so it stays the shipped list) | Interactive use with no prompts -- the shipped six vetoes are the only withholding; the named default the other two diff against |
-| `headless-automated` | `default: "allow"` + curated deny (shipped six, plus egress/host-state vetoes and secret-dir floors over `read`/`write`/`edit`/`append.paths` and `bash.path`), shipped `workspace.deny` frozen verbatim, `question` blacklisted, `codeMode: false` | Headless runs (`-p`, CI): `"allow"` issues no asks, so it blocks on the deny list and never stalls |
+| `locked-down` | `default: "deny"` + a small allow list, the dangerous six restated verbatim (they block, they do not prompt), `execFence: "probe"` | Untrusted work, anything that should see only what the list names |
+| `baseline` | hotdog's shipped defaults (`default: "allow"`, no deny list -- the built-in dangerous tier prompts) | Interactive use: the dangerous six prompt, nothing else does, when booted directly. Adopting the block into your config trips the first-run migration, which freezes the six into `deny` (they block) -- write `deny: []` for the prompt posture. The named default the other two diff against |
+| `headless-automated` | `default: "allow"` + curated deny (the dangerous six, plus egress/host-state vetoes and secret-dir floors over `read`/`write`/`edit`/`append.paths` and `bash.path`), shipped `workspace.deny` frozen verbatim, `question` blacklisted, `codeMode: false` | Headless runs (`-p`, CI): the deny list blocks -- the dangerous six are IN it, so they block rather than prompt -- and nothing else asks, so the run parks on nothing |
 
 Each preset is a **config directory** (`<preset>/config/defaults.json` plus `<preset>/config/profiles/<preset>.profile.md`), because `userGate.*`, `toolExec`, and `execFence` resolve from config only; a `.profile.md` carries extra front-matter keys but nothing in the core reads them as config. The profile file is the preset's agent-side half: body, and (for `headless-automated`) the tool-surface promises the profile mechanism *can* keep.
 

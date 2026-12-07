@@ -155,7 +155,7 @@ What ships on by default: the tool execution plane (`toolExec: "worker"`) runs t
 When you want the agent reined in further:
 
 - `--sandbox` restricts the agent to tools with no side effects: no file writes, no network, no external commands.
-- `userGate` is on by default. `default: "allow"` means the deny list -- which ships vetoing `rm`, `curl`, `wget`, `nc`, `sudo`, `dd` -- is the only thing that holds a call, so nothing prompts. Set `default: "ask"` to make the allow list the capability list (uncovered and unreadable calls prompt, including `agent_browser`/`codemode`), or `default: "deny"` for an allowlist-only run; `enabled: false` turns the whole gate off.
+- `userGate` is on by default. `default: "allow"` runs everything except a built-in dangerous tier (`rm`, `curl`, `wget`, `nc`, `sudo`, `dd`), which prompts; your own `deny` entries block without prompting. Set `default: "ask"` to make the allow list the capability list (uncovered and unreadable calls prompt, including `agent_browser`/`codemode`; a built-in safe set runs either way), or `default: "deny"` for an allowlist run where only the built-in safe set slips through unnamed. `enabled: false` turns the whole gate off. It is convenience triage over what the model is about to do, not an enforcement boundary -- see [docs/access-control.md](docs/access-control.md).
 - Disable the `bash` tool. Inside a working fence it can already only reach your workspace roots; unfenced (inline mode, no bwrap, macOS/Windows) it still runs with your own permissions and can do anything the user you run it as can do. Be careful what you give agents with `bash` access to.
 
 ## Extension Anatomy

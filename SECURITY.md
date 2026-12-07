@@ -106,12 +106,17 @@ The `userGate` extension is the in-process tool-call approval gate. It is
 convenience triage over what the model is about to do, NOT an enforcement
 boundary: the bash analysis is best-effort by construction, and a caller that
 wants to be misread can be. `enabled: false` loads nothing -- no prompts, no
-deny list, no hooks; while off, the gate makes no decisions at all.
+deny list, no hooks; while off, the gate makes no decisions at all. The model
+it runs (the mode matrix, the two built-in tiers, named rule sets, the
+first-run migration): [docs/access-control.md](docs/access-control.md).
 
-While the gate is ON, the deny list (the shipped vetoes -- `rm`, `curl`,
-`wget`, `nc`, `sudo`, `dd` -- plus anything in `userGate.deny`) blocks without
-prompting and beats every allow. The floor is basename-scoped: a bailed parse
-carries the argv0 names it analyzed to the deny list, so `bash.cmd=sudo`
+While the gate is ON, `userGate.deny` blocks without prompting and beats every
+allow. It ships EMPTY: the classic destructive/exfiltrating six (`rm`, `curl`,
+`wget`, `nc`, `sudo`, `dd`) are a built-in tier that PROMPTS in allow and deny
+mode, because a builtin that denies only moves the deletion somewhere you are
+not looking (`git clean -f` matches no rule). A hard veto is therefore an
+entry you write yourself. The floor is basename-scoped: a bailed parse
+carries the argv0 names it analyzed to the rules, so `bash.cmd=sudo`
 vetoes `sudo ...` even where parsing stopped; a line the tokenizer refuses
 outright (an unquoted glob, `$()`, backtick, brace group, `~`, an unbalanced
 quote) salvages each segment's leading argv0 from the raw bytes -- denyOnly,
@@ -121,8 +126,9 @@ so `rm$(true)` still names `rm`); quoted text, `>` redirection targets, and
 heredoc bodies are skipped as the data they are. A `NAME=value` assignment in command position is
 resolved to the program behind it (`FOO=x rm -rf /` denies on `rm`, not on `FOO=x`); a bail-inducing wrapper (`env`,
 `xargs`, `timeout`, `command`, ...) hides the program inside it, and a wrapped
-call runs -- `userGate.default: "allow"` (the shipped posture) is "deny, then run",
-so a wrapped call is held only by a `deny` rule, never by a prompt; `"ask"` prompts it and `"deny"` blocks it. With
+call runs -- under `userGate.default: "allow"` (the shipped posture) it runs,
+held only by a `deny` rule or by the built-in dangerous tier recognizing the
+carried argv0 (which prompts); `"ask"` prompts it and `"deny"` blocks it. With
 the gate off nothing is triaged at all. None of this should be trusted as
 containment for an actively adversarial model, only as friction against honest
 mistakes. The real mediation planes stay the exec fence (`toolExec`/`execFence`)

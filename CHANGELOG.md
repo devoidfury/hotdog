@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **userGate - what the mode matrix means for your config, and where it is written down.**
+  The three mode rows changed under the existing keys, so this records the user-facing
+  change the three entries below build the machinery for: the dangerous six (`rm`, `curl`,
+  `wget`, `nc`, `sudo`, `dd`) PROMPT in allow and deny mode instead of hard-blocking, the
+  built-in safe set runs without a prompt in ask and deny mode, and an explicit `deny: []`
+  no longer means "the six run" -- it means no veto list, so the six prompt. A config that
+  never wrote `deny` keeps its old verdicts through the migration above. New:
+  `docs/access-control.md` (the matrix, the two builtin tiers and the SAFE analyzer's rules,
+  precedence, the rule-set file format, profile selection and REPLACE-merge overrides, the
+  migration's per-key disclosure, and the honest limits -- convenience triage, not
+  enforcement), the `userGate` and profile sections of `docs/config-reference.md` rewritten
+  to match, and the settings panel's rule-set save (`userGate.accessRules`) now attests
+  `live` in its reply instead of restart-required: the gate's hook recompiles the selection
+  on the swap, so the badge was understating what the transaction did.
+
 - **userGate - the first run migrates the pre-redesign deny default.** A config
   carrying a `userGate` block with no explicit `deny` was relying on the
   pre-redesign schema default: the dangerous six (rm, curl, wget, nc, sudo, dd)

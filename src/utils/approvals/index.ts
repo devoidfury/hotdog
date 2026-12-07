@@ -20,6 +20,7 @@ import { resolve as resolveAbs } from "node:path";
 import type { Workspace } from "@utils/workspace.ts";
 import type { ShellCallSpec } from "@core/extensions/tool-registry.ts";
 import { parseCommandline, parseArgvCall } from "./bash.ts";
+import { BUILT_IN_SAFE_COMMANDS, isSafeCommandLine } from "./safe.ts";
 import { matchesGlob, flagShadowTarget } from "./rules.ts";
 import type { ApprovalCall, ApprovalRules, ApprovalTarget } from "./rules.ts";
 
@@ -185,15 +186,18 @@ export function extractTargets(
 
   if (shellSpec) {
     // Every shell door carries the family flag (see the aliasing in rules.ts).
-    const shapeShell = (parsed: ReturnType<typeof parseCommandline>): ApprovalCall =>
+    // `builtinSafe` rides bails too on purpose: safe.ts vouched for the WHOLE
+    // line, so it outranks triage's "could not read it".
+    const shapeShell = (parsed: ReturnType<typeof parseCommandline>, builtinSafe: boolean): ApprovalCall =>
       parsed.ok
-        ? { tool: toolName, recognized: true, shell: true, targets: parsed.targets }
+        ? { tool: toolName, recognized: true, shell: true, targets: parsed.targets, builtinSafe }
         : {
             tool: toolName,
             recognized: true,
             shell: true,
             targets: parsed.targets ?? [],
             bailReason: parsed.reason,
+            builtinSafe,
           };
     const pname = shellSpec.commandParam ?? "command";
     if (shellSpec.shape === "argv") {
@@ -213,21 +217,29 @@ export function extractTargets(
       // `envParam` (default "env") -- an undeclared renamed channel stays out of
       // approval scope entirely.
       const argvEnvShadows = shellSpec.envSpawnGated ? EMPTY_ENV_SHADOWS : rules.execEnvVars;
-      return shapeShell(
-        parseArgvCall(
-          program,
-          args[shellSpec.argsParam ?? "args"],
-          args[shellSpec.envParam ?? "env"],
-          workspace,
-          argvEnvShadows,
-        ),
+      const parsed = parseArgvCall(
+        program,
+        args[shellSpec.argsParam ?? "args"],
+        args[shellSpec.envParam ?? "env"],
+        workspace,
+        argvEnvShadows,
       );
+      // Argv shape has no shell text to analyze: the SAFE claim is the argv0
+      // name plus "no exec-flag shadow anywhere in the fold" (a
+      // `-c`/`--rcfile`/`-exec` value picks what runs). A path-shaped program
+      // disqualifies too: a planted `/tmp/ls` must not ride a bare name.
+      const safe =
+        parsed.ok &&
+        !program.includes("/") &&
+        BUILT_IN_SAFE_COMMANDS.has(program) &&
+        !parsed.targets.some((t) => t.execFlag === true);
+      return shapeShell(parsed, safe);
     }
     const command = args[pname] ?? (pname === "command" ? args.cmd : undefined);
     if (typeof command !== "string") {
       return { tool: toolName, recognized: true, shell: true, targets: [], bailReason: "no command string to inspect" };
     }
-    return shapeShell(parseCommandline(command, workspace, rules.execEnvVars));
+    return shapeShell(parseCommandline(command, workspace, rules.execEnvVars), isSafeCommandLine(command));
   }
 
   const targets: ApprovalTarget[] = [];

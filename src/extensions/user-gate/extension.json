@@ -10,13 +10,13 @@
         "enabled": {
           "type": "boolean",
           "default": true,
-          "description": "ON by default. With the default posture `default: \"allow\"`, the deny list is the only thing that holds a call: everything else runs, including a command the bash analyzer could not read, an unrecognized tool, and model-authored code (agent_browser evaluate, codemode). Set `default: \"ask\"` to make the allow list the capability list (what it omits prompts, and so does anything unreadable), or `\"deny\"` for an allowlist-only run. Set false to load nothing: no hooks, no prompts, no deny enforcement. Toggling this field is boot-owned (restart-required)."
+          "description": "ON by default. With the default mode `default: \"allow\"`, the deny list and the built-in dangerous tier are all that hold a call (the dangerous six prompt; nothing else does): everything else runs, including a command the bash analyzer could not read, an unrecognized tool, and model-authored code (agent_browser evaluate, codemode). Set `default: \"ask\"` to make the allow list the capability list (what it omits prompts, and so does anything unreadable), or `\"deny\"` for an allowlist-only run. Set false to load nothing: no hooks, no prompts, no enforcement -- not even the built-in tiers. Toggling this field is boot-owned (restart-required)."
         },
         "default": {
           "type": "string",
           "enum": ["ask", "allow", "deny"],
           "default": "allow",
-          "description": "The posture, applied after deny and allow. \"allow\" (the default) means deny, then run: nothing else prompts -- not a bail, not an unrecognized tool, not model-authored code. \"ask\" makes the allow list the capability list: what it omits prompts, and so does anything the layer could not read (a bail, an unrecognized tool, model-authored code that no param rule names). \"deny\" blocks without prompting -- allowlist-only, and the only shape usable headless (one-shot/CI): a call the allow list forgot fails with the exact line to add in its own block text, and an unreadable call denies too (unverifiable is not allowed)."
+          "description": "The mode: it picks a default verdict, and userGate.allow/ask/deny are the other two lists, so no list is ever redundant with the mode. \"allow\" (the default): everything runs EXCEPT the built-in dangerous six (rm, curl, wget, nc, sudo, dd), which prompt. \"ask\": everything prompts; the built-in safe set (read-only commands, no output redirection anywhere in the line) just runs. \"deny\": nothing runs; the safe set works and the dangerous six prompt -- the only shape usable headless is \"deny\" plus an allow list (a call the allow list forgot fails with the exact line to add in its own block text; an unreadable call denies too, unverifiable is not allowed). Builtins never deny: a user allow rule lifts them, a user deny rule blocks over everything."
         },
         "tools": {
           "type": "object",
@@ -56,13 +56,19 @@
         "allow": {
           "type": "array",
           "default": [],
-          "description": "Rules that silence the ask. Grammar: 'tool' or 'tool.param=glob' -- bash.cmd=git, edit.paths=src, fetch.url=https://example.com/*. Paths use the workspace.deny dialect, matched against the absolute AND the root-relative path.",
+          "description": "Rules that silence the ask. Grammar: 'tool' or 'tool.param=glob' -- bash.cmd=git, edit.paths=src, fetch.url=https://example.com/*. Paths use the workspace.deny dialect, matched against the absolute AND the root-relative path. An allow rule also lifts a builtin verdict: 'bash.cmd=rm' under \"allow\" mode means rm runs with no prompt.",
+          "items": { "type": "string" }
+        },
+        "ask": {
+          "type": "array",
+          "default": [],
+          "description": "Rules that escalate a call to a prompt regardless of mode -- the second of the two non-default lists the mode exposes (deny is the first). Same grammar; ask beats allow. In \"ask\" mode the list is redundant with the mode default; it exists so a rule-set shape ({ mode, allow[], ask[], deny[] }) carries the same three lists in every mode.",
           "items": { "type": "string" }
         },
         "deny": {
           "type": "array",
-          "default": ["bash.cmd=rm", "bash.cmd=curl", "bash.cmd=wget", "bash.cmd=nc", "bash.cmd=sudo", "bash.cmd=dd"],
-          "description": "Rules that block without prompting and cannot be overridden mid-run. Same grammar; deny beats allow. Ships with a default list vetoing the classic destructive/exfiltrating commands (rm, curl, wget, nc, sudo, dd) -- an empty list (\"[]\") restores broad trust, or replace it to veto your own set.",
+          "default": [],
+          "description": "Rules that block without prompting and cannot be overridden mid-run. Same grammar; deny beats ask beats allow. EMPTY by default: the classic destructive/exfiltrating six (rm, curl, wget, nc, sudo, dd) are a BUILT-IN tier that PROMPTS instead of blocking -- builtins never deny -- so the empty list IS the shipped posture. Write your own entries here when you want a hard veto.",
           "items": { "type": "string" }
         }
       },

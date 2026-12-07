@@ -9,7 +9,7 @@ import {
   compileApprovalRules,
   decide,
   parseRule,
-  SHIPPED_DENY_RULES,
+  BUILT_IN_DANGEROUS,
   type ApprovalCall,
   type ApprovalTarget,
   type ResolvedUserGateConfig,
@@ -248,6 +248,177 @@ describe("the three postures (the contract)", () => {
       "allow",
     );
     expect(decide(shadowed, compileApprovalRules({ default: "ask", allow: ["bash.cmd=tar"] })).verdict).toBe("ask");
+  });
+});
+
+describe("the mode matrix (stage 1: mode-relative rulesets, builtins never deny)", () => {
+  // The design's table, one row per mode. Each mode exposes the two
+  // NON-default lists; the builtins are a third layer that never denies.
+  const bashCmd = (name: string, over: Partial<ApprovalCall> = {}): ApprovalCall =>
+    call("bash", [{ param: "cmd", value: name }], over);
+  const safeLs = () => bashCmd("ls", { builtinSafe: true });
+  const rm = () => bashCmd("rm");
+
+  it("allow mode: unmatched runs, DANGEROUS prompts, SAFE inert", () => {
+    const rules = compileApprovalRules({ default: "allow" });
+    expect(decide(bashCmd("git"), rules).verdict).toBe("allow");
+    const d = decide(rm(), rules);
+    expect(d.verdict).toBe("ask");
+    expect(d.builtin).toBe("dangerous");
+    expect(d.matched).toEqual(["bash.cmd=rm"]);
+    // SAFE is inert in allow mode: the mode default already allows, and the
+    // verdict carries no builtin marker.
+    const s = decide(safeLs(), rules);
+    expect(s.verdict).toBe("allow");
+    expect(s.builtin).toBeUndefined();
+  });
+
+  it("ask mode: unmatched prompts, SAFE relaxes to allow, DANGEROUS inert", () => {
+    const rules = compileApprovalRules({ default: "ask" });
+    expect(decide(bashCmd("git"), rules).verdict).toBe("ask");
+    const s = decide(safeLs(), rules);
+    expect(s.verdict).toBe("allow");
+    expect(s.builtin).toBe("safe");
+    // DANGEROUS inert in ask mode: the mode default answers with the same
+    // verdict, and the provenance names the mode, not the builtin.
+    const d = decide(rm(), rules);
+    expect(d.verdict).toBe("ask");
+    expect(d.builtin).toBeUndefined();
+  });
+
+  it("deny mode: unmatched blocks, SAFE allows, DANGEROUS prompts", () => {
+    const rules = compileApprovalRules({ default: "deny" });
+    expect(decide(bashCmd("git"), rules).verdict).toBe("deny");
+    expect(decide(safeLs(), rules).verdict).toBe("allow");
+    const d = decide(rm(), rules);
+    expect(d.verdict).toBe("ask");
+    expect(d.builtin).toBe("dangerous");
+  });
+
+  it("the user lists are the other two, in every mode", () => {
+    for (const mode of ["allow", "ask", "deny"] as const) {
+      expect(
+        decide(bashCmd("git"), compileApprovalRules({ default: mode, deny: ["bash.cmd=git"] })).verdict,
+      ).toBe("deny");
+      // user ask prompts regardless of mode (allow mode: the escalation is the
+      // point; deny mode: ask instead of block).
+      expect(
+        decide(bashCmd("git"), compileApprovalRules({ default: mode, ask: ["bash.cmd=git"] })).verdict,
+      ).toBe("ask");
+      expect(
+        decide(bashCmd("git"), compileApprovalRules({ default: mode, allow: ["bash.cmd=git"] })).verdict,
+      ).toBe("allow");
+    }
+  });
+
+  it("a tool-level ask rule asks the whole tool, in every mode", () => {
+    for (const mode of ["allow", "ask", "deny"] as const) {
+      const d = decide(bashCmd("git"), compileApprovalRules({ default: mode, ask: ["bash"] }));
+      expect(d.verdict, mode).toBe("ask");
+      expect(d.matched).toEqual(["bash"]);
+      expect(d.matchedRules?.[0]?.source).toBe("userGate.ask");
+    }
+    // A tool-level ask does not leak to another tool, and deny still wins.
+    // (allow mode: an UNCOVERED read runs on the mode default -- a leaked ask
+    // rule would have held it at the prompt.)
+    expect(
+      decide(call("read", [{ param: "paths", value: "/ws/a" }]), compileApprovalRules({ default: "allow", ask: ["bash"] })).verdict,
+    ).toBe("allow");
+    expect(
+      decide(bashCmd("git"), compileApprovalRules({ default: "ask", ask: ["bash"], deny: ["bash.cmd=git"] })).verdict,
+    ).toBe("deny");
+  });
+
+  it("precedence: user deny > user ask > user allow > DANGEROUS > SAFE > default", () => {
+    const git = bashCmd("git");
+    const allThree = compileApprovalRules({
+      default: "ask",
+      allow: ["bash.cmd=git"],
+      ask: ["bash.cmd=git"],
+      deny: ["bash.cmd=git"],
+    });
+    expect(decide(git, allThree).verdict).toBe("deny");
+    const askOverAllow = compileApprovalRules({ default: "ask", allow: ["bash.cmd=git"], ask: ["bash.cmd=git"] });
+    expect(decide(git, askOverAllow).verdict).toBe("ask");
+    // user allow lifts the builtin DANGEROUS verdict (the design's lever:
+    // `allow: ["bash.cmd=rm"]` under allow mode means rm runs with no prompt).
+    const lifted = compileApprovalRules({ default: "allow", allow: ["bash.cmd=rm"] });
+    const d = decide(rm(), lifted);
+    expect(d.verdict).toBe("allow");
+    expect(d.builtin).toBeUndefined();
+    const vetoed = compileApprovalRules({ default: "allow", deny: ["bash.cmd=rm"] });
+    expect(decide(rm(), vetoed).verdict).toBe("deny");
+    // user ask beats the builtin DANGEROUS escalation (ask either way, but
+    // the provenance is the user's rule, not the builtin).
+    const asked = compileApprovalRules({ default: "deny", ask: ["bash.cmd=rm"] });
+    const qa = decide(rm(), asked);
+    expect(qa.verdict).toBe("ask");
+    expect(qa.builtin).toBeUndefined();
+    expect(qa.matched).toEqual(["bash.cmd=rm"]);
+  });
+
+  it("builtin DANGEROUS reaches a BAILED call through the carried argv0 name", () => {
+    // `sudo reboot` bails the triage, but the carry names sudo: the builtin
+    // tier prompts instead of letting an unreadable dangerous line sail past.
+    const bailed = call("bash", [{ param: "cmd", value: "sudo", denyOnly: true }], {
+      bailReason: "'sudo' runs arbitrary programs",
+    });
+    const allowMode = decide(bailed, compileApprovalRules({ default: "allow" }));
+    expect(allowMode.verdict).toBe("ask");
+    expect(allowMode.builtin).toBe("dangerous");
+    // deny mode: the prompt is the escape hatch (the design's deny row).
+    const denyMode = decide(bailed, compileApprovalRules({ default: "deny" }));
+    expect(denyMode.verdict).toBe("ask");
+    expect(denyMode.builtin).toBe("dangerous");
+  });
+
+  it("builtin SAFE outranks the mode's answer for a BAILED line the analyzer vouched for", () => {
+    // `ls $(pwd)` bails the TRIAGE (it refuses expansions) but the SAFE
+    // analyzer parsed the whole line: under ask/deny the SAFE tier allows it.
+    const bailed = call("bash", [{ param: "cmd", value: "ls", denyOnly: true }], {
+      bailReason: "shell expansion ($...)",
+      builtinSafe: true,
+    });
+    expect(decide(bailed, compileApprovalRules({ default: "ask" })).verdict).toBe("allow");
+    const d = decide(bailed, compileApprovalRules({ default: "deny" }));
+    expect(d.verdict).toBe("allow");
+    expect(d.builtin).toBe("safe");
+  });
+
+  it("a bailed call never earns a rule allow from param coverage (triage doctrine holds)", () => {
+    // The node --print pin, kept: a cmd-level allow is consent to run the
+    // program, never to run code the analyzer refused to read.
+    const bailed = call("bash", [{ param: "cmd", value: "node" }], { bailReason: "'node' is running inline code" });
+    const rules = compileApprovalRules({ default: "ask", allow: ["bash.cmd=node"] });
+    expect(decide(bailed, rules).verdict).toBe("ask");
+    // ...and the tool-level allow still rescues it (the human said yes to the
+    // tool itself), exactly as before the matrix.
+    const tool = compileApprovalRules({ default: "ask", allow: ["bash"] });
+    expect(decide(bailed, tool).verdict).toBe("allow");
+  });
+
+  it("the builtin DANGEROUS tier rides shell-family aliasing (every shell door)", () => {
+    const exec = call("exec", [{ param: "cmd", value: "curl" }], { shell: true });
+    const d = decide(exec, compileApprovalRules({ default: "allow" }));
+    expect(d.verdict).toBe("ask");
+    expect(d.builtin).toBe("dangerous");
+    expect(d.matched).toEqual(["bash.cmd=curl"]);
+    expect(d.matchedRules?.[0]?.source).toBe("builtin-dangerous");
+  });
+
+  it("every builtin verdict carries a reason, and asks keep the prompt triad shape", () => {
+    // The triad lives in user-gate; decide()'s contract is that a DANGEROUS
+    // verdict is an ASK (promptable), never a deny (unpromptable).
+    for (const mode of ["allow", "deny"] as const) {
+      const d = decide(rm(), compileApprovalRules({ default: mode }));
+      expect(d.verdict).toBe("ask");
+      expect(d.deniedBy).toBeUndefined();
+      expect(d.reasons.length).toBeGreaterThan(0);
+      expect(d.reasons[0]).toContain("built-in dangerous");
+    }
+    const s = decide(safeLs(), compileApprovalRules({ default: "deny" }));
+    expect(s.verdict).toBe("allow");
+    expect(s.reasons[0]).toContain("built-in safe");
   });
 });
 
@@ -575,34 +746,55 @@ describe("provenance (item 9: every verdict names its owner)", () => {
     const rules = compileApprovalRules({
       default: "ask",
       allow: ["bash.cmd=git"],
+      ask: ["bash.cmd=make"],
       deny: ["bash.cmd=rm", "bash.cmd=mytool"],
     });
     expect(rules.allow[0]?.source).toBe("userGate.allow");
-    expect(rules.deny[0]?.source).toBe("shipped-default");
+    expect(rules.ask[0]?.source).toBe("userGate.ask");
+    // Every user deny entry is the user's own: the shipped six moved to the
+    // builtin DANGEROUS tier, which prompts instead of blocking.
+    expect(rules.deny[0]?.source).toBe("userGate.deny");
     expect(rules.deny[1]?.source).toBe("userGate.deny");
   });
 
-  it("SHIPPED_DENY_RULES mirrors the userGate.deny schema default in extension.json", () => {
-    const extPath = new URL("../../../src/extensions/user-gate/extension.json", import.meta.url);
-    const ext = JSON.parse(readFileSync(extPath, "utf8"));
-    const schemaDefault = ext.configSchema.userGate.properties.deny.default as string[];
-    expect([...SHIPPED_DENY_RULES]).toEqual(schemaDefault);
+  it("the builtin DANGEROUS tier is the shipped six, and the userGate.deny schema default is empty (builtins never deny)", () => {
+    expect([...BUILT_IN_DANGEROUS]).toEqual([
+      "bash.cmd=rm",
+      "bash.cmd=curl",
+      "bash.cmd=wget",
+      "bash.cmd=nc",
+      "bash.cmd=sudo",
+      "bash.cmd=dd",
+    ]);
+    const ext = JSON.parse(
+      readFileSync(new URL("../../../src/extensions/user-gate/extension.json", import.meta.url), "utf8"),
+    );
+    // Coherence, not equality: the six are a BUILTIN tier that escalates to
+    // ask, so the user deny list -- which blocks with no prompt -- must ship
+    // empty. A user who wants the old hard veto writes it themselves.
+    expect(ext.configSchema.userGate.properties.deny.default).toEqual([]);
+    // The mode matrix's third list exists in the schema too (stage 2 fills
+    // the rule-set loader; the shape is settled here).
+    expect(ext.configSchema.userGate.properties.ask.default).toEqual([]);
   });
 
-  it("decide hands back the matched rule objects, shipped list included", () => {
+  it("decide hands back the matched rule objects, builtin tier included", () => {
     const rm = call("bash", [{ param: "cmd", value: "rm" }]);
-    // The shipped six (as production passes them): provenance says "shipped-default".
-    const shipped = compileApprovalRules({ default: "allow", deny: [...SHIPPED_DENY_RULES] });
-    const d = decide(rm, shipped);
+    // A user-written deny of the shipped name still BLOCKS, and provenance
+    // names the user's list (the builtin tier never lands in userGate.deny).
+    const vetoed = compileApprovalRules({ default: "allow", deny: [...BUILT_IN_DANGEROUS] });
+    const d = decide(rm, vetoed);
     expect(d.verdict).toBe("deny");
     expect(d.matched).toEqual(["bash.cmd=rm"]);
-    expect(d.matchedRules?.[0]).toMatchObject({ raw: "bash.cmd=rm", source: "shipped-default" });
+    expect(d.matchedRules?.[0]).toMatchObject({ raw: "bash.cmd=rm", source: "userGate.deny" });
     // An allow names its config layer.
     const a = decide(rm, compileApprovalRules({ default: "ask", allow: ["bash.cmd=rm"] }));
     expect(a.verdict).toBe("allow");
     expect(a.matchedRules?.[0]?.source).toBe("userGate.allow");
-    // A posture allow came from no rule.
-    const p = decide(rm, compileApprovalRules({ default: "allow" }));
+    // A mode-default allow came from no rule (a NON-dangerous command: in
+    // allow mode the builtin DANGEROUS tier holds `rm` up to ask).
+    const p = decide(call("bash", [{ param: "cmd", value: "git" }]), compileApprovalRules({ default: "allow" }));
+    expect(p.verdict).toBe("allow");
     expect(p.matchedRules).toBeUndefined();
   });
 
@@ -683,12 +875,12 @@ describe("shell-vocabulary aliasing (every shell door shares bash's rule space)"
   const shellCall = (tool: string, targets: ApprovalTarget[]) =>
     call(tool, targets, { shell: true });
 
-  it("the shipped bash.cmd denies reach a shell sibling's cmd target", () => {
-    const shipped = compileApprovalRules({ default: "allow", deny: [...SHIPPED_DENY_RULES] });
-    const d = decide(shellCall("exec", [{ param: "cmd", value: "rm" }]), shipped);
+  it("a bash.cmd deny reaches a shell sibling's cmd target", () => {
+    const vetoed = compileApprovalRules({ default: "allow", deny: [...BUILT_IN_DANGEROUS] });
+    const d = decide(shellCall("exec", [{ param: "cmd", value: "rm" }]), vetoed);
     expect(d.verdict).toBe("deny");
     expect(d.matched).toEqual(["bash.cmd=rm"]);
-    expect(d.matchedRules?.[0]?.source).toBe("shipped-default");
+    expect(d.matchedRules?.[0]?.source).toBe("userGate.deny");
   });
 
   it("an allow on the anchor admits the sibling for every shell-vocabulary param", () => {
@@ -727,10 +919,13 @@ describe("shell-vocabulary aliasing (every shell door shares bash's rule space)"
     // allow exec.cmd=git: bash's own call is NOT covered (no leak upward).
     const bash = decide(call("bash", [{ param: "cmd", value: "git" }]), compileApprovalRules({ default: "ask", allow: ["exec.cmd=git"] }));
     expect(bash.verdict).toBe("ask");
-    // deny mcp__x__run.cmd=rm: an exec call runs (the rule means its tool).
+    // deny mcp__x__run.cmd=git: an exec call runs (the rule means its tool).
+    // (git, not rm: rm is held at ask by the builtin DANGEROUS tier in allow
+    // mode regardless of this rule, which would conflate aliasing with the
+    // matrix -- the matrix has its own tests.)
     const exec = decide(
-      shellCall("exec", [{ param: "cmd", value: "rm" }]),
-      compileApprovalRules({ default: "allow", deny: ["mcp__x__run.cmd=rm"] }),
+      shellCall("exec", [{ param: "cmd", value: "git" }]),
+      compileApprovalRules({ default: "allow", deny: ["mcp__x__run.cmd=git"] }),
     );
     expect(exec.verdict).toBe("allow");
     // Exact-tool rules keep plain glob semantics both ways.

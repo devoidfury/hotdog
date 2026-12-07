@@ -63,8 +63,14 @@ function inlineCodeFlags(cmd: string): string[] | undefined {
   return Object.hasOwn(INLINE_CODE_FLAGS, cmd) ? INLINE_CODE_FLAGS[cmd] : undefined;
 }
 
-/** `find` can execute and delete on its own. */
-const FIND_BAIL_FLAGS = new Set(["-exec", "-execdir", "-ok", "-okdir", "-delete"]);
+/** `find` can execute, delete, and write files on its own: the -fprint*
+ *  family writes its target directly, so a bail is the only honest read
+ *  (the argv door vouches on this set alone -- safe.ts's EXEC_WORDS covers
+ *  the shell-text door separately). */
+const FIND_BAIL_FLAGS = new Set([
+  "-exec", "-execdir", "-ok", "-okdir", "-delete",
+  "-fprint", "-fprint0", "-fprintf", "-fls",
+]);
 
 /**
  * `NAME=value` sitting in command position sets the environment of the program

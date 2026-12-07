@@ -5,7 +5,7 @@
 import { describe, it, expect } from "bun:test";
 import { Workspace } from "@utils/workspace.ts";
 import { extractTargets, suggestRuleLine } from "@utils/approvals/index.ts";
-import { compileApprovalRules, decide, SHIPPED_DENY_RULES } from "@utils/approvals/rules.ts";
+import { compileApprovalRules, decide, BUILT_IN_DANGEROUS } from "@utils/approvals/rules.ts";
 
 const ws = new Workspace("/ws");
 const rules = compileApprovalRules({ default: "ask" });
@@ -229,8 +229,9 @@ describe("codemode (whole-script gate, envelope-keyed memo)", () => {
 });
 
 describe("question tool under the shipped posture (no prompt-about-a-prompt)", () => {
-  // Exactly what the gate boots with today: default "allow" + the shipped deny list.
-  const shipped = compileApprovalRules({ default: "allow", deny: [...SHIPPED_DENY_RULES] });
+  // Exactly what the gate boots with today: default "allow", empty user lists
+  // (the builtin tiers live in decide(), not in the user's config).
+  const shipped = compileApprovalRules({ default: "allow" });
 
   it("allows a question call with no allow rule of its own", () => {
     const q = extract("question", { questions: [{ key: "pick", prompt: "Which one?" }] }, shipped);
@@ -241,7 +242,7 @@ describe("question tool under the shipped posture (no prompt-about-a-prompt)", (
   });
 
   it("exempts `question` only: the work-spawners act, they do not ask", () => {
-    const ask = compileApprovalRules({ default: "ask", deny: [...SHIPPED_DENY_RULES] });
+    const ask = compileApprovalRules({ default: "ask" });
     expect(decide(extract("delegate_task", { task: "do it" }, ask), ask).verdict).toBe("ask");
     expect(decide(extract("handoff", { content: "wrap up" }, ask), ask).verdict).toBe("ask");
     // Under the shipped allow posture the posture answers for them, like every
@@ -482,12 +483,57 @@ describe("shellCall descriptor (overlay > registry > built-in; argv shape)", () 
     expect(evalute.shell).toBeUndefined();
   });
 
-  it("shipped deny reaches the argv door end-to-end (extract -> decide)", () => {
-    const shipped = compileApprovalRules({ default: "allow", deny: [...SHIPPED_DENY_RULES] });
+  it("the argv door rides both deny layers end-to-end (extract -> decide)", () => {
     const call = extract("mcp__argv__run", { program: "/usr/bin/sudo", argv: ["reboot"] }, overlay);
-    const d = decide(call, shipped);
+    // A user-written veto still BLOCKS the argv door (deny beats everything).
+    const vetoed = compileApprovalRules({ default: "allow", deny: [...BUILT_IN_DANGEROUS] });
+    const d = decide(call, vetoed);
     expect(d.verdict).toBe("deny");
     expect(d.matched).toEqual(["bash.cmd=sudo"]);
+    // The builtin DANGEROUS tier reaches the argv door too -- as an ASK
+    // (builtins never deny), named as such.
+    const boot = compileApprovalRules({ default: "allow" });
+    const b = decide(call, boot);
+    expect(b.verdict).toBe("ask");
+    expect(b.builtin).toBe("dangerous");
+    expect(b.matched).toEqual(["bash.cmd=sudo"]);
+  });
+});
+
+describe("builtinSafe extraction (the SAFE tier's input, end to end)", () => {
+  const overlay = compileApprovalRules({
+    default: "ask",
+    shellTools: { "mcp__argv__*": { shape: "argv", commandParam: "program", argsParam: "argv" } },
+  });
+
+  it("text shape: the analyzer vouches for the whole line, and rides bails", () => {
+    const safe = (command: string) => extract("bash", { command }, rules).builtinSafe;
+    expect(safe("ls")).toBe(true);
+    expect(safe("ls > out")).toBe(false); // output redirection: never safe
+    expect(safe("ls | tee out")).toBe(false); // tee is unknown
+    expect(safe("$(ls > out)")).toBe(false); // the substitution writes
+    expect(safe("git status")).toBe(false); // unknown command
+    // The SAFE claim is the ANALYZER's, not triage's: `ls $(pwd)` bails the
+    // triage (it refuses expansions) but the line is provably safe.
+    const bailed = extract("bash", { command: "ls $(pwd)" }, rules);
+    expect(bailed.bailReason).toBeTruthy();
+    expect(bailed.builtinSafe).toBe(true);
+  });
+
+  it("argv shape: safe bare name, no exec-flag shadow, parse ok", () => {
+    const safe = (program: string, argv: unknown[]) =>
+      extract("mcp__argv__run", { program, argv }, overlay).builtinSafe;
+    expect(safe("ls", ["-la"])).toBe(true);
+    expect(safe("rm", ["-rf", "x"])).toBe(false); // not a safe name
+    expect(safe("/tmp/ls", [])).toBe(false); // path-shaped: a planted binary
+    expect(safe("ls", ["--rcfile=evil"])).toBe(false); // exec-flag shadow on a safe name
+    expect(safe("find", [".", "-exec", "rm", "{}", ";"])).toBe(false); // the parse bails
+    expect(safe("find", [".", "-fprint", "/tmp/x"])).toBe(false); // the parse bails: -fprint* writes
+    expect(safe("tree", ["-o", "/tmp/x"])).toBe(false); // the name left the set
+  });
+
+  it("non-shell calls carry no SAFE claim at all", () => {
+    expect(extract("read", { paths: ["src/a.ts"] }, rules).builtinSafe).toBeUndefined();
   });
 });
 

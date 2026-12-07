@@ -19,12 +19,15 @@
 // resolved absolute path and the workspace-relative form. Everything else matches
 // as a plain`*` / `?` glob over the value.
 //
-// Precedence: deny rules > allow rules > userGate.default, where default is:
-// - "ask" (interactive mode),
-// - "allow" (permissive),
-// - "deny" (allowlist-only).
+// Precedence (most explicit first): user deny > user ask > user allow >
+// builtin DANGEROUS > builtin SAFE > the mode default (userGate.default). The
+// mode picks the default; the user supplies the other two as lists. Builtins
+// NEVER deny -- they escalate to ask or relax to allow -- and user config always
+// beats them. Full matrix on decide().
 //
-// A deny is never prompted and cannot be overridden from a prompt.
+// A USER deny is never prompted and cannot be overridden from a prompt. A user
+// ask rule is the opposite: it is an escalation, and every ask carries the
+// prompt triad.
 //
 // This layer is convenience triage for honest mistakes. It is NOT an enforcement boundary --
 // quoting tricks exist, and nothing below it enforces any more (see docs/postmortems/sysbox.md).
@@ -99,6 +102,12 @@ export interface ApprovalCall {
    * Set by extractTargets for both shapes, bails included.
    */
   shell?: boolean;
+  /**
+   * The built-in SAFE tier's verdict over the WHOLE command line (safe.ts).
+   * Set by extractTargets for shell calls only; hand-built calls omit it, which
+   * is "no SAFE claim", never "safe".
+   */
+  builtinSafe?: boolean;
 }
 
 export interface ApprovalRule {
@@ -109,14 +118,21 @@ export interface ApprovalRule {
   param: string | null;
   /** null for a tool-level rule. */
   valueGlob: string | null;
-  /** Origin list ("userGate.allow" | "userGate.deny" | "shipped-default"),
-   *  set by compileApprovalRules so verdicts can name their owner. */
+  /** Origin list ("userGate.allow" | "userGate.ask" | "userGate.deny" |
+   *  "builtin-dangerous"), set by compileApprovalRules so verdicts can name
+   *  their owner. */
   source?: string;
 }
 
-/** Built-in deny list; mirrors the `userGate.deny` schema default in
- *  extension.json (pinned equal by tests/utils/approvals/rules.test.ts). */
-export const SHIPPED_DENY_RULES: readonly string[] = [
+/** Built-in DANGEROUS tier: the shipped six, carried over as-is (the design
+ *  notes they are one lumped category -- destructive rm/dd, fetching
+ *  curl/wget/nc, escalating sudo -- and worth revisiting). BUILTINS NEVER
+ *  DENY: these ESCALATE TO ASK, the prompt being the escape hatch that keeps a
+ *  power user from editing config just to run `rm`. They are NOT a user deny
+ *  list: the `userGate.deny` schema default is empty, and a user who wants a
+ *  hard veto writes one themselves. Coherence with that schema default is
+ *  pinned by tests/utils/approvals/rules.test.ts. */
+export const BUILT_IN_DANGEROUS: readonly string[] = [
   "bash.cmd=rm",
   "bash.cmd=curl",
   "bash.cmd=wget",
@@ -124,6 +140,13 @@ export const SHIPPED_DENY_RULES: readonly string[] = [
   "bash.cmd=sudo",
   "bash.cmd=dd",
 ];
+
+/** The same entries compiled once: well-formed by construction, so a parse
+ *  fault here is a code bug that should crash the load, not a config error. */
+const BUILT_IN_DANGEROUS_RULES: ApprovalRule[] = BUILT_IN_DANGEROUS.map((entry) => ({
+  ...parseRule(entry),
+  source: "builtin-dangerous",
+}));
 
 /** Tools whose only effect is reaching the human -- gating them is a
  *  prompt-about-a-prompt. decide() allows these before the unrecognized-ask
@@ -165,6 +188,9 @@ export interface ApprovalRules {
    */
   execEnvVars: ReadonlySet<string>;
   allow: ApprovalRule[];
+  /** userGate.ask: the escalation list. A match here prompts regardless of
+   *  mode (user ask outranks user allow and every builtin). */
+  ask: ApprovalRule[];
   deny: ApprovalRule[];
 }
 
@@ -173,7 +199,7 @@ export interface ApprovalDecision {
   /** Raw rule entries that matched. */
   matched: string[];
   /** The compiled rules behind `matched` (same order, deduped by raw), for
-   *  provenance ("bash.cmd=rm (shipped-default)"). Absent when no rule spoke.
+   *  provenance ("bash.cmd=rm (builtin-dangerous)"). Absent when no rule spoke.
    *  Additive: existing consumers read `matched`/`reasons` only. */
   matchedRules?: ApprovalRule[];
   /** Human/model-readable lines -- the block text is built from these. */
@@ -181,6 +207,9 @@ export interface ApprovalDecision {
   /** On a deny: whether a deny rule said so (no in-session remedy) or the
    * default did (the allow-list line is the fix, so it is worth printing). */
   deniedBy?: "rule" | "default";
+  /** Which builtin tier vouched: "dangerous" (an ask whose `matched` carries
+   *  the rule lines) or "safe" (no rule object exists, hence the marker). */
+  builtin?: "safe" | "dangerous";
 }
 
 /** The raw `userGate` config shape (defaults live in extension.json). */
@@ -196,6 +225,8 @@ export interface UserGateConfig {
    *  exact, case-sensitive names; validated at compile. */
   execEnvVars?: string[];
   allow?: string[];
+  /** Rules that escalate a call to a prompt regardless of mode. */
+  ask?: string[];
   deny?: string[];
 }
 
@@ -255,7 +286,7 @@ export function parseRule(entry: string): ApprovalRule {
   return { raw, toolGlob: lhs.slice(0, dot), param: lhs.slice(dot + 1), valueGlob };
 }
 
-function asRuleList(value: unknown, key: "allow" | "deny"): unknown[] {
+function asRuleList(value: unknown, key: "allow" | "ask" | "deny"): unknown[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) {
     throw new ConfigError(`userGate.${key} must be an array of rule strings`);
@@ -355,11 +386,10 @@ export function compileApprovalRules(cfg: ResolvedUserGateConfig): ApprovalRules
     shellTools,
     execEnvVars: compileExecEnvVars(cfg.execEnvVars),
     allow: asRuleList(cfg.allow, "allow").map((e) => withSource(parseRule(e as string), "userGate.allow")),
-    // An entry equal to a shipped rule is labelled shipped-default either way.
-    deny: asRuleList(cfg.deny, "deny").map((e) => {
-      const rule = parseRule(e as string);
-      return withSource(rule, SHIPPED_DENY_RULES.includes(rule.raw) ? "shipped-default" : "userGate.deny");
-    }),
+    ask: asRuleList(cfg.ask, "ask").map((e) => withSource(parseRule(e as string), "userGate.ask")),
+    // Every user deny entry is the user's own: the shipped six moved to the
+    // builtin tier, which prompts instead of blocking.
+    deny: asRuleList(cfg.deny, "deny").map((e) => withSource(parseRule(e as string), "userGate.deny")),
   };
 }
 
@@ -415,46 +445,59 @@ function ruleCoversTool(rule: ApprovalRule, call: ApprovalCall): boolean {
 }
 
 /**
- * deny > allow > default.
+ * The mode matrix, most explicit first:
+ *
+ *   user deny > user ask > user allow > builtin DANGEROUS (ask)
+ *            > builtin SAFE (allow) > the mode default (userGate.default).
+ *
+ * The mode picks a default verdict; the user supplies the other two as
+ * explicit lists, so no list is ever redundant with the default:
+ *
+ * | mode  | unmatched | user allow | user ask | user deny | builtin SAFE | builtin DANGEROUS |
+ * |-------|-----------|------------|----------|-----------|--------------|-------------------|
+ * | allow | allow     | lifts      | prompts  | blocks    | inert        | ask               |
+ * | ask   | ask       | allows     | redundant| blocks    | allow        | inert             |
+ * | deny  | deny      | allows     | prompts  | redundant| allow        | ask               |
+ *
+ * INVARIANT: builtins never deny. `allow: ["bash.cmd=rm"]` under allow mode is
+ * the lever that lifts a builtin ask -- user config always beats builtins.
  *
  * Shell-family aliasing rides the tool-match (see ruleCoversTool): a
- * bash-anchored PARAM rule over shell vocab decides EVERY shell call.
+ * bash-anchored PARAM rule over shell vocab decides EVERY shell call -- user
+ * rules and the builtin DANGEROUS tier alike.
  *
  * - a tool-level deny (`deny: ["bash"]`) blocks the whole call, no parse needed;
- * - a param deny that matches any target blocks, whatever else matches; bailed calls
- *   carry their analyzed argv0 names (bash triage), so deny reaches those too;
- * The posture then decides, and the three of them are three different promises:
- *
- * - **"allow"**: deny, then run. Nothing else withholds a call -- not a bail, not
- *   an unrecognized tool, not `bailOnToolAllow` model-authored code, not a flag-value
- *   shadow. The deny list is the whole mediation surface of the gate in this posture.
- * - **"ask"**: the allow list is the capability list; everything it does not cover
- *   prompts, and anything the layer could not read prompts too (a bail, an
- *   unrecognized tool, model-authored code that no PARAM rule names).
- * - **"deny"**: the allow list is the capability list; everything else blocks without
- *   a prompt, including the unreadable calls -- unverifiable is not allowed.
- *
- * Inside "ask"/"deny" the details are:
- *
- * - a tool-level allow (`allow: ["bash"]`) allows the whole call, even a command the parser refused 
- *   to analyze (the human said yes to the tool) -- UNLESS the call carries `bailOnToolAllow`
- *   (a tool-level grant never covered model-authored code) or a flag-carrier shadow (below);
- * - flag-value demotion: an allow earned by tool/cmd-level rules ALONE steps back to ask when the
- *   call carries an EXEC shadow (`-c`, `--rcfile=x`, `-exec`, tar's `-x*`, `LD_PRELOAD=`) -- the
- *   flag/assignment's value picks what runs or writes ("flag value cannot be verified"). Glued
- *   DATA flags (`--color=auto`) are not shadows: their values are data, and path-shaped ones carry
- *   their own required path target anyway. Param allows that name paths keep the allow;
- *   a default-posture allow is not a rule and is not demoted;
- * - conversational tools (`question`) allow before the unrecognized-ask branch: no side-effect surface;
- * - otherwise every non-denyOnly target needs an allow, and leftovers fall to the posture above.
+ * - a param deny/ask that matches ANY target decides, whatever else matches;
+ *   bailed calls carry their analyzed argv0 names (bash triage), so deny, ask
+ *   and DANGEROUS reach those too;
+ * - a tool-level allow (`allow: ["bash"]`) allows the whole call, even a command
+ *   the parser refused to analyze (the human said yes to the tool) -- UNLESS the
+ *   call carries `bailOnToolAllow` (a tool-level grant never covered
+ *   model-authored code) or a flag-carrier shadow (below);
+ * - flag-value demotion: an allow earned by tool/cmd-level rules ALONE steps back
+ *   to ask when the call carries an EXEC shadow (`-c`, `--rcfile=x`, `-exec`,
+ *   tar's `-x*`, `LD_PRELOAD=`) -- the flag/assignment's value picks what runs or
+ *   writes ("flag value cannot be verified"). Glued DATA flags (`--color=auto`)
+ *   are not shadows. Param allows that name paths keep the allow; a
+ *   default-posture allow is not a rule and is not demoted;
+ * - param coverage (every non-denyOnly target covered by allow rules) applies to
+ *   CLEAN parses only: a bailed call never earns a rule allow from coverage --
+ *   it falls to the builtin tiers, then to the mode's answer for unreadable
+ *   calls (ask prompts what could not be read; deny blocks it);
+ * - the builtin SAFE tier vouches for the WHOLE line (call.builtinSafe, from
+ *   safe.ts) and outranks the mode's answer for unreadable calls: a line the
+ *   analyzer parsed and vouched for is allowed even where triage bailed;
+ * - conversational tools (`question`) allow before the unrecognized-ask branch:
+ *   no side-effect surface;
+ * - otherwise every non-denyOnly target needs an allow, and leftovers fall to
+ *   the mode default.
  */
 export function decide(call: ApprovalCall, rules: ApprovalRules): ApprovalDecision {
   const forTool = (list: ApprovalRule[]) => list.filter((r) => ruleCoversTool(r, call));
-  // "allow" is a posture, not a fallback: whoever picked it said the deny list is
-  // the only thing that should hold a call. Every withhold below (a bail, a
-  // flag-value shadow, model-authored code, an unrecognized tool) exists to stop
-  // an ask/deny config from over-reading a rule; none of them outvotes an
-  // explicit trust posture.
+  // "allow" is a mode whose DEFAULT is allow: every withhold below exists to
+  // stop an ask/deny config from over-reading a rule, and none of them
+  // outvotes the mode default. The builtin DANGEROUS tier is the exception
+  // that DOES hold a call in this mode -- but only up to ask, never deny.
   const postureAllows = rules.default === "allow";
 
   const denyTool = forTool(rules.deny).find((r) => r.param === null);
@@ -480,6 +523,30 @@ export function decide(call: ApprovalCall, rules: ApprovalRules): ApprovalDecisi
       matched: hitRules.map((r) => r.raw),
       matchedRules: hitRules,
       reasons: deniedHits.map((h) => `${h.t.param} '${h.t.value}' matches the deny rule '${h.rule.raw}'`),
+    };
+  }
+
+  // User ask: the escalation list. Every ask carries the prompt triad.
+  const askTool = forTool(rules.ask).find((r) => r.param === null);
+  if (askTool) {
+    return {
+      verdict: "ask",
+      matched: [askTool.raw],
+      matchedRules: [askTool],
+      reasons: [`tool '${call.tool}' is asked by the userGate rule '${askTool.raw}'`],
+    };
+  }
+  const askRules = forTool(rules.ask).filter((r) => r.param !== null);
+  const askHits = askRules.flatMap((rule) =>
+    call.targets.filter((t) => targetMatches(rule, t)).map((t) => ({ rule, t })),
+  );
+  if (askHits.length > 0) {
+    const hitRules = uniqRules(askHits.map((h) => h.rule));
+    return {
+      verdict: "ask",
+      matched: hitRules.map((r) => r.raw),
+      matchedRules: hitRules,
+      reasons: askHits.map((h) => `${h.t.param} '${h.t.value}' matches the ask rule '${h.rule.raw}'`),
     };
   }
 
@@ -510,23 +577,8 @@ export function decide(call: ApprovalCall, rules: ApprovalRules): ApprovalDecisi
     };
   }
 
-  if (call.bailReason && !postureAllows) {
-    // Under "ask" the human is told what could not be read; under an allowlist,
-    // "could not verify" is not "allowed" at all.
-    return rules.default === "deny"
-      ? {
-          verdict: "deny",
-          deniedBy: "default",
-          matched: [],
-          reasons: [`could not verify the call (${call.bailReason}) and userGate.default is "deny"`],
-        }
-      : {
-          verdict: "ask",
-          matched: [],
-          reasons: [`could not analyze the call safely: ${call.bailReason}`],
-        };
-  }
-
+  // Computed for every path: the tail below reports the fold, while the allow
+  // branch below is gated on a clean parse.
   const allowRules = forTool(rules.allow).filter((r) => r.param !== null);
   const unmatched = call.targets.filter(
     (t) => !t.denyOnly && !allowRules.some((r) => targetMatches(r, t)),
@@ -535,7 +587,7 @@ export function decide(call: ApprovalCall, rules: ApprovalRules): ApprovalDecisi
   const matched = covering.map((r) => r.raw);
   const provenance = covering.length > 0 ? covering : undefined;
 
-  if (unmatched.length === 0 && call.targets.length > 0) {
+  if (!call.bailReason && unmatched.length === 0 && call.targets.length > 0) {
     const shadow = flagShadowTarget(call);
     if (shadow && !postureAllows && covering.every((r) => r.param === null || r.param === "cmd")) {
       // Only tool/cmd rules covered it, and the call hides a flag value --
@@ -559,6 +611,59 @@ export function decide(call: ApprovalCall, rules: ApprovalRules): ApprovalDecisi
             // runs no program): nothing here ever needed a rule.
             [`no target in this call demands an allow rule`],
     };
+  }
+
+  // Inert in ask mode, where the mode default already prompts. This also
+  // matches the carried argv0 names of BAILED calls: the carry is what makes
+  // `sudo reboot` prompt instead of sailing past an analyzer that refused to
+  // read it.
+  if (rules.default !== "ask") {
+    const dangerHits = BUILT_IN_DANGEROUS_RULES.flatMap((rule) =>
+      call.targets.filter((t) => targetMatches(rule, t)).map((t) => ({ rule, t })),
+    );
+    if (dangerHits.length > 0) {
+      const hitRules = uniqRules(dangerHits.map((h) => h.rule));
+      return {
+        verdict: "ask",
+        builtin: "dangerous",
+        matched: hitRules.map((r) => r.raw),
+        matchedRules: hitRules,
+        reasons: dangerHits.map(
+          (h) =>
+            `${h.t.param} '${h.t.value}' is a built-in dangerous command: it prompts before it runs (builtins never deny)`,
+        ),
+      };
+    }
+  }
+
+  // Inert in allow mode. The analyzer vouched for the WHOLE line, so this
+  // outranks the mode's answer for unreadable calls too: `ls $(pwd)` is safe
+  // even where triage bailed on the expansion.
+  if (rules.default !== "allow" && call.builtinSafe === true) {
+    return {
+      verdict: "allow",
+      builtin: "safe",
+      matched: [],
+      reasons: ["the whole command line is built-in safe: read-only commands, no output redirection"],
+    };
+  }
+
+  // The mode's answer for unreadable calls. Under "ask" the human is told what
+  // could not be read; under an allowlist, "could not verify" is not "allowed"
+  // at all.
+  if (call.bailReason && !postureAllows) {
+    return rules.default === "deny"
+      ? {
+          verdict: "deny",
+          deniedBy: "default",
+          matched: [],
+          reasons: [`could not verify the call (${call.bailReason}) and userGate.default is "deny"`],
+        }
+      : {
+          verdict: "ask",
+          matched: [],
+          reasons: [`could not analyze the call safely: ${call.bailReason}`],
+        };
   }
 
   // Either nothing needed covering (no targets at all) or something was left over:

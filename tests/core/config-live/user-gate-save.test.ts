@@ -90,7 +90,7 @@ describe("user-gate allow-and-save: the write lands and goes live", () => {
     });
     try {
       const action = await withShadowEnvCleared(() =>
-        gate(call("ls -la", { answer: "allow and save rule", asked, emitted })),
+        gate(call("make", { answer: "allow and save rule", asked, emitted })),
       );
       expect(action).toBeUndefined(); // allowed, no verdict adopted
     } finally {
@@ -109,7 +109,7 @@ describe("user-gate allow-and-save: the write lands and goes live", () => {
 
     // The file holds the appended rule, next to the boot one (byte-surgical
     // list append -- the existing element survived).
-    expect(file().userGate.allow).toEqual(["bash.cmd=git", "bash.cmd=ls"]);
+    expect(file().userGate.allow).toEqual(["bash.cmd=git", "bash.cmd=make"]);
 
     // The persisted path was printed for the operator.
     expect(logged.join("\n")).toContain(join(env.dir, "defaults.json"));
@@ -125,27 +125,31 @@ describe("user-gate allow-and-save: the write lands and goes live", () => {
   it("the saved rule -- not the memo -- decides the next call: no seam, still allowed", async () => {
     // No input seam at all: an ask would fail closed here. Silence means the
     // live prepare/apply swap landed and the rule set covers the call.
-    const action = await gate(call("ls -la"));
+    // `make`, not `ls`: under the mode matrix the safe set runs without a
+    // rule at all, so only a command the SAFE tier does NOT vouch for proves
+    // the SAVED RULE is what allows it.
+    const action = await gate(call("make"));
     expect(action).toBeUndefined();
     // And a sibling command the rule does NOT cover still reaches the ask.
-    const action2 = await gate(call("pwd"));
+    const action2 = await gate(call("uptime"));
     expect(action2?.action).toBe("block"); // no seam -> fail-closed on the ask
   });
 
   it("an already-carried entry is never appended twice", async () => {
     const before = readFileSync(join(env.dir, "defaults.json"), "utf-8");
     const res = await withShadowEnvCleared(() =>
-      saveApprovalRule(env.core, ["bash.cmd=ls"]),
+      saveApprovalRule(env.core, ["bash.cmd=git"]),
     );
     expect(res.ok).toBe(true);
     expect(readFileSync(join(env.dir, "defaults.json"), "utf-8")).toBe(before);
   });
 
   it("the unsafe shapes are not offered on a real host (banned argv0, compound)", async () => {
-    // Commands no earlier row covers (a covered command would ALLOW outright
-    // and never reach the prompt): sh is banned-class, and the pipeline stays
-    // uncovered on both segments.
-    for (const command of ["sh run.sh", "cat a.txt | wc -l"]) {
+    // Commands no earlier row covers outright (a covered command would ALLOW
+    // and never reach the prompt): sh is banned-class, and `git status | wc
+    // -l` stays uncovered on the wc segment -- and a compound line never
+    // earns a save offer no matter what it covers.
+    for (const command of ["sh run.sh", "git status | wc -l"]) {
       const asked: Array<Record<string, unknown>> = [];
       const action = await gate(call(command, { answer: "allow once", asked }));
       expect(action).toBeUndefined(); // the call itself rides on (allow once)

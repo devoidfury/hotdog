@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **utils/approvals - SHIPPED_DENY_RULES renamed BUILT_IN_DANGEROUS, no alias.**
+  The shipped six left the user deny list for the builtin DANGEROUS tier
+  (builtins never deny), and the constant followed the semantics. No deprecated
+  re-export: the rename lands inside the unreleased cycle -- the constant was
+  added after the v0.17.1 tag and never shipped in one -- so no published
+  consumer could have imported it, and `./utils/*` (additive within a major)
+  loses nothing it ever promised. The same posture the file-search export pull
+  below used: the changelog records the move, not an alias.
+
 - **cli - a popup reply that lands after an Alt+I flip stays out of the popup.**
   The completer already keyed its provider cache by ignore posture, but the async
   repaint only checked that the typed span still matched: a reply gathered under

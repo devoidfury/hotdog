@@ -9,7 +9,7 @@ import { markAnswersUnanswered } from "@core/context/input.ts";
 import type { CoreContext, HookPayloads } from "@core/extensions/types.ts";
 import { Workspace } from "@utils/workspace.ts";
 import { create as createUserGate, USER_GATE_GRANTS_SERVICE, type UserGateGrantsService } from "@extensions/user-gate/index.ts";
-import { SHIPPED_DENY_RULES, type UserGateConfig } from "@utils/approvals/rules.ts";
+import { type UserGateConfig } from "@utils/approvals/rules.ts";
 import { extractTargets } from "@utils/approvals/index.ts";
 
 // Sequential-run isolation: every enabled create() registers live-config
@@ -569,8 +569,8 @@ describe("prompt queue", () => {
         });
       },
     };
-    const gate1: ToolCallPayload = payload({ input: JSON.stringify({ command: "ls" }), inputOverride: input } as never);
-    const gate2: ToolCallPayload = payload({ input: JSON.stringify({ command: "pwd" }), inputOverride: input } as never);
+    const gate1: ToolCallPayload = payload({ input: JSON.stringify({ command: "git status" }), inputOverride: input } as never);
+    const gate2: ToolCallPayload = payload({ input: JSON.stringify({ command: "git log" }), inputOverride: input } as never);
     const p1 = hooks.runHookPipeline<GateAction, "tool:call">(
       HOOKS.TOOL_CALL,
       gate1,
@@ -1055,8 +1055,10 @@ describe("prompt lanes are per session", () => {
           release.push(() => res({ approve: "allow once" }));
         }),
     };
-    const pA = payload({ agent: { sessionId: "lane-A" }, inputOverride: input, input: JSON.stringify({ command: "ls" }) } as never);
-    const pB = payload({ agent: { sessionId: "lane-B" }, inputOverride: input, input: JSON.stringify({ command: "pwd" }) } as never);
+    // git commands, not ls/pwd: under the mode matrix the safe set runs
+    // without a prompt, and these lanes need calls that DO prompt.
+    const pA = payload({ agent: { sessionId: "lane-A" }, inputOverride: input, input: JSON.stringify({ command: "git status" }) } as never);
+    const pB = payload({ agent: { sessionId: "lane-B" }, inputOverride: input, input: JSON.stringify({ command: "git log" }) } as never);
     const rA = hooks.runHookPipeline<GateAction, "tool:call">(HOOKS.TOOL_CALL, pA, { failOnError: true });
     await new Promise((r) => setTimeout(r, 10));
     const rB = hooks.runHookPipeline<GateAction, "tool:call">(HOOKS.TOOL_CALL, pB, { failOnError: true });
@@ -1264,9 +1266,12 @@ describe("interrupted is not denied", () => {
 // ── gate rework: item 11 (enabled:false is fully inert) ─────────────────────
 
 describe("enabled:false is fully inert", () => {
-  it("registers nothing: shipped vetoes run unasked, no prompt, no verdict", async () => {
+  it("registers nothing: even a built-in dangerous command runs unasked, no prompt, no verdict", async () => {
+    // The built-in DANGEROUS tier lives in decide(), which only the gate's
+    // own hook runs: an OFF gate loads no hooks, so `rm` runs with nothing
+    // holding it -- not even the tier that prompts it when the gate is ON.
     const { input, asked } = answerWith("allow once");
-    const cfg: UserGateConfig = { enabled: false, default: "allow", deny: [...SHIPPED_DENY_RULES] };
+    const cfg: UserGateConfig = { enabled: false, default: "allow" };
     const rm = await run(cfg, payload({ input: JSON.stringify({ command: "rm -rf /tmp/x" }), inputOverride: input } as never));
     expect(rm.action).toBeUndefined();
     expect(asked).toHaveLength(0);
@@ -1284,15 +1289,92 @@ describe("enabled:false is fully inert", () => {
 });
 
 describe("deny reaches a bailed call (gate ON)", () => {
-  it("sudo bails the analyzer; the carried argv0 still hits bash.cmd=sudo", async () => {
+  it("sudo bails the analyzer; the carried argv0 still hits a user deny", async () => {
     const { input, asked } = answerWith("allow once");
     const r = await run(
-      { enabled: true, default: "allow", deny: [...SHIPPED_DENY_RULES] },
+      { enabled: true, default: "allow", deny: ["bash.cmd=sudo"] },
       payload({ input: JSON.stringify({ command: "sudo reboot" }), inputOverride: input } as never),
     );
     expect(r.action).toBe("block");
     expect(r.result).toContain("bash.cmd=sudo");
     expect(asked).toHaveLength(0);
+  });
+});
+
+describe("the builtin tiers at the gate (stage 1: mode-relative rulesets)", () => {
+  it("a built-in dangerous command PROMPTS under the shipped defaults (allow mode, empty user lists)", async () => {
+    const emitted: Array<{ type: string; data: unknown }> = [];
+    const { input, asked } = answerWith("allow once");
+    const p = payload({
+      input: JSON.stringify({ command: "rm -rf /tmp/x" }),
+      inputOverride: input,
+      agent: { sessionId: "s", emitOutput: (t: string, d: unknown) => emitted.push({ type: t, data: d }) },
+    } as never);
+    const r = await run({ enabled: true, default: "allow" }, p);
+    // The flagship change: rm is no longer hard-blocked by a shipped deny
+    // list -- the builtin DANGEROUS tier escalates it to one prompt, and
+    // "allow once" runs it (builtins never deny; the prompt is the escape
+    // hatch). The verdict journal names the tier.
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain("built-in dangerous");
+    expect(r.action).toBeUndefined();
+    const verdict = emitted.map((e) => e.data).find((d) => (d as Record<string, unknown>).provenance !== undefined) as
+      | Record<string, unknown>
+      | undefined;
+    expect(String(verdict?.provenance)).toContain("bash.cmd=rm (builtin-dangerous)");
+  });
+
+  it("a user allow rule lifts the builtin verdict: rm runs with no prompt", async () => {
+    const { input, asked } = answerWith("allow once");
+    // `rm build`: a bare word leaves no required path target, so the allow
+    // rule covers the whole call (the design's lever, end to end).
+    const r = await run(
+      { enabled: true, default: "allow", allow: ["bash.cmd=rm"] },
+      payload({ input: JSON.stringify({ command: "rm build" }), inputOverride: input } as never),
+    );
+    expect(r.action).toBeUndefined();
+    expect(asked).toHaveLength(0);
+  });
+
+  it("a user deny rule still blocks over the builtin tier (no prompt)", async () => {
+    let asked = 0;
+    const input = {
+      isInteractive: () => true,
+      collectAnswers: () => {
+        asked++;
+        return { approve: "allow once" };
+      },
+    };
+    const r = await run(
+      { enabled: true, default: "allow", deny: ["bash.cmd=rm"] },
+      payload({ input: JSON.stringify({ command: "rm -rf /tmp/x" }), inputOverride: input } as never),
+    );
+    expect(r.action).toBe("block");
+    expect(asked).toBe(0);
+    expect(r.result).toContain("cannot be overridden");
+  });
+
+  it("a built-in safe command runs under deny mode with no prompt", async () => {
+    const { input, asked } = answerWith("allow once");
+    const r = await run(
+      { enabled: true, default: "deny" },
+      payload({ input: JSON.stringify({ command: "ls -la" }), inputOverride: input } as never),
+    );
+    expect(r.action).toBeUndefined();
+    expect(asked).toHaveLength(0);
+  });
+
+  it("a safe NAME with an output redirection is not safe: deny mode blocks it", async () => {
+    const { input, asked } = answerWith("allow once");
+    const r = await run(
+      { enabled: true, default: "deny" },
+      payload({ input: JSON.stringify({ command: "ls > out" }), inputOverride: input } as never),
+    );
+    // `ls > out` writes: the SAFE analyzer disqualifies the line, so the
+    // deny-mode default answers (the block text carries the fix line).
+    expect(r.action).toBe("block");
+    expect(asked).toHaveLength(0);
+    expect(r.result).toContain("userGate.default is \"deny\"");
   });
 });
 

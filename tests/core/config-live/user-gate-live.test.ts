@@ -62,6 +62,10 @@ const gateSeed = () => ({
     enabled: true,
     default: "ask",
     allow: ["bash.cmd=git"],
+    // One ask element so the ask row below can rewrite it element-wise (the
+    // file gate refuses an element write into an absent/empty array); `make`
+    // is a command no other row calls, so the boot posture is untouched.
+    ask: ["bash.cmd=make"],
     deny: ["bash.cmd=rm"],
     shellTools: {},
     // Explicit and minimal: the shadow row below rewrites element 0, and a
@@ -265,7 +269,7 @@ describe("user-gate live: the swap reaches the rules the next call is decided by
     // rewritten keeps the counts and says exactly that.
     expect(audit).toContain("same shape, rule contents changed");
     expect(audit).toContain(
-      "default=ask, 1 allow, 1 deny, 0 tool patterns, 0 shell patterns, 1 env shadow",
+      "default=ask, 1 allow, 1 ask, 1 deny, 0 tool patterns, 0 shell patterns, 1 env shadow",
     );
     expect(audit).toContain("in-memory session grants survive the swap");
     expect(audit).not.toContain("bash.cmd=");
@@ -278,6 +282,36 @@ describe("user-gate live: the swap reaches the rules the next call is decided by
     expect(backAudit).toContain("userGate: approval rules recompiled");
     // No session rode this write (a direct caller), and the line claims none.
     expect(backAudit).not.toContain("written by session");
+  });
+
+  it("an ask element write flips the next gated call: ask is a rule field", async () => {
+    // The ask list joined ruleFieldsMoved's projection with the new list; this
+    // row is its pin -- delete the field from the projection and the write
+    // below recompiles nothing, so the verdict never moves and the row fails.
+    expect((await verdict(gitStatus())).blocked).toBe(false); // control: the boot allow rule
+
+    const swap = await write("userGate.ask[0]", { value: "bash.cmd=git" }, "panel-gate-ask");
+    expect(swap.res.ok, swap.res.ok ? "" : swap.res.error).toBe(true);
+    expect(file()).toContain("bash.cmd=git");
+
+    // ask outranks allow: the call the boot allow rule let through now prompts,
+    // and a headless prompt is a block that says why.
+    const after = await verdict(gitStatus());
+    expect(after.blocked).toBe(true);
+    expect(after.text).toContain("no interactive UI to approve bash");
+
+    // The recompile fired -- the audit line is its proof -- and the compiled
+    // set carries the ask rule the write landed.
+    const audit = userGateLines(swap.notices)[0];
+    expect(audit, `the swap logged an audit line: ${JSON.stringify(swap.notices)}`).toBeDefined();
+    expect(audit).toContain("userGate: approval rules recompiled");
+    expect(audit).toContain("1 ask");
+
+    // Back through the same transaction: `make` is ask-covered again and the
+    // boot allow rule lets `git` through once more.
+    const back = await write("userGate.ask[0]", { value: "bash.cmd=make" });
+    expect(back.res.ok, back.res.ok ? "" : back.res.error).toBe(true);
+    expect((await verdict(gitStatus())).blocked).toBe(false);
   });
 
   it("a scalar rule field is attested live and reaches the gate on the next call", async () => {

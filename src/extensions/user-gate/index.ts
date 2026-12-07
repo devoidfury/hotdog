@@ -322,9 +322,13 @@ function cancelTurn(agent: unknown): void {
   }
 }
 
-/** Who said so, for the verdict log: "bash.cmd=rm (shipped-default)", a list
- *  of matched rules, or the posture. Reads decide()'s provenance return. */
+/** Who said so, for the verdict log: "bash.cmd=rm (builtin-dangerous)", a
+ *  list of matched rules, a builtin tier, or the posture. Reads decide()'s
+ *  provenance return. */
 function provenanceOf(decision: ApprovalDecision, rules: ApprovalRules): string {
+  // The SAFE tier vouches for a whole line, not a rule object: the marker is
+  // the provenance. DANGEROUS carries its rule lines through matchedRules.
+  if (decision.builtin === "safe") return "builtin safe";
   const hits = decision.matchedRules ?? [];
   if (hits.length > 0) return hits.map((r) => `${r.raw}${r.source ? ` (${r.source})` : ""}`).join(", ");
   return `posture default "${rules.default}"`;
@@ -514,6 +518,7 @@ function ruleFieldsMoved(previous: unknown, next: unknown): boolean {
     return {
       default: b.default ?? null,
       allow: b.allow ?? null,
+      ask: b.ask ?? null,
       deny: b.deny ?? null,
       tools: b.tools ?? null,
       shellTools: b.shellTools ?? null,
@@ -528,7 +533,7 @@ function ruleFieldsMoved(previous: unknown, next: unknown): boolean {
  *  or a list that dropped LD_PRELOAD is a posture change "same shape" would bury. */
 function describeRuleSwap(before: ApprovalRules, after: ApprovalRules): string {
   const shape = (r: ApprovalRules) =>
-    `default=${r.default}, ${r.allow.length} allow, ${r.deny.length} deny, ${r.tools.length} tool patterns, ${r.shellTools.length} shell patterns, ${r.execEnvVars.size} env shadows`;
+    `default=${r.default}, ${r.allow.length} allow, ${r.ask.length} ask, ${r.deny.length} deny, ${r.tools.length} tool patterns, ${r.shellTools.length} shell patterns, ${r.execEnvVars.size} env shadows`;
   const b = shape(before);
   const a = shape(after);
   return b === a ? `same shape, rule contents changed (${a})` : `${b} -> ${a}`;

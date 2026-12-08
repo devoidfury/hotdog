@@ -1033,7 +1033,7 @@ export class TaskManager {
       `Task ${entry.taskId} is waiting for an answer:\n${lines.join("\n")}\n` +
       `Reply with task_followup("${entry.taskId}", "<your answer>") -- the worker resumes as soon as the question is answered.`;
     const content: Array<Record<string, unknown>> = [
-      { type: "text", text: "[Task question]\n" },
+      { type: "text", text: `## Task ${entry.taskId} question\n` },
       { type: "untrusted", text: body },
     ];
     const bus = this.#sessionManager.getBus(entry.sessionId);
@@ -1073,7 +1073,7 @@ export class TaskManager {
       (logPath ? ` Worker transcript: ${logPath}.` : "") +
       " Re-dispatch the task with run_id to get an engine gate back.";
     const content: Array<Record<string, unknown>> = [
-      { type: "text", text: completed ? "[Task completed]\n" : "[Task ended]\n" },
+      { type: "text", text: completed ? `## Task ${taskId} completed\n` : `## Task ${taskId} ended\n` },
       { type: "untrusted", text: body },
     ];
     if (!opts.quiet && opts.wake !== false) {

@@ -319,7 +319,7 @@ describe("parked worker question: no timer, manager wake, task_followup answers 
       expect(settled).toBe(false);
       expect(wakes).toHaveLength(1);
       expect(wakes[0]!.source).toBe("harness");
-      expect(JSON.stringify(wakes[0]!.content)).toContain("[Task question]");
+      expect(JSON.stringify(wakes[0]!.content)).toContain(`## Task ${taskId} question`);
       expect(JSON.stringify(wakes[0]!.content)).toContain(taskId);
 
       // D9: the follow-up (the steer lane) CONSUMES the held question as the

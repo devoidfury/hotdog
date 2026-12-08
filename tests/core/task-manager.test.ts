@@ -2793,7 +2793,7 @@ describe("task questions (lane handoff + manager wake)", () => {
       await settle(async () => (await slotCount(lanesDir, "n1")) === 0, "question yields the slot");
       expect(busCalls).toHaveLength(1);
       expect(busCalls[0]!.source).toBe("harness");
-      expect(busCalls[0]!.content[0]!.text).toContain("[Task question]");
+      expect(busCalls[0]!.content[0]!.text).toContain("## Task task-q1 question");
       expect(busCalls[0]!.content[1]!.type).toBe("untrusted");
       expect(busCalls[0]!.content[1]!.text).toContain("task-q1");
       expect(busCalls[0]!.content[1]!.text).toContain("How should I finish?");

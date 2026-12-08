@@ -804,7 +804,7 @@ describe("restart adoption: an attested worker returns honest, not top-level", (
       expect(notes[0]).toContain("restart-adopted");
       expect(notes[0]).toContain("adopted-completed");
       expect(notes[0]).toContain("run_id");
-      expect(notes[0]).toContain("[Task completed]");
+      expect(notes[0]).toContain("## Task run:a1 completed");
       expect(f.registry.getSessionManager().getBus(ADOPT_MGR)?.queueItems.length).toBe(0);
 
       // The card drops the overlay and carries the adopted terminal token.
@@ -953,7 +953,7 @@ describe("restart adoption: an attested worker returns honest, not top-level", (
       expect(text).toContain("run:a1");
       expect(text).toContain("restart-adopted");
       expect(text).toContain("run_id");
-      expect(text).toContain("[Task completed]");
+      expect(text).toContain("## Task run:a1 completed");
       expect(f.harnessAdds()).toHaveLength(0); // a wake, not a context write
     } finally {
       f.tm.stop();

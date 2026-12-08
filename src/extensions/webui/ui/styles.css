@@ -2431,6 +2431,90 @@ body.logs-resizing .sidebar-header-resize {
     border-bottom: none;
 }
 
+/* ── User bubble: md-content rides the accent card ───────────────────────────
+   The user prompt runs through this same engine, but its bubble is an
+   accent-gradient card (.message.user .bubble), not the assistant lane's dark
+   surface: --accent-ink is the card's body ink. Every assistant-lane token
+   that assumes a dark surface (text-primary/secondary/muted, --accent,
+   --border, --bg-*) re-rides the ink here. The washes mix over --accent-ink,
+   so they flip with ink polarity (purple and solarized-light carry light
+   ink). Scoped to the bubble; the assistant lane keeps the rules above. */
+
+.message.user .bubble .md-content h1,
+.message.user .bubble .md-content h2,
+.message.user .bubble .md-content h3,
+.message.user .bubble .md-content h4,
+.message.user .bubble .md-content h5,
+.message.user .bubble .md-content h6 {
+    color: var(--accent-ink);
+}
+
+.message.user .bubble .md-content h6 {
+    color: color-mix(in srgb, var(--accent-ink) 70%, transparent);
+}
+
+.message.user .bubble .md-content code.inline-code {
+    background: color-mix(in srgb, var(--accent-ink) 12%, transparent);
+    border-color: color-mix(in srgb, var(--accent-ink) 25%, transparent);
+    color: var(--accent-ink);
+}
+
+.message.user .bubble .md-content pre.code-block {
+    background: color-mix(in srgb, var(--accent-ink) 10%, transparent);
+    border-color: color-mix(in srgb, var(--accent-ink) 22%, transparent);
+}
+
+.message.user .bubble .md-content pre.code-block code {
+    color: var(--accent-ink);
+}
+
+.message.user .bubble .md-content blockquote {
+    border-left-color: var(--accent-ink);
+    color: color-mix(in srgb, var(--accent-ink) 80%, transparent);
+}
+
+.message.user .bubble .md-content hr {
+    border-top-color: color-mix(in srgb, var(--accent-ink) 30%, transparent);
+}
+
+/* The accent hue IS the card, so an accent link is invisible by construction.
+   Ink text plus a permanent underline carries link-ness on any accent; hover
+   deepens the underline to full ink. */
+.message.user .bubble .md-content a {
+    color: var(--accent-ink);
+    border-bottom-color: color-mix(in srgb, var(--accent-ink) 50%, transparent);
+}
+
+.message.user .bubble .md-content a:hover {
+    border-bottom-color: var(--accent-ink);
+}
+
+.message.user .bubble .md-content del {
+    color: color-mix(in srgb, var(--accent-ink) 65%, transparent);
+}
+
+.message.user .bubble .md-content table.md-table {
+    border-color: color-mix(in srgb, var(--accent-ink) 25%, transparent);
+}
+
+.message.user .bubble .md-content table.md-table thead {
+    background: color-mix(in srgb, var(--accent-ink) 12%, transparent);
+}
+
+.message.user .bubble .md-content table.md-table th {
+    color: var(--accent-ink);
+    border-bottom-color: color-mix(in srgb, var(--accent-ink) 35%, transparent);
+}
+
+.message.user .bubble .md-content table.md-table td {
+    color: var(--accent-ink);
+    border-bottom-color: color-mix(in srgb, var(--accent-ink) 16%, transparent);
+}
+
+.message.user .bubble .md-content table.md-table tbody tr:hover {
+    background: color-mix(in srgb, var(--accent-ink) 7%, transparent);
+}
+
 /* ── Tool Call Blocks ───────────────────────────────────────────────────────
    A generic interpreter for the declared display DSL (ToolDisplayWire):
    parts render in declaration order, posture decided by the spec, never by

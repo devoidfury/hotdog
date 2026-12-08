@@ -728,8 +728,10 @@ export function createChat({
 
   /** Dots for sessions that no longer exist die with the session (the
    *  subagentsCollapsed prune's stance): the set stays bounded to live
-   *  cards instead of carrying dead ids forever. The look stamps ride the
-   *  same bound -- they are keyed by the same live sids. */
+   *  cards instead of carrying dead ids forever. The look stamps and the
+   *  sidecar baselines ride the same bound -- all three are keyed by the
+   *  same live sids, and a dead manager's baseline is never read again (it
+   *  is not in the sessions list to iterate). */
   function pruneCatchup(live: ReadonlySet<string>): void {
     const cur = catchupAtom();
     const next = new Set<string>();
@@ -747,6 +749,9 @@ export function createChat({
       }
     }
     if (viewedDropped) saveCatchupViewed(Object.fromEntries(lastViewedAt));
+    for (const id of [...sidecarBaseline.keys()]) {
+      if (!live.has(id)) sidecarBaseline.delete(id);
+    }
   }
 
   /**

@@ -1742,6 +1742,31 @@ describe("catch-up dots (task activity while off screen)", () => {
     expect(chat.catchupAtom().size).toBe(0);
     expect(JSON.parse(store.get(CATCHUP_STORAGE_KEY) ?? "null")).toEqual([]);
   });
+
+  it("a dead manager's sidecar baseline dies with it: its return re-baselines, it does not diff", () => {
+    storageWith();
+    const { chat, ws } = makeChat();
+    attachTo(ws, "sess-a");
+    const rowA = { id: "sess-a", connectedClients: 0, createdAt: 1, lastActivityAt: 1 };
+    const rowB = { id: "sess-b", connectedClients: 0, createdAt: 1, lastActivityAt: 1 };
+    const stampB = (rows: TaskInfoWire[]): void => {
+      ws.fireMessage({ type: "sessions", sessions: [rowA, { ...rowB, subagents: rows }] });
+    };
+    stampB([task({ taskId: "t-s", sessionId: "sess-b" })]); // baseline only
+    expect(chat.catchupAtom().size).toBe(0);
+
+    // sess-b leaves the list: its baseline prunes with the dots and the look
+    // stamps (the map itself is closure-private, so the pin reads the one
+    // behavior the prune changes).
+    ws.fireMessage({ type: "sessions", sessions: [rowA] });
+
+    // sess-b returns with the task settled. A surviving baseline would diff
+    // this as a transition (running -> completed) and light the card; the
+    // pruned one treats the return as a first sighting, which is not
+    // activity (the spawn-boundary rule).
+    stampB([task({ taskId: "t-s", sessionId: "sess-b", status: "completed", endedAt: Date.now() })]);
+    expect(chat.catchupAtom().size).toBe(0);
+  });
 });
 // ── Catch-up dots on the stamp channel (shape 2) ────────────────────────────
 // The stamp now carries THIS lifetime's task rows (agent-sessions'

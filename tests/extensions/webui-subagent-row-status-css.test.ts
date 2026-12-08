@@ -66,3 +66,16 @@ describe("subagent status glyph pulse", () => {
     );
   });
 });
+
+describe("label truncation (the ellipsis must be live)", () => {
+  it("the label rule declares white-space: nowrap -- text-overflow without it is inert", () => {
+    // Owner ruling 2026-12-08: a long agent-supplied taskId truncates with
+    // an ellipsis. text-overflow: ellipsis does nothing on its own; the
+    // nowrap is the declaration that makes it live (the rule already carries
+    // overflow: hidden and min-width: 0 for the flex constraint).
+    const body = ruleBody(".subagent-row-label");
+    expect(body).toContain("white-space: nowrap");
+    expect(body).toContain("text-overflow: ellipsis");
+    expect(body).toContain("overflow: hidden");
+  });
+});

@@ -5386,6 +5386,11 @@ body.workbench-resizing {
     overflow: hidden;
     text-overflow: ellipsis;
     min-width: 0;
+    /* text-overflow is inert without nowrap: the label would WRAP the card
+       instead of truncating. taskIds are agent-supplied and unvalidated, so
+       the ellipsis is the only bound on a long one (owner ruling 2026-12-08:
+       truncate with an ellipsis). */
+    white-space: nowrap;
 }
 
 /* Label tint: accent means "moving or needs attention", nothing else. The

@@ -92,12 +92,18 @@ export function shortName(task: Pick<TaskInfoWire, "taskId">): string {
  * The shared tooltip grammar (live card title + settled badge title): the
  * resolved profile leads the short name when attested (the session row's
  * "profile · model" grammar), then the status token and the display clock;
- * a row whose worker key was never recorded says why it cannot open.
+ * a row whose worker key was never recorded says why it cannot open. The
+ * badge may add `withDescription`: a settled row has no meta line (the live
+ * card does), so its description rides as the title's second line (owner
+ * ruling 2026-12-08).
  */
-function taskTooltip(t: TaskInfoWire, now: number): string {
+function taskTooltip(t: TaskInfoWire, now: number, withDescription = false): string {
   const name = shortName(t);
   const head = t.profile ? `${t.profile} · ${name}` : name;
-  return `${head} -- ${t.status}, ${formatElapsed(t, now)}${t.agentSessionId === undefined ? " (transcript not on record)" : ""}`;
+  const base = `${head} -- ${t.status}, ${formatElapsed(t, now)}${t.agentSessionId === undefined ? " (transcript not on record)" : ""}`;
+  // The settled badge has no meta line (the live card does, and its tooltip
+  // stays clean); the description rides as the title's second line.
+  return withDescription && t.description ? `${base}\n${t.description}` : base;
 }
 
 /** The run part of a task id (`<run>:<step>` convention); null when unrunned. */
@@ -362,7 +368,7 @@ export function SubagentsSection(p: SectionProps) {
                 key={t.taskId}
                 data-task-id={t.taskId}
                 className={`subagent-badge status-${t.status}${viewed ? " active" : ""}`}
-                title={taskTooltip(t, p.now)}
+                title={taskTooltip(t, p.now, true)}
                 aria-current={viewed ? "true" : undefined}
                 role="listitem"
                 tabindex="0"

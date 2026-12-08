@@ -933,6 +933,34 @@ describe("Subagents section", () => {
     expect(labels).toEqual(["liveNow"]);
   });
 
+  it("the settled badge tooltip carries the description as a second line; the card's does not", () => {
+    // Owner ruling 2026-12-08: a settled row has no meta line (the live card
+    // does), so the badge's description rides the title's second line. The
+    // card tooltip stays clean -- its meta line shows the description.
+    const root = render({
+      sessions: [liveSession()],
+      tasks: [
+        subTask({ taskId: "runx:badged", status: "completed", inRun: false, createdAt: STAMP - 2000, description: "fix the queue notices" }),
+        subTask({ taskId: "runx:carded", createdAt: STAMP - 1000, description: "the live brief" }),
+        subTask({ taskId: "runx:emptyd", status: "completed", inRun: false, createdAt: STAMP - 9000, description: "" }),
+      ],
+      now: STAMP,
+    });
+    const withDesc = root.querySelector('[data-task-id="runx:badged"]')!.getAttribute("title")!;
+    const lines = withDesc.split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain("-- completed");
+    expect(lines[1]).toBe("fix the queue notices");
+    // No description: no second line, no trailing newline.
+    const emptyDesc = root.querySelector('[data-task-id="runx:emptyd"]')!.getAttribute("title")!;
+    expect(emptyDesc.split("\n")).toHaveLength(1);
+    expect(emptyDesc).toContain("-- completed");
+    // The live card's tooltip carries no description line (its meta line does).
+    const cardTitle = root.querySelector('[data-task-id="runx:carded"]')!.getAttribute("title")!;
+    expect(cardTitle.split("\n")).toHaveLength(1);
+    expect(cardTitle).not.toContain("the live brief");
+  });
+
   it("two runs in one list get the shortest discriminating prefix", () => {
     const root = render({
       sessions: [liveSession()],
@@ -2017,15 +2045,17 @@ describe("the deck: cards, meta, and the settled field", () => {
     });
     const ok = root.querySelector('.subagent-badge[data-task-id="run:ok#1"]')!;
     expect(ok.getAttribute("class")).toContain("status-completed");
-    expect(ok.getAttribute("title")).toBe("ok#1 -- completed, 1m 30s");
+    // Owner ruling 2026-12-08: the settled badge's description rides as the
+    // title's second line (a settled row has no meta line; the card does).
+    expect(ok.getAttribute("title")).toBe("ok#1 -- completed, 1m 30s\ntask run:ok#1");
     const bad = root.querySelector('.subagent-badge[data-task-id="run:bad#2"]')!;
     expect(bad.getAttribute("class")).toContain("status-failed");
-    expect(bad.getAttribute("title")).toBe("bad#2 -- failed, 45s");
+    expect(bad.getAttribute("title")).toBe("bad#2 -- failed, 45s\ntask run:bad#2");
     // The restart survivor: its recorded token and the frozen sidecar time;
     // the glyph system rides the badge (the map the mockup's SHAPES matches).
     const dead = root.querySelector('.subagent-badge[data-task-id="run:dead#3"]')!;
     expect(dead.getAttribute("class")).toContain("status-interrupted");
-    expect(dead.getAttribute("title")).toBe("dead#3 -- interrupted, 33s");
+    expect(dead.getAttribute("title")).toBe("dead#3 -- interrupted, 33s\ntask run:dead#3");
     expect(dead.querySelector("svg")!.getAttribute("class")).toContain("subagent-glyph-interrupted");
   });
 
@@ -2054,12 +2084,14 @@ describe("the deck: cards, meta, and the settled field", () => {
       now: STAMP,
     });
     const ok = root.querySelector('.subagent-badge[data-task-id="run:ok#1"]')!;
-    expect(ok.getAttribute("title")).toBe("explorer · ok#1 -- completed, 1m 30s");
+    expect(ok.getAttribute("title")).toBe("explorer · ok#1 -- completed, 1m 30s\ntask run:ok#1");
     const prof = root.querySelector('.subagent-badge[data-task-id="run:prof#1"]')!;
-    expect(prof.getAttribute("title")).toBe("fixer · prof#1 -- completed, 1m 30s");
+    expect(prof.getAttribute("title")).toBe("fixer · prof#1 -- completed, 1m 30s\ntask run:prof#1");
     // The absent-profile absence (pre-profile sidecar bytes / a planning-
-    // window snapshot): the byte-identical old shape, pinned above
-    // ("ok#1 -- completed, 1m 30s") -- no profile segment, no stray separator.
+    // window snapshot): the first line keeps the byte-identical old shape,
+    // pinned in the test above ("ok#1 -- completed, 1m 30s") -- no profile
+    // segment, no stray separator. The description second line (owner
+    // ruling 2026-12-08) is orthogonal to profile attestation.
   });
 
   it("the header's 'N live' meta appears only while live tasks exist", () => {

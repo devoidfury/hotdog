@@ -170,12 +170,11 @@ describe("queue box edit", () => {
     const host = mountBox();
     pushQueue(ws, [{ id: "q1", mode: "turn", text: "original words" }]);
     rows(host)[0]!.querySelector(".queue-row-edit")!.dispatchEvent({ type: "click" } as unknown as Event);
-    // The prefill rides a microtask (the uncontrolled-input idiom).
+    // The prefill rides the ref at mount; the microtask only focuses.
     await Promise.resolve();
     const input = host.querySelector(".queue-edit-input")!;
     expect((input as unknown as { value: string }).value).toBe("original words");
     (input as unknown as { value: string }).value = "better words";
-    input.dispatchEvent({ type: "input", currentTarget: input } as unknown as Event);
     host
       .querySelector(".queue-edit-input")!
       .dispatchEvent({ type: "keydown", key: "Enter", preventDefault: () => {} } as unknown as Event);
@@ -204,7 +203,6 @@ describe("queue box edit", () => {
     rows(host)[0]!.querySelector(".queue-row-edit")!.dispatchEvent({ type: "click" } as unknown as Event);
     const input = host.querySelector(".queue-edit-input")!;
     (input as unknown as { value: string }).value = "   ";
-    input.dispatchEvent({ type: "input", currentTarget: input } as unknown as Event);
     host
       .querySelector(".queue-edit-input")!
       .dispatchEvent({ type: "keydown", key: "Enter", preventDefault: () => {} } as unknown as Event);

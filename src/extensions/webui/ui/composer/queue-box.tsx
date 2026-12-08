@@ -1,10 +1,11 @@
 /// <reference lib="dom" />
-// The floating queue box: what the session's bus is still holding (queued
-// turns + pending steers), rendered above the composer on the .completion-
-// menu's anchor. The view is a PUSH (queueUpdate frames, see chat.ts);
-// cancel/edit are C2S frames correlated by requestId, and the server's next
-// queueUpdate re-attests the list either way -- the box never mutates its
-// own copy of the queue optimistically.
+// The queue box: what the session's bus is still holding (queued turns +
+// pending steers), an in-flow composer child -- the .attachment-chips idiom
+// one DOM away, joining the transcript's flex budget instead of floating
+// over it (see .queue-box in styles.css). The view is a PUSH (queueUpdate
+// frames, see chat.ts); cancel/edit are C2S frames correlated by requestId,
+// and the server's next queueUpdate re-attests the list either way -- the
+// box never mutates its own copy of the queue optimistically.
 
 import { reactiveState } from "../utils.ts";
 import { getChat } from "../session.ts";

@@ -2,7 +2,9 @@
 // "Live output" + (e)-B3): the zero-watcher live-tail gate (R2 "zero
 // watchers pays nothing", spy-pinned), the session-grammar tail for a
 // mid-run watcher (incl. S2C.QUESTION, structurally impossible on the
-// relay), the full kind-aware refusal table, scope isolation both ways,
+// relay), the full kind-aware refusal table, the one-way scope (worker
+// activity never reaches the manager; task frames DO reach the worker
+// watcher, so the attach pin reads as the no-replay property),
 // additive sessionCreated (kind:"subagent" + parentSessionId, omitted on
 // interactive), the task-inRun `working` source, and null-tolerant
 // released-agent attaches. Doctrine: no mock.module -- real servers, real

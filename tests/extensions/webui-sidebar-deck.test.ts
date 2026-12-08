@@ -209,3 +209,29 @@ describe("deck structure (deck.html column 2): the cards' well, the meta, the se
     }
   });
 });
+
+// Owner ruling 2026-12-08: a SELECTED Recent Logs row that carries a deck
+// joins it the way the active manager card joins its hung section, in the
+// row's OWN green -- the selection tint, not the deck's amber accent.
+describe("the selected Recent Logs row joins its deck in its own green", () => {
+  it("the row's full selection border gives way to the wash and its corner squares off", () => {
+    const body = ruleBody(".log-item.active.joined");
+    // The reservation border stays (transparent): the box never moves.
+    expect(body).toContain("border-color: transparent");
+    expect(body).toContain("margin-bottom: 0");
+    expect(body).toContain("border-bottom-left-radius: 0");
+  });
+
+  it("the green deck hangs the row's OWN tint down the gutter and closes it", () => {
+    // Same alpha as the row's active fill: the strip and the row are one
+    // unbroken line, and the 1px rule below is that line's delimiter.
+    const row = ruleBody(".log-item.active");
+    expect(row).toContain("background: rgba(52, 211, 153, 0.1)");
+    expect(ruleBody(".subagents-section.hung.hung-green")).toContain(
+      "border-bottom-color: rgba(52, 211, 153, 0.1)",
+    );
+    expect(ruleBody(".subagents-section.hung.hung-green::before")).toContain(
+      "background: rgba(52, 211, 153, 0.1)",
+    );
+  });
+});

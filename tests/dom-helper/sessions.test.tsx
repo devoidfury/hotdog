@@ -2004,9 +2004,11 @@ describe("deck join: the active card hangs its section", () => {
     // though its own section is populated.
     expect(cards[0]!.getAttribute("class")).toContain("joined");
     expect(cards[1]!.getAttribute("class")).not.toContain("joined");
-    // Its section hangs in step; the other section stays flat.
+    // Its section hangs in step; the other section stays flat. The live card's
+    // deck keeps the amber accent (no green tint -- that is the cold row's).
     const sections = root.querySelectorAll("#session-list .subagents-section");
     expect(sections[0]!.getAttribute("class")).toContain("hung");
+    expect(sections[0]!.getAttribute("class")).not.toContain("hung-green");
     expect(sections[1]!.getAttribute("class")).not.toContain("hung");
   });
 
@@ -2092,16 +2094,43 @@ describe("deck join: the active card hangs its section", () => {
     expect(section.getAttribute("class")).not.toContain("hung");
   });
 
-  it("cold rows never join or hang (the mockup's join is the live card's)", () => {
-    // deck.html only ever joins the ACTIVE LIVE manager card; the cold list
-    // keeps the flat treatment even when its row is the pane's subject
-    // (activeLogId) -- the skip is deliberate, not an oversight.
+  it("a SELECTED cold row joins its deck and hangs it in its own green", () => {
+    // Owner ruling 2026-12-08: the selected Recent Logs row reads as ONE
+    // continuous highlight with the board under it -- the row's selection
+    // green, never the deck's amber accent (see .log-item.active.joined).
     const root = render({
       logs: [coldLog({ id: "cold-mgr", subagents: [durableRow({ taskId: "run:one#1" })] })],
       activeLogId: "cold-mgr",
     });
+    const row = root.querySelector("#log-list .log-item")!;
+    const section = root.querySelector("#log-list .subagents-section")!;
+    expect(row.getAttribute("class")).toContain("active");
+    expect(row.getAttribute("class")).toContain("joined");
+    expect(section.getAttribute("class")).toContain("hung");
+    expect(section.getAttribute("class")).toContain("hung-green");
+  });
+
+  it("an UNSELECTED cold row keeps the flat treatment", () => {
+    const root = render({
+      logs: [coldLog({ id: "cold-mgr", subagents: [durableRow({ taskId: "run:one#1" })] })],
+      activeLogId: "cold-other",
+    });
     expect(root.querySelector("#log-list .log-item")!.getAttribute("class")).not.toContain("joined");
     expect(root.querySelector("#log-list .subagents-section")!.getAttribute("class")).not.toContain("hung");
+  });
+
+  it("a SELECTED cold row with no deck keeps its floating shape", () => {
+    // Nothing to hang: the full selection border stays (the give-way only
+    // pays for a continuous highlight when there is one to be continuous
+    // with).
+    const root = render({
+      logs: [coldLog({ id: "cold-mgr" })],
+      activeLogId: "cold-mgr",
+    });
+    const row = root.querySelector("#log-list .log-item")!;
+    expect(row.getAttribute("class")).toContain("active");
+    expect(row.getAttribute("class")).not.toContain("joined");
+    expect(root.querySelector("#log-list .subagents-section")).toBeNull();
   });
 });
 

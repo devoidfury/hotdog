@@ -1467,6 +1467,18 @@ body.logs-resizing .sidebar-header-resize {
     border-color: rgba(52, 211, 153, 0.3);
 }
 
+/* A SELECTED row with a deck reads as ONE continuous highlight with it
+   (owner ruling 2026-12-08, deck.html option 2 one list down): the full
+   selection border gives way to the wash -- the active card carries no
+   border of its own -- and the bottom-left corner squares off the way the
+   joined card's does, so no notch breaks the line. The reservation border
+   stays transparent: the box never moves. */
+.log-item.active.joined {
+    margin-bottom: 0;
+    border-bottom-left-radius: 0;
+    border-color: transparent;
+}
+
 /* State colors for the status slot (idle is unbadged on both lists, so
    these three tokens are the only tinted badges). */
 .log-state-interrupted {
@@ -5296,6 +5308,19 @@ body.workbench-resizing {
     bottom: 0;
     width: 6px;
     background: var(--accent-soft);
+}
+
+/* The green hung deck: the geometry above is unchanged, only the ink. A
+   selected Recent Logs row carries the emerald selection tint, so its strip
+   and closing rule take the row's OWN literal (the same rgba as
+   .log-item.active above, alpha and all): --accent-soft is the amber app
+   accent, which would put an amber bar under a green row. */
+.subagents-section.hung.hung-green {
+    border-bottom-color: rgba(52, 211, 153, 0.1);
+}
+
+.subagents-section.hung.hung-green::before {
+    background: rgba(52, 211, 153, 0.1);
 }
 
 .subagents-header {

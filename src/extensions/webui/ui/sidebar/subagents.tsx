@@ -157,8 +157,12 @@ interface SectionProps {
   collapsed: boolean;
   /** The manager card above is the active one and joined to this section
    *  (deck.html option 2; what the class paints lives in
-   *  .subagents-section.hung in styles.css). */
-  hung?: boolean;
+   *  .subagents-section.hung in styles.css). `"green"` hangs the section in
+   *  the row's OWN selection tint instead of the amber accent: a selected
+   *  Recent Logs row is emerald while the app accent is amber, so borrowing
+   *  --accent-soft would drop an amber bar under a green row and break the
+   *  one-line read (owner ruling 2026-12-08). */
+  hung?: boolean | "green";
   /** The session on screen in the main view: a card or badge highlights
    *  when its worker session IS the pane (the transcript is a session view). */
   viewedSessionId: string | null;
@@ -219,7 +223,10 @@ export function SubagentsSection(p: SectionProps) {
   const toggleId = `subagents-toggle-${p.sid}`;
   return (
     <div
-      className={`subagents-section${p.collapsed ? " collapsed" : ""}${p.hung ? " hung" : ""}`}
+      className={
+        `subagents-section${p.collapsed ? " collapsed" : ""}` +
+        (p.hung ? ` hung${p.hung === "green" ? " hung-green" : ""}` : "")
+      }
       role="listitem"
     >
       <div className="subagents-header">

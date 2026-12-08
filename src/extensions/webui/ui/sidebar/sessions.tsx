@@ -873,6 +873,12 @@ export function Sidebar(p: SidebarProps) {
               kindClass="log-item"
               sid={log.id}
               active={log.id === p.activeLogId}
+              // The deck join (owner ruling 2026-12-08): a SELECTED Recent
+              // Logs row reads as ONE continuous highlight with its board, so
+              // it joins the section below. Cold rows carry no lineage, so the
+              // selection alone is the warrant. The border give-way is paint
+              // (.log-item.active.joined), not this hook.
+              joined={log.id === p.activeLogId && (log.subagents?.length ?? 0) > 0}
               pinned={p.pinnedIds.has(log.id)}
               model={log.model}
               profile={log.profile}
@@ -899,6 +905,10 @@ export function Sidebar(p: SidebarProps) {
                 tasks={log.subagents}
                 now={p.now}
                 collapsed={p.subagentsCollapsed.has(log.id)}
+                // Selected row => green hang (the deck only renders under a
+                // row that has one, so the row's join predicate is already
+                // met here; see .subagents-section.hung.hung-green).
+                hung={log.id === p.activeLogId ? "green" : false}
                 viewedSessionId={viewedSubjectId}
                 onToggle={() => p.onToggleSubagents(log.id)}
                 onOpenTask={p.onOpenTask}

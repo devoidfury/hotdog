@@ -1402,6 +1402,31 @@ describe("queue box mount (real app wiring)", () => {
     ws.fireMessage({ type: "queueUpdate", sessionId: SID, items: [] });
     await tick();
   });
+
+  it("Edit opens the inline editor through the REAL wiring: one flush, no other atom", async () => {
+    // The subscription pin: queueEditingAtom must be in the app's render
+    // effect list (queueAtoms). Without it the click writes an atom that
+    // schedules no render and the editor only appears when some unrelated
+    // atom repaints -- late, and empty. Exactly one tick between click and
+    // assert, and no other atom touched in between: the incidental-
+    // resurrection path cannot mask a missing subscription.
+    await attach();
+    ws.fireMessage({
+      type: "queueUpdate",
+      sessionId: SID,
+      items: [{ id: "q1", mode: "steer", text: "original words" }],
+    });
+    await tick();
+    el(".queue-row-edit").click();
+    await tick();
+    const input = el(".queue-edit-input");
+    expect(input).toBeTruthy();
+    expect((input as unknown as { value: string }).value).toBe("original words");
+    expect(document.activeElement).toBe(input);
+    // Collapse the box and close the editor (the atoms outlive the test).
+    ws.fireMessage({ type: "queueUpdate", sessionId: SID, items: [] });
+    await tick();
+  });
 });
 
 // ── Sidebar glue ────────────────────────────────────────────────────────────

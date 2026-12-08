@@ -216,7 +216,7 @@ import {
   viewedWorkerTask,
 } from "./composer/composer.ts";
 import { CommandPalette, closePalette, onSearchFilesReply, openPalette, paletteAtom, setQuickFileOpener } from "./composer/palette.tsx";
-import { QueuedBox, queueAtom } from "./composer/queue-box.tsx";
+import { QueuedBox, queueAtoms } from "./composer/queue-box.tsx";
 import { registerFileLinkClicks } from "./chat/file-links.ts";
 import {
   buildSessionHash,
@@ -1649,7 +1649,7 @@ async function init(): Promise<void> {
     ...searchAtoms,
     ...layoutAtoms,
     ...composerAtoms,
-    queueAtom,
+    ...queueAtoms,
     sessionCostAtom,
     nowAtom,
     copyFlashAtom,

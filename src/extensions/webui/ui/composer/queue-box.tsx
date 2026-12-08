@@ -14,8 +14,17 @@ import type { JsxChild } from "@utils/jsx";
 
 export const queueAtom = reactiveState<QueuedItemWire[]>([]);
 
-/** The item being edited inline (id + draft text); null = no editor open. */
+/** The row in editor mode (id + its open-time seed text); null = none open.
+ *  The LIVE draft rides the uncontrolled input element (the composer's
+ *  idiom), so keystrokes never write an atom and never schedule a render. */
 export const queueEditingAtom = reactiveState<{ id: string; text: string } | null>(null);
+
+/** Atoms the app's render effect must subscribe to (the composerAtoms
+ *  idiom). The Edit button's atom was missing from the app's list for the
+ *  box's whole life: its write scheduled no render, so the editor only
+ *  appeared when some unrelated atom happened to repaint -- late, and
+ *  empty. */
+export const queueAtoms = [queueAtom, queueEditingAtom];
 
 // The edit input is UNCONTROLLED (the JSX runtime does not reflect a value
 // prop onto the element's property): the prefill rides the element directly,
@@ -23,6 +32,14 @@ export const queueEditingAtom = reactiveState<{ id: string; text: string } | nul
 let queueEditInputEl: HTMLInputElement | null = null;
 const queueEditInputRef = domRef<HTMLInputElement>((el) => {
   queueEditInputEl = el;
+  // The ref fires at create, BEFORE insertion: focus() here would be inert
+  // (openQueueEditor's microtask focuses after the patch), but the VALUE
+  // can ride the element now -- the editor is born holding its draft
+  // whatever deferred the render, never empty-and-late.
+  if (el) {
+    const editing = queueEditingAtom();
+    if (editing) el.value = editing.text;
+  }
 });
 
 /** Ingest one queueUpdate frame's items (chat.ts, after the session-scope
@@ -52,31 +69,27 @@ function cancelQueuedItem(id: string): void {
 
 function openQueueEditor(item: QueuedItemWire): void {
   queueEditingAtom({ id: item.id, text: item.text });
-  // The atom's render lands before this microtask (palette's ordering):
-  // the input exists by now, so the prefill can ride the element.
-  queueMicrotask(() => {
-    if (queueEditInputEl) {
-      queueEditInputEl.value = item.text;
-      queueEditInputEl.focus();
-    }
-  });
+  // The atom's render microtask is queued ahead of this one (the palette's
+  // ordering): the input exists by now, so FOCUS can ride the element. The
+  // value is not this microtask's job -- the ref prefills at mount, so a
+  // deferred render cannot birth an empty editor.
+  queueMicrotask(() => queueEditInputEl?.focus());
 }
 
 function closeQueueEditor(): void {
   queueEditingAtom(null);
 }
 
-function onQueueEditInput(text: string): void {
-  const editing = queueEditingAtom();
-  if (editing) queueEditingAtom({ ...editing, text });
-}
-
 /** Save the inline edit (Enter or the button): one queueEdit frame, editor
- *  closes -- the server's next queueUpdate shows the replaced text. */
+ *  closes -- the server's next queueUpdate shows the replaced text. The live
+ *  draft rides the uncontrolled element; the atom holds only WHICH row is
+ *  open (plus its open-time seed, the mount fallback). */
 function submitQueueEdit(): void {
   const editing = queueEditingAtom();
-  if (!editing || editing.text.trim() === "") return;
-  getChat()?.queueEdit(editing.id, editing.text);
+  if (!editing) return;
+  const draft = queueEditInputEl?.value ?? editing.text;
+  if (draft.trim() === "") return;
+  getChat()?.queueEdit(editing.id, draft);
   queueEditingAtom(null);
 }
 
@@ -102,7 +115,6 @@ export function QueuedBox(): JsxChild {
               className="queue-edit-input"
               ref={queueEditInputRef}
               aria-label="Edit queued message"
-              onInput={(e: Event) => onQueueEditInput((e.currentTarget as HTMLInputElement).value)}
               onKeyDown={(e: Event) => {
                 const ke = e as KeyboardEvent;
                 if (ke.key === "Enter") {

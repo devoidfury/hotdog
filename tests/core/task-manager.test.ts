@@ -765,6 +765,76 @@ describe("TaskManager", () => {
       expect(delivered).toContain("task done");
       expect(enqueued["sess-b"]).toHaveLength(0);
     });
+
+    it("the heading word follows the terminal status; unset stays completed", () => {
+      const enqueued: string[] = [];
+      const manager = createManager();
+      manager.setSessionManager({
+        getAgent: () => null,
+        getBus: () => ({ enqueue: (content: any) => enqueued.push(contentToText(content)) }),
+      } as any);
+
+      manager.deliverTaskCompletion("task-c", "Task aborted", { sessionId: "sess-a" }, TASK_STATUS.CANCELLED);
+      manager.deliverTaskCompletion("task-f", "Task failed: boom", { sessionId: "sess-a" }, TASK_STATUS.FAILED);
+      manager.deliverTaskCompletion("task-o", "Result text", { sessionId: "sess-a" }, TASK_STATUS.COMPLETED);
+      manager.deliverTaskCompletion("task-u", "Result text", { sessionId: "sess-a" });
+
+      expect(enqueued[0]).toContain("## Task task-c aborted");
+      expect(enqueued[1]).toContain("## Task task-f failed");
+      expect(enqueued[2]).toContain("## Task task-o completed");
+      // Unset stays "completed": the callers that predate statuses (workflow
+      // run summaries) mean completion; delivery only fires on a terminal.
+      expect(enqueued[3]).toContain("## Task task-u completed");
+    });
+
+    it("an aborted task's notice heads 'aborted', not 'completed' (the owner's abort scenario)", async () => {
+      const enqueued: Array<Array<Record<string, unknown>>> = [];
+      // Mirrors the real Agent: notifyCompletion() delegates to
+      // sink.onTaskComplete. run() BLOCKS until the abort signal fires, so
+      // the interrupt lands mid-turn -- the owner's exact scenario (cancel a
+      // running agent; the manager's notice must not claim "completed").
+      let sink: any;
+      const buildAgent = async (config: any) => {
+        sink = config.sink;
+        let rejectRun!: (e: Error) => void;
+        const gate = new Promise<never>((_, rej) => { rejectRun = rej; });
+        let signal: AbortSignal | undefined;
+        return {
+          get abortSignal() { return signal; },
+          set abortSignal(s: AbortSignal | undefined) {
+            signal = s;
+            // Both orderings: the signal may already be aborted when
+            // driveTurn assigns it (interrupt before the turn started).
+            if (s?.aborted) rejectRun(new Error("aborted"));
+            else s?.addEventListener("abort", () => rejectRun(new Error("aborted")), { once: true });
+          },
+          run: () => gate,
+          notifyCompletion: (result: string) => sink?.onTaskComplete?.(result),
+        };
+      };
+
+      const manager = new TaskManager({
+        buildAgent: buildAgent as any,
+        modelRegistry: { default: "test-model" } as any,
+        config: { profilesPath: "./config/profiles" } as any,
+        maxIterations: 100,
+        taskProfile: "default",
+      });
+      manager.setSessionManager({
+        getAgent: () => null,
+        getBus: () => ({ enqueue: (m: any) => enqueued.push(m) }),
+      } as any);
+
+      await manager.spawnTask("abort-me", "run for a while", { managerAgent: { sessionId: "sess-a" } });
+      // Wait for RUNNING so the interrupt takes the abort path (the queued
+      // path settles without delivering a notice).
+      await settle(() => manager.taskStatus("abort-me") === TASK_STATUS.RUNNING, "running");
+      manager.interruptTask("abort-me");
+      await settle(() => enqueued.length > 0, "the completion notice");
+      const delivered = contentToText(enqueued[0]);
+      expect(delivered).toContain("## Task abort-me aborted");
+      expect(delivered).toContain("Task aborted");
+    });
   });
 });
 

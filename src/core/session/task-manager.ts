@@ -44,6 +44,25 @@ import {
 } from "./task-types.ts";
 
 
+/**
+ * The notice's heading word follows the task's terminal status: a heading
+ * that says "completed" about an aborted or failed task contradicts its own
+ * body ("Task aborted") and reads as a harness bug (owner ruling
+ * 2026-12-08). Unset stays "completed": the callers that predate statuses
+ * (workflow run summaries) mean completion, and delivery only ever fires on
+ * a terminal transition.
+ */
+function noticeWordForStatus(status: TaskStatus | undefined): string {
+  switch (status) {
+    case TASK_STATUS.FAILED:
+      return "failed";
+    case TASK_STATUS.CANCELLED:
+      return "aborted";
+    default:
+      return "completed";
+  }
+}
+
 export class TaskManager {
   #buildAgent: (config: Record<string, unknown>) => Promise<AgentLike>;
   #config: CoreConfigWithExtensions;
@@ -438,9 +457,10 @@ export class TaskManager {
     taskId: string | null,
     result: string,
     delivery: { sessionId: string } | null = null,
+    status?: TaskStatus,
   ): void {
     const content: Array<Record<string, unknown>> = [
-      { type: "text", text: `## Task ${taskId} completed\n` },
+      { type: "text", text: `## Task ${taskId} ${noticeWordForStatus(status)}\n` },
       { type: "untrusted", text: result },
     ];
 
@@ -634,7 +654,10 @@ export class TaskManager {
       },
       onTaskComplete: (result: string) => {
         if (parked) return;
-        this.deliverTaskCompletion(taskId, result, delivery);
+        // The entry's status is terminal on every notify path: finalizeTurn
+        // sets it before notifyCompletion, and the build-failure and pre-turn
+        // abort paths set it before their notify call. The heading follows it.
+        this.deliverTaskCompletion(taskId, result, delivery, entry.statusRef.value);
       },
     };
 

@@ -21,6 +21,7 @@ import type { ToolDef, ToolMetadata } from "@core/extensions/tool-registry.ts";
 import type { ToolContext } from "@core/extensions/types.ts";
 import { readKnob, type ConfigKnob } from "@core/extensions/types.ts";
 import type { TaskManager } from "@core/session/task-manager.ts";
+import { TASK_STATUS } from "@core/session/task-types.ts";
 import { formatError } from "@core/error.ts";
 import { logger } from "@utils/logger.ts";
 import { pidAlive } from "@utils/process-group.ts";
@@ -607,6 +608,9 @@ export class WorkflowDispatchTool extends WorkflowTool {
             runId,
             `Workflow run ${runId}: crashed (${managed.error})\nrun dir: ${runDir}`,
             { sessionId: callingSessionId },
+            // A crashed run is a failed delivery, not a completed one: the
+            // heading follows the status like every other notice.
+            TASK_STATUS.FAILED,
           );
         }
       });

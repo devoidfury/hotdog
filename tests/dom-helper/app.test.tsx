@@ -3833,6 +3833,67 @@ describe("subagents sidebar and main-view transcript", () => {
     await tick();
   });
 
+  // The owner's staleness report, client half: the daemon now carries the
+  // settle frame out to a pane watching one of the manager's workers
+  // (server.ts's observer fan-out), and the client already accepts
+  // taskUpdate unconditionally. This pins the client side -- the board moves
+  // WHILE the pane stays on the worker; nothing trips back to the manager.
+  it("a settle frame arriving in the worker view moves the card to Settled in place", async () => {
+    await attach();
+    ws.fireMessage({
+      type: "taskList",
+      tasks: [
+        task({ taskId: "task-a", agentSessionId: "wsess-1" }),
+        task({ taskId: "task-b", agentSessionId: "wsess-2", createdAt: Date.now() - 9000 }),
+      ],
+    });
+    await tick();
+    expect(els(".subagent-row")).toHaveLength(2);
+    expect(el(".subagents-meta")!.textContent).toBe("2 live");
+
+    // Watch worker-1: the pane becomes the worker's session view.
+    clearSent();
+    els(".subagent-row")
+      .find((r) => r.getAttribute("data-task-id") === "task-a")!
+      .click();
+    await tick();
+    expect(sent<{ sessionId: string }>("switchSession")[0]?.sessionId).toBe("wsess-1");
+    workerAttach("wsess-1");
+    await tick();
+
+    // The settle frame lands while the pane is on the worker.
+    clearSent();
+    ws.fireMessage({
+      type: "taskUpdate",
+      task: task({
+        taskId: "task-a",
+        agentSessionId: "wsess-1",
+        status: "completed",
+        inRun: false,
+        endedAt: Date.now(),
+      }),
+    });
+    await tick();
+
+    // task-a LEFT the live deck and rides the Settled badge field; task-b is
+    // still live. The board moved in place.
+    expect(els(".subagent-row")).toHaveLength(1);
+    expect(els(".subagent-row")[0]!.getAttribute("data-task-id")).toBe("task-b");
+    expect(el(".subagents-meta")!.textContent).toBe("1 live");
+    expect(el(".subagents-settled-label")!.textContent).toBe("Settled · 1");
+    expect(els(".subagent-badge")[0]!.getAttribute("data-task-id")).toBe("task-a");
+    // No navigation: the pane never asked to leave the worker view.
+    expect(sent("switchSession")).toHaveLength(0);
+    expect(sent("viewLog")).toHaveLength(0);
+
+    // Leave the worker view and clear the board for the next test.
+    el("#close-subagent-view-btn").click();
+    await tick();
+    await attach();
+    ws.fireMessage({ type: "taskList", tasks: [] });
+    await tick();
+  });
+
   it("reopening a SETTLED row goes through the durable log; a live reopen is a plain attach", async () => {
     const S = "task-settle-reopen";
     const L = "task-live-reopen";

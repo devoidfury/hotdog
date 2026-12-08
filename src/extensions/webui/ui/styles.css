@@ -1464,7 +1464,6 @@ body.logs-resizing .sidebar-header-resize {
 
 .log-item.active {
     background: rgba(52, 211, 153, 0.1);
-    border-color: rgba(52, 211, 153, 0.3);
 }
 
 /* A SELECTED row with a deck reads as ONE continuous highlight with it

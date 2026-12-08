@@ -411,15 +411,22 @@ describe("kind-aware refusal table: honest errors, no state moved", () => {
 
 // ── Scope isolation + auth gate ──────────────────────────────────────────────
 
-describe("frame isolation both ways + unauth refusal (gate untouched)", () => {
-  it("worker-scoped frames never reach the manager watcher, task frames never reach the worker watcher", async () => {
+describe("frame scoping + unauth refusal (gate untouched)", () => {
+  it("worker activity never reaches the manager watcher; task frames emitted before the worker channel exists are not replayed to it", async () => {
     const h = await makeHarness();
     try {
       const w = await watchWorker(h);
       h.emit({ type: OUTPUT_EVENT.ASSISTANT_MESSAGE, content: "worker says hi" });
       await sleep(20);
       expect(frames(h.ws).some((m) => m.sessionId === h.workerSid)).toBe(false);
-      // Task-control frames (manager-scoped) do NOT cross to the worker watcher.
+      // Delivery is LIVE-ONLY: this task's status frames (QUEUED at spawn,
+      // RUNNING at entry.start()) all fired before watchWorker upgraded the
+      // socket, so the worker channel did not exist yet and nothing is
+      // replayed retroactively. Task frames emitted AFTER attach DO reach
+      // the worker watcher -- the manager->children fan-out is the shipped
+      // doctrine, pinned positively in websocket-task-ticker.test.ts -- so
+      // read this assertion as the no-replay property, never as "task
+      // frames are worker-blind".
       const wf = frames(w);
       expect(wf.some((m) => m.type === S2C.TASK_UPDATE && m.task?.taskId === h.taskId)).toBe(false);
       // Manager watcher DOES see the task traffic (scope alive on that side).

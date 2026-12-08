@@ -328,11 +328,23 @@ export function createWsServer(
     tm.setObserver((ev: TaskObserverEvent) => {
       if (ev.kind === "task") {
         if (ev.task.sessionId) {
-          registry.broadcastScoped(ev.task.sessionId, {
+          const frame = {
             type: S2C.TASK_UPDATE,
             // Wire-mapped beside the snapshot idiom (agentLogPath rides).
             task: taskWire(ev.task),
-          });
+          };
+          registry.broadcastScoped(ev.task.sessionId, frame);
+          // broadcastScoped only reaches sockets whose active session IS
+          // the manager, so a pane attached to one of this manager's
+          // workers would watch its board freeze. The deck's join rule
+          // (sidebar/sessions.tsx) already treats a worker pane as
+          // looking at the manager's board, so the same frame rides the
+          // manager->children edge.
+          for (const t of tm.listTasks()) {
+            // This manager's workers only -- never another manager's.
+            if (t.sessionId !== ev.task.sessionId) continue;
+            if (t.agentSessionId) registry.publish(t.agentSessionId, frame);
+          }
         }
         // The subagent boards nested under the sidebar cards render from the
         // SESSIONS rows' sync `subagents` stamp, and the scoped frame above

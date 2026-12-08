@@ -10,6 +10,9 @@ import { OUTPUT_EVENT } from "@core/context/output.ts";
 import { LlmError } from "@core/error.ts";
 import { Message } from "@core/context/message.ts";
 import { INTERRUPTED_TOOL_RESULT } from "@core/context/repair.ts";
+import { MockLLMClient, buildStreamResponse } from "../helpers.ts";
+import { createFixture } from "../mocks/fixtures.ts";
+import { MockTool } from "../mocks/tools.ts";
 
 // ── Shared mock factories ────────────────────────────────────────────────
 
@@ -1451,5 +1454,70 @@ describe("MessageBus continuation turns", () => {
     const bus = new MessageBus({ sessionManager: createMockSessionManager(() => agent), sink: createMockSink() });
     await bus._processMessage({ content: "", continuation: true });
     expect(ran).toBe(false);
+  });
+});
+
+// ── The join: a REAL Agent behind a REAL bus ───────────────────────────────
+// Every other pin here drives a mock agent, and core-agent.test.ts calls
+// agent.steer directly: neither wires the two halves together, so a refactor
+// of either seam could break the join with the suite green. This one drives
+// the producer's enqueue through the real bus into the real Agent's
+// steeringQueue and #drainSteering.
+
+describe("a real Agent behind the real bus (the steer join)", () => {
+  const NOTICE = "## Task t1 completed\nresult";
+
+  /** Bounded wait on a predicate (the turn-end event). */
+  async function settles(pred: () => boolean): Promise<void> {
+    for (let i = 0; i < 400 && !pred(); i++) await new Promise((r) => setTimeout(r, 5));
+    expect(pred()).toBe(true);
+  }
+
+  it("a steered system notice lands in the Agent's context as harness input", async () => {
+    const events: Array<Record<string, unknown>> = [];
+    const sink = { emit: (e: unknown): void => void events.push(e as Record<string, unknown>) };
+    let bus: MessageBus;
+    // The mid-run window a completion notice actually lands in: the tool
+    // stands still, the producer enqueues, the bus steers it in.
+    const hold = new MockTool({
+      name: "hold",
+      execute: async () => {
+        bus.enqueue(NOTICE, { source: "harness", steering: true, system: true });
+        await bus.steeringPending; // the handoff to the agent has happened
+        return "held";
+      },
+    });
+    const mockLLM = new MockLLMClient({
+      responseSequences: [
+        buildStreamResponse({ content: "", toolCalls: [{ index: 0, name: "hold", arguments: "{}", id: "c1" }] }),
+        buildStreamResponse({ content: "Done." }),
+      ],
+    });
+    const { agent, toolRegistry } = createFixture({ mockLLM, sink });
+    toolRegistry.register("hold", hold);
+    bus = new MessageBus({ sessionManager: createMockSessionManager(() => agent), sink });
+    // The host wiring (session/index.ts): an idle steer hands back to the bus.
+    agent.enqueueCallback = (content, opts) => bus.enqueue(content, opts);
+
+    bus.enqueue("go");
+    const loop = bus.run();
+    await settles(() =>
+      events.some((e) => e.type === OUTPUT_EVENT.SESSION_STATE && e.key === "working" && e.value === false),
+    );
+    bus.cancel();
+    await loop;
+
+    const notice = agent.context.log.getAll().find((m) => m.content === NOTICE);
+    // The reason `source` rides the seam: dropped, it would append a trusted
+    // harness notice as USER input.
+    expect(notice?.role).toBe("harness");
+    expect(notice?.source).toBe("harness");
+    // The system tag rides the same join, so the notice keeps the transcript
+    // echo the queued path gives every completion.
+    expect(
+      events.some(
+        (e) => e.type === OUTPUT_EVENT.USER_MESSAGE && String(e.content).includes("## Task t1 completed"),
+      ),
+    ).toBe(true);
   });
 });

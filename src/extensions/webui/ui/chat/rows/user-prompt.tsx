@@ -33,19 +33,34 @@
 // typed. The human owns the node until submit/cancel; the diff never reads
 // or rewrites it.
 //
-// Security doctrine: prompt and queued note are TEXT CHILDREN (real text
-// nodes; hostile content displays, never parses). The ONE innerHTML site is
-// the attachment <pre>, the same sanitizer-backed site HEAD's
-// appendAttachments had: highlightedContentHtml output (every run
-// escapeHtml'd, same codeRuns/markdown scanners as the md engine), painted
-// into a CHILDLESS host through a once-per-row ref so the diff has no child
-// slots there (the md-host idiom). The summary path -- HEAD ran it through
-// sanitize() + innerHTML (parser decode, net-net spoofSafe) -- is a
-// spoofSafe'd text node: same rendered bytes, no parser in the loop.
+// Security doctrine: the prompt rides the SAME engine the assistant lane
+// rides (parseMarkdown + renderSessionLinkedMd); the queued note stays a
+// TEXT CHILD. The engine is the sanitizer, not a trust boundary -- the user
+// lane carries MODEL-authored text too (a drained steer re-enters the
+// worker's stream as its USER_MESSAGE event: subagent completion notices),
+// and the engine's rules are lane-blind: every text node is
+// escapeHtml(spoofSafe(x)), hrefs/src pass an allow-listed scheme gate, and
+// md-parser has no raw-HTML node type. Sharing it weakens no gate; it ADDS
+// the spoof neutralization a bare JSX text child never had (jsx/core escapes
+// text but does not spoofSafe it -- the same asymmetry the attachment
+// summary note below spells out). The queued note is static prose with no
+// markup in it, so a text node stays the honest render.
+//
+// The prompt's innerHTML sites are the md host and the attachment <pre>,
+// both sanitizer-backed, both painted into CHILDLESS hosts through a
+// once-per-row ref so the diff has no child slots there (the md-host idiom
+// rows/assistant-row.tsx uses): engine nodes are never diff inputs, so a
+// fold toggle or a queued settle cannot reconcile against them. The summary
+// path -- HEAD ran it through sanitize() + innerHTML (parser decode, net-net
+// spoofSafe) -- is a spoofSafe'd text node: same rendered bytes, no parser
+// in the loop.
 
 import { sanitize } from "../../utils.ts";
 import { spoofSafe } from "@utils/spoof.ts";
 import { kickLangs } from "../../syntax-load.ts";
+import { parseMarkdown } from "@utils/md-parser.ts";
+import { renderSessionLinkedMd } from "../session-links.ts";
+import { mdFenceLangs } from "../md-fences.ts";
 import { codeRuns, type CodeRun } from "../tool-block.tsx";
 import { guessLangForBase } from "@utils/syntax/index.ts";
 import { collectMdLangs, hasFrontmatter, tokenizeMarkdownDoc } from "@utils/syntax/markdown.ts";
@@ -58,10 +73,10 @@ import { mountImageStripInto } from "./images.tsx";
  * Long user prompts (workflow task descriptions, pasted docs) render folded
  * to this many SOURCE lines with a chevron toggle (one message ate a
  * viewport). Source lines: no layout math, and a replayed log folds
- * identically to a live row. Folding is a CSS clamp: the full text stays in
- * the DOM,
- * so the row's textContent search still sees the hit, and revealMatch opens
- * the fold before flashing (expand-on-hit). User messages only -- assistant
+ * identically to a live row. Folding is a CSS clamp: nothing is cut for
+ * length, so the text stays in the DOM and revealMatch opens the fold before
+ * flashing (expand-on-hit). What the scan reads is the RENDERED text, so a
+ * needle spanning a source newline no longer matches. User messages only -- assistant
  * prose is structured markdown, and attachments already ride details boxes.
  */
 export const USER_PROMPT_FOLD_LINES = 4;
@@ -136,6 +151,10 @@ interface EditKey {
 
 export interface UserPromptRow {
   readonly host: HTMLElement;
+  /** The row's SOURCE bytes -- what was sent, markdown syntax and line
+   *  breaks intact. The rendered DOM is never a reader's source: the retry
+   *  chip resends this, and the editor prefills from it. */
+  readonly source: string;
   /** The clamp + the toggle's aria pair, as state. Unchanged answers render
    *  nothing; a dead row ignores words silently (sweep policy: controllers
    *  outlive rows on cut paths without a warn). */
@@ -219,6 +238,17 @@ export function mountUserPromptRow(
   let areaEl: { value: string } | null = null;
   let prefill = "";
   let stripMounted = false;
+  // The md host: the engine's exclusive write target, childless to the diff.
+  let mdHost: HTMLElement | null = null;
+
+  /** Paint the row's markdown through the assistant lane's own route. The
+   *  SOURCE (`content`) is the only input: the rendered DOM is never read
+   *  back, so the editor prefill, the retry resend and the fold count keep
+   *  seeing the bytes the human (or the steer) actually sent. */
+  function paintMd(): void {
+    if (mdHost === null) return;
+    mdHost.innerHTML = renderSessionLinkedMd(parseMarkdown(content));
+  }
 
   // ── Stable identities, created once per row: an inline arrow re-fires
   // null-then-node every render -- for the strip that re-arms a fetch, for
@@ -248,6 +278,16 @@ export function mountUserPromptRow(
     };
     return { path: f.path, ref };
   });
+  // The md host's once-per-row attach ref (assistant-row.tsx's idiom): first
+  // bind wins, a `null` re-fire leaves the capture alone. Fences render
+  // PLAIN first and repaint once a lang's chunk lands -- the same lazy
+  // registry posture the attachment boxes take.
+  const mdRef: Ref = (el) => {
+    if (el === null || mdHost !== null) return;
+    mdHost = el as unknown as HTMLElement;
+    paintMd();
+    kickLangs(mdFenceLangs(parseMarkdown(content)), paintMd);
+  };
   const areaRef: Ref = (el) => {
     areaEl = el as unknown as { value: string } | null;
     if (el !== null) {
@@ -273,11 +313,10 @@ export function mountUserPromptRow(
       <>
         <div className="bubble">
           <div
-            className={folded ? "content prompt-folded" : "content"}
+            className={folded ? "content md-content prompt-folded" : "content md-content"}
             {...(editing ? { hidden: "" } : {})}
-          >
-            {content}
-          </div>
+            ref={mdRef}
+          />
           {/* The toggle rides directly under the clamped text, above the
               images and attachment boxes: it owns the prompt, not the
               boxes below it. */}
@@ -410,6 +449,9 @@ export function mountUserPromptRow(
     content = next;
     folded = next.split("\n").length > USER_PROMPT_FOLD_LINES;
     edited = true;
+    // The engine's bytes follow the SOURCE; the host is childless to the diff,
+    // so this is the only route by which new content reaches the DOM.
+    paintMd();
     if (editing) {
       editing = false;
       row.host.classList.remove("editing");
@@ -433,6 +475,9 @@ export function mountUserPromptRow(
   });
   const ctl: UserPromptRow = {
     host: row.host,
+    get source() {
+      return content;
+    },
     setFolded,
     isFolded: () => folded,
     settleQueued,

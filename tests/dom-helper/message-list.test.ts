@@ -8,6 +8,7 @@ import { createMessageList, type MessageListManager, type UiImage } from "@exten
 import { createRowMounts } from "@extensions/webui/ui/chat/row-mount.ts";
 import { mountQuestionRow, questionRowFor } from "@extensions/webui/ui/chat/rows/question-form.tsx";
 import { mountAssistantRow } from "@extensions/webui/ui/chat/rows/assistant-row.tsx";
+import { userPromptRowFor } from "@extensions/webui/ui/chat/rows/user-prompt.tsx";
 import { createNode, type DomNode } from "@utils/jsx";
 
 let container: HTMLElement;
@@ -921,7 +922,9 @@ describe("session log replay", () => {
       { source: "input", content: [{ type: "text", text: "part one" }, { type: "image" }, { type: "text", text: "part two" }] },
       { source: "input", content: null as unknown as string },
     ]);
-    expect(container.querySelector(".message.user .content")!.textContent).toBe("part one\npart two");
+    // Both text parts reach the row; markdown folds the join's newline the
+    // way it folds any paragraph's soft break.
+    expect(container.querySelector(".message.user .content")!.textContent).toBe("part one part two");
   });
 
   it("tolerates bookkeeping entries with plain-object content (old cold logs)", () => {
@@ -3547,7 +3550,9 @@ describe("long user prompt fold (owner ruling 2026-11-18)", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     // The full text stays in the DOM: the fold is a clamp, not a truncation
     // (the search scan reads row.textContent with the hidden part included).
-    expect(content.textContent).toBe(longPrompt);
+    // Markdown folds a paragraph's soft breaks into spaces, so the pin is on
+    // the words: every source line is still rendered, none truncated.
+    expect(content.textContent).toBe("TASK header line body b c d e the tail needle");
   });
 
   it("the toggle opens and closes the fold, keeping the aria pair honest", () => {
@@ -4320,12 +4325,16 @@ describe("command-result row: the retry-chip tail rule (slice 6a)", () => {
     ml.handleUserMessage({ content: "original", clientMessageId: "c1" });
     ml.handleCommandResult({ content: "boom", isRunError: true });
     const btn = chip()!;
-    const promptRow = container.querySelector(".message.user")!;
+    const promptRow = container.querySelector<HTMLElement>(".message.user")!;
     // The restamp half of settleEdit, reached directly because settleEdit
     // itself cuts everything after the prompt row -- and the errored row
     // is the chip's host, so the public cut would take the chip down too.
     promptRow.setAttribute("data-client-message-id", "c9");
-    promptRow.querySelector(".content")!.textContent = "rewritten";
+    // The text half goes through the row's SOURCE (the controller the module
+    // table hands out -- the same door settleEdit speaks through): the row
+    // renders markdown now, so writing the DOM's text would not be a rewrite
+    // the chip could see.
+    userPromptRowFor(promptRow)?.applyEdit("rewritten");
     btn.click(); // the handler re-derives source, id AND text, right now
     expect(resends).toEqual([["c9", "rewritten"]]);
   });
@@ -4485,7 +4494,8 @@ describe("user prompt row as a mount (slice 6b)", () => {
     const row = container.children[0] as HTMLElement;
     expect(container.children).toHaveLength(1);
     const content = row.querySelector(".content")!;
-    expect(content.textContent).toBe(`${longPrompt}\nextra long now`);
+    // Markdown folds the source's soft breaks; the words are the pin.
+    expect(content.textContent).toBe("TASK header b c d e the tail needle extra long now");
     // The clamp re-derives; the toggle NEVER appears on a row created short
     // (the imperative builder only ever created it at row build time).
     expect(content.classList.contains("prompt-folded")).toBe(true);
@@ -4606,6 +4616,101 @@ describe("user prompt row as a mount (slice 6b)", () => {
     expect(lines[0]).toContain("[row-mount]");
     expect(nestedEl!.childNodes).toHaveLength(0); // nothing painted into the orphan host
     expect(container.children).toHaveLength(0);
+  });
+});
+
+// ── The user prompt rides the markdown pipeline ────────────────────
+// The user lane carries MODEL-authored text too (a drained steer re-enters
+// the worker's stream as its USER_MESSAGE event -- subagent completion
+// notices), so it renders through the same engine the assistant lane uses.
+// The engine is the sanitizer, not a trust boundary: every text node rides
+// escapeHtml(spoofSafe(x)), hrefs/src pass an allow-listed scheme gate, and
+// there is no raw-HTML node type. Sharing it weakens no gate; it ADDS the
+// spoof neutralization a bare JSX text child never had.
+
+describe("user prompt markdown (the steer lane renders)", () => {
+  it("a user prompt with markdown renders through the pipeline", () => {
+    setup();
+    ml.handleUserMessage({ content: "## Task done\n\n**bold** and `code`\n\n- one\n- two" });
+    const content = container.querySelector(".message.user .content")!;
+    expect(content.querySelector("h2")?.textContent).toBe("Task done");
+    expect(content.querySelector("strong")?.textContent).toBe("bold");
+    expect(content.querySelector("code.inline-code")?.textContent).toBe("code");
+    expect([...content.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["one", "two"]);
+    // The md class the engine's stylesheet keys on, so the bubble's blocks
+    // are styled the way an assistant's are.
+    expect(content.classList.contains("md-content")).toBe(true);
+  });
+
+  it("a row re-render does not touch the engine's nodes: the md host is childless to the diff", () => {
+    setup();
+    const lines = ["# Head", "", "a\nb\nc\nd\ne", "", "the tail"];
+    ml.handleUserMessage({ content: lines.join("\n"), clientMessageId: "c1" });
+    const content = container.querySelector(".message.user .content")!;
+    const painted = [...content.children];
+    expect(painted.length).toBeGreaterThan(1);
+    // The clamp re-render (and the queued settle's) diff over this host: a
+    // host WITH child slots would reconcile the engine's nodes away.
+    (container.querySelector(".user-fold-toggle") as HTMLElement).click();
+    expect(content.classList.contains("prompt-folded")).toBe(false);
+    const after = [...content.children];
+    expect(after).toHaveLength(painted.length);
+    // Identity, not equality: the engine's nodes must be the SAME nodes.
+    painted.forEach((el, i) => expect(after[i]).toBe(el));
+    expect(content.querySelector("h1")?.textContent).toBe("Head");
+  });
+
+  it("the security posture holds: no raw markup, no script-capable href, no injected element", () => {
+    setup();
+    ml.handleUserMessage({
+      content: "<script>alert(1)</script>\n\n<img src=x onerror=alert(1)>\n\n[x](javascript:alert(1))\n\n![i](javascript:alert(1))",
+    });
+    const content = container.querySelector(".message.user .content")!;
+    expect(content.querySelector("script")).toBeNull();
+    expect(content.querySelector("img")).toBeNull();
+    expect(content.querySelectorAll("a")).toHaveLength(0);
+    expect(content.querySelector("[onerror]")).toBeNull();
+    // The hostile bytes still DISPLAY (escaped, as text) -- rendering must
+    // not swallow them the way a naive sanitizer would.
+    expect(content.textContent).toContain("<script>alert(1)</script>");
+    expect(container.innerHTML).not.toContain("<script>alert");
+  });
+
+  it("the posture is STRICTER than the old text child: bidi spoofing is neutralized", () => {
+    setup();
+    // The trojan-source class the attachment summaries already neutralize.
+    ml.handleUserMessage({ content: "review report\u202Egpj.exe now" });
+    const content = container.querySelector(".message.user .content")!;
+    expect(content.textContent).toContain("[U+202E]");
+  });
+
+  it("the row's SOURCE stays the source of truth: a settled edit repaints, and the retry chip resends the raw prompt", () => {
+    const resends: Array<[string, string]> = [];
+    setup({ onEditResend: (id, text) => resends.push([id, text]) });
+    ml.setEditAffordances(true);
+    ml.handleUserMessage({ content: "**bold**\nsecond line", clientMessageId: "c1" });
+    const content = container.querySelector(".message.user .content")!;
+    expect(content.querySelector("strong")?.textContent).toBe("bold");
+
+    // The renderer must not become the store: the retry chip re-derives the
+    // prompt it resends from the row's SOURCE, not from the rendered text
+    // (which has lost the markdown syntax and the line breaks).
+    ml.handleCommandResult({ content: "provider exploded", isRunError: true });
+    (container.querySelector(".retry-resend") as HTMLElement).click();
+    expect(resends).toEqual([["c1", "**bold**\nsecond line"]]);
+
+    // The editor prefills the SOURCE too.
+    (container.querySelector(".edit-resend") as HTMLElement).click();
+    expect((container.querySelector(".edit-input") as unknown as { value: string }).value).toBe(
+      "**bold**\nsecond line",
+    );
+    (container.querySelector(".edit-cancel") as HTMLElement).click();
+
+    // A settled edit repaints the row through the engine.
+    expect(ml.settleEdit("c1", "## New\n\n*it*", "c1b")).toBe(true);
+    const after = container.querySelector(".message.user .content")!;
+    expect(after.querySelector("h2")?.textContent).toBe("New");
+    expect(after.querySelector("em")?.textContent).toBe("it");
   });
 });
 

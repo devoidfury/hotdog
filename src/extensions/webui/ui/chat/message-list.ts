@@ -1059,10 +1059,13 @@ export function createMessageList(
   // revealMatch/settleEdit/sweeps must speak to them too.
 
   /** The prompt text of a user row (the retry resends it unchanged); ""
-   *  when the row carries none. A READER only: the fold/editor/pencil
-   *  writes live in the row controller (rows/user-prompt.tsx). */
+   *  when the row carries none. The row's SOURCE, read through its
+   *  controller: the row now renders markdown, so its DOM text is a
+   *  rendering (syntax consumed, soft breaks folded) and must never be sent
+   *  back as the prompt. A READER only: the fold/editor/pencil writes live
+   *  in the row controller (rows/user-prompt.tsx). */
   function rowPromptText(row: HTMLElement): string {
-    return row.querySelector(".content")?.textContent ?? "";
+    return userPromptRowFor(row)?.source ?? "";
   }
 
   // The container can arrive as an opaque handle that only records children,

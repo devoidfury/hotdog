@@ -190,6 +190,35 @@ describe("MessageBus steering (enqueue with steering: true)", () => {
     });
   });
 
+  // The worker steer path (TaskManager.sendFollowUp) settles its own items and
+  // emits its own frames; a worker has no bus to do it. A manager session's
+  // steers must never pick up a second emitter: one queue change, one frame.
+  it("emits exactly one frame per queue change (no second settle emitter)", async () => {
+    const accepted: Array<{ settle: () => void }> = [];
+    const agent = {
+      ...createMockAgent(),
+      steer: (_c: string, onDelivered?: () => void) =>
+        accepted.push({ settle: () => onDelivered?.() }),
+    };
+    const sink = createMockSink();
+    const bus = new MessageBus({ sessionManager: createMockSessionManager(() => agent), sink });
+    bus.isRunning = true;
+    bus.enqueue("do this too", { steering: true });
+    await bus.steeringPending;
+    accepted[0]?.settle();
+    expect(
+      sink._emitted.filter((e) => (e as { type: number }).type === OUTPUT_EVENT.QUEUE_UPDATE),
+    ).toEqual([
+      {
+        type: OUTPUT_EVENT.QUEUE_UPDATE,
+        pending: 1,
+        preview: "do this too",
+        items: [{ id: "q1", mode: "steer", text: "do this too" }],
+      },
+      { type: OUTPUT_EVENT.QUEUE_UPDATE, pending: 0, preview: "", items: [] },
+    ]);
+  });
+
   it("emits a queue-view update when a steering submit falls back to the normal queue", () => {
     // The event's contract grew from "steer chip changed" to "the visible
     // queue changed": pending/preview keep their steer-only meaning (0/""

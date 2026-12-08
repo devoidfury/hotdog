@@ -8,10 +8,14 @@ import { TaskManager } from "@core/session/task-manager.ts";
 import { TaskHandle, TASK_STATUS, MAX_TERMINAL_TASKS, type WorkerSessionStartedInfo } from "@core/session/task-types.ts";
 import { makeProviderHealth } from "@core/session/provider-health.ts";
 import { contentToText } from "@core/context/message.ts";
+import { OUTPUT_EVENT } from "@core/context/output.ts";
 import { createHooks } from "@core/hooks.ts";
 import { initializeLogger, resetLoggerForTesting, type LogEvent } from "@utils/logger.ts";
 import { LlmError } from "@core/error.ts";
 import { createConfigStore } from "@core/config/store.ts";
+import { MockLLMClient, buildStreamResponse } from "../helpers.ts";
+import { createFixture } from "../mocks/fixtures.ts";
+import { MockTool } from "../mocks/tools.ts";
 
 /** The harness structure a task result is delivered as. */
 function resultParts(taskId: string, result: string) {
@@ -137,6 +141,159 @@ describe("TaskManager", () => {
 
       releaseRun();
       await settle(() => manager.taskStatus("task-1") === TASK_STATUS.COMPLETED, "completion");
+    });
+  });
+
+  // The step-2 gap: a subagent view's composer steers through this seam
+  // (C2S taskFollowup), and a worker agent has NO MessageBus -- so the item
+  // carried no id, emitted no QUEUE_UPDATE, and the box never showed it.
+  describe("worker steer queue (the queue box for a subagent)", () => {
+    /** A fake worker agent carrying the Agent steering seam (steer /
+     *  steeringQueue / removeSteering / editSteering) under the contract the
+     *  real-Agent pin below drives for real. */
+    function workerAgent(sid = "worker-queue-1") {
+      const steeringQueue: Array<{ content: string; onDelivered?: () => void; id?: string }> = [];
+      let releaseRun!: () => void;
+      const agent = {
+        sessionId: sid,
+        steeringQueue,
+        run: () => new Promise<void>((resolve) => { releaseRun = resolve; }),
+        notifyCompletion: () => {},
+        steer: (content: string, onDelivered?: () => void, opts?: { id?: string }) => {
+          steeringQueue.push({
+            content,
+            ...(onDelivered ? { onDelivered } : {}),
+            ...(opts?.id !== undefined ? { id: opts.id } : {}),
+          });
+        },
+        removeSteering: (id: string) => {
+          const i = steeringQueue.findIndex((e) => e.id === id);
+          if (i < 0) return false;
+          steeringQueue.splice(i, 1);
+          return true;
+        },
+        editSteering: (id: string, content: string) => {
+          const item = steeringQueue.find((e) => e.id === id);
+          if (!item) return false;
+          item.content = content;
+          return true;
+        },
+      };
+      return { agent, steeringQueue, releaseRun: () => releaseRun() };
+    }
+
+    function managerFor(agent: Record<string, unknown>) {
+      return new TaskManager({
+        buildAgent: async () => agent as any,
+        modelRegistry: {} as any,
+        config: {} as any,
+        maxIterations: 100,
+        taskProfile: "default",
+      });
+    }
+
+    /** QUEUE_UPDATE frames the observer relayed for this manager. */
+    function queueUpdates(observed: unknown[]): Array<{ pending: number; preview: string; items: unknown[] }> {
+      return observed
+        .filter(
+          (e) =>
+            (e as { kind?: string }).kind === "activity" &&
+            (e as { event?: { type?: number } }).event?.type === OUTPUT_EVENT.QUEUE_UPDATE,
+        )
+        .map((e) => (e as { event: { pending: number; preview: string; items: unknown[] } }).event);
+    }
+
+    it("a worker steer carries an id and re-attests the queue over the observer", async () => {
+      const { agent, steeringQueue } = workerAgent();
+      const manager = managerFor(agent);
+      const observed: unknown[] = [];
+      manager.setObserver((ev) => observed.push(ev));
+
+      await manager.spawnTask("task-1", "Do it");
+      await settle(() => manager._test_tasks.get("task-1")!.agent !== null, "agent build");
+
+      expect(manager.sendFollowUp("task-1", "steer me")).toBe(true);
+
+      const updates = queueUpdates(observed);
+      expect(updates).toHaveLength(1);
+      expect(updates[0]!.items).toEqual([{ id: expect.any(String), mode: "steer", text: "steer me" }]);
+      // The id is not decorative: it addresses the item in the agent's own
+      // steering queue, which is what cancel/edit act on.
+      expect(steeringQueue.map((e) => e.id)).toEqual([
+        (updates[0]!.items[0] as { id: string }).id,
+      ]);
+      expect(updates[0]!.pending).toBe(1);
+      expect(updates[0]!.preview).toBe("steer me");
+
+      // The model has now seen it: the drain settles the entry, and the box
+      // re-attests empty at that moment (not at the next steer).
+      steeringQueue.shift()!.onDelivered?.();
+      const settled = queueUpdates(observed);
+      expect(settled).toHaveLength(2);
+      expect(settled[1]!.items).toEqual([]);
+    });
+
+    // The fake above stands in for the Agent steering seam; this one drives
+    // the REAL Agent (bus-less, like a task worker) so a refactor of either
+    // half cannot keep the suite green while the join is broken.
+    it("the real Agent's steering queue is the view: id in, drain settles it out", async () => {
+      const observed: unknown[] = [];
+      let manager: TaskManager;
+      const hold = new MockTool({
+        name: "hold",
+        execute: async () => {
+          expect(manager.sendFollowUp("task-1", "steer me")).toBe(true);
+          return "held";
+        },
+      });
+      const mockLLM = new MockLLMClient({
+        responseSequences: [
+          buildStreamResponse({ content: "", toolCalls: [{ index: 0, name: "hold", arguments: "{}", id: "c1" }] }),
+          buildStreamResponse({ content: "Done." }),
+        ],
+      });
+      const { agent, toolRegistry } = createFixture({ mockLLM, sink: null });
+      toolRegistry.register("hold", hold);
+      manager = new TaskManager({
+        buildAgent: async () => agent as any,
+        modelRegistry: {} as any,
+        config: {} as any,
+        maxIterations: 100,
+        taskProfile: "default",
+      });
+      manager.setObserver((ev) => observed.push(ev));
+
+      await manager.spawnTask("task-1", "Do it");
+      await settle(() => manager.taskStatus("task-1") === TASK_STATUS.COMPLETED, "turn end");
+
+      const updates = queueUpdates(observed);
+      const id = (updates[0]!.items[0] as { id: string }).id;
+      expect(id).toBeTruthy();
+      // The real Agent parked it under that id, and the drain took it out.
+      expect(agent.steeringQueue).toHaveLength(0);
+      expect(updates.at(-1)!.items).toEqual([]);
+    });
+
+    it("a task ending with an undelivered steer re-attests the box empty", async () => {
+      const { agent, steeringQueue, releaseRun } = workerAgent();
+      const manager = managerFor(agent);
+      const observed: unknown[] = [];
+      manager.setObserver((ev) => observed.push(ev));
+
+      await manager.spawnTask("task-1", "Do it");
+      await settle(() => manager._test_tasks.get("task-1")!.agent !== null, "agent build");
+      expect(manager.sendFollowUp("task-1", "never drained")).toBe(true);
+      expect(queueUpdates(observed).at(-1)!.items).toHaveLength(1);
+
+      // The turn ends with the steer still parked: no turn is left to drain
+      // it, so the row must not survive as a claim the model will answer.
+      releaseRun();
+      await settle(() => manager.taskStatus("task-1") === TASK_STATUS.COMPLETED, "completion");
+
+      const frames = queueUpdates(observed);
+      expect(frames.at(-1)!.items).toEqual([]);
+      expect(manager.workerQueueView("worker-queue-1")).toEqual([]);
+      expect(steeringQueue).toHaveLength(1); // the parked item is the agent's, not the box's
     });
   });
 

@@ -6,6 +6,7 @@ import { describe, it, expect } from "bun:test";
 import { routeMessage } from "@extensions/websocket/message-routing.ts";
 import { C2S, S2C } from "@extensions/websocket/protocol.ts";
 import { MessageBus } from "@core/session/message-bus.ts";
+import { TaskManager } from "@core/session/task-manager.ts";
 import type { AuthMiddleware } from "@extensions/websocket/auth.ts";
 import type { WebSocketQuestionBridge } from "@extensions/websocket/question-input.ts";
 import type { CoreContext } from "@core/extensions/types.ts";
@@ -140,5 +141,100 @@ describe("system notice refusal (wire face)", () => {
     expect(edits[0]!.ok).toBe(false);
     // The notice is untouched: still queued, still not addressable.
     expect(bus.queue).toHaveLength(1);
+  });
+});// The step-2 gap on the wire face: a worker session's queue box has NO bus,
+// so cancel/edit used to resolve nothing and answered with the interactive
+// refusal ("it may have already started"), which is the wrong story for a
+// steer. The worker row must resolve to its task's steer queue instead.
+
+describe("queue ops on a worker session", () => {
+  const WORKER_SID = "worker-queue-ops-1";
+
+  /** A real TaskManager over a fake worker agent carrying the Agent steering
+   *  seam, plus a registry that answers the worker row. */
+  async function stubWorker(): Promise<{
+    registry: any;
+    tm: TaskManager;
+    steeringQueue: Array<{ content: string; id?: string }>;
+    id: string;
+  }> {
+    const steeringQueue: Array<{ content: string; id?: string }> = [];
+    const agent = {
+      sessionId: WORKER_SID,
+      steeringQueue,
+      run: () => new Promise<void>(() => {}),
+      notifyCompletion: () => {},
+      steer: (content: string, _onDelivered?: () => void, opts?: { id?: string }) => {
+        steeringQueue.push({ content, ...(opts?.id !== undefined ? { id: opts.id } : {}) });
+      },
+      removeSteering: (id: string) => {
+        const i = steeringQueue.findIndex((e) => e.id === id);
+        if (i < 0) return false;
+        steeringQueue.splice(i, 1);
+        return true;
+      },
+      editSteering: (id: string, content: string) => {
+        const item = steeringQueue.find((e) => e.id === id);
+        if (!item) return false;
+        item.content = content;
+        return true;
+      },
+    };
+    const tm = new TaskManager({
+      buildAgent: async () => agent as any,
+      modelRegistry: {} as any,
+      config: {} as any,
+      maxIterations: 100,
+      taskProfile: "default",
+    });
+    await tm.spawnTask("task-1", "work");
+    for (let i = 0; i < 400 && !tm._test_tasks.get("task-1")!.agent; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(tm.sendFollowUp("task-1", "the steer")).toBe(true);
+    const registry = {
+      getRow: (sid: string) => (sid === WORKER_SID ? { kind: "worker" } : undefined),
+      getSessionManager: () => ({ getBus: () => undefined }),
+      getTaskManager: () => tm,
+    } as unknown as any;
+    return { registry, tm, steeringQueue, id: steeringQueue[0]!.id! };
+  }
+
+  it("cancels a worker steer through the task's own queue", async () => {
+    const { registry, steeringQueue, id } = await stubWorker();
+    const replies = await send(
+      { type: C2S.QUEUE_CANCEL, sessionId: WORKER_SID, id, requestId: 21 },
+      registry,
+    );
+    expect(replies).toEqual([
+      { type: S2C.QUEUE_OP_RESULT, sessionId: WORKER_SID, requestId: 21, ok: true },
+    ]);
+    expect(steeringQueue).toEqual([]);
+  });
+
+  it("edits a worker steer in place", async () => {
+    const { registry, steeringQueue, id } = await stubWorker();
+    const replies = await send(
+      { type: C2S.QUEUE_EDIT, sessionId: WORKER_SID, id, content: "the fix", requestId: 22 },
+      registry,
+    );
+    expect(replies).toEqual([
+      { type: S2C.QUEUE_OP_RESULT, sessionId: WORKER_SID, requestId: 22, ok: true },
+    ]);
+    expect(steeringQueue.map((e) => e.content)).toEqual(["the fix"]);
+  });
+
+  it("refuses an id that addresses no worker steer, with the worker's own story", async () => {
+    const { registry, steeringQueue } = await stubWorker();
+    const replies = await send(
+      { type: C2S.QUEUE_CANCEL, sessionId: WORKER_SID, id: "q9", requestId: 23 },
+      registry,
+    );
+    expect(replies).toHaveLength(1);
+    expect(replies[0]!.ok).toBe(false);
+    // Not the interactive text: nothing "started" here, the steer is either
+    // delivered to the model or the task is gone.
+    expect(String(replies[0]!.error)).toMatch(/subagent/i);
+    expect(steeringQueue).toHaveLength(1);
   });
 });

@@ -51,7 +51,21 @@ export interface AgentLike {
   abortSignal?: AbortSignal | null;
   notifyCompletion?(result: string): void;
   /** Inject a steering message (drained between LLM calls). See Agent.steer. */
-  steer?(content: string): void;
+  steer?(content: string, onDelivered?: () => void, opts?: { id?: string }): void;
+  /**
+   * The agent's pending steering items -- the queue box's source of truth for
+   * a worker session, which owns no MessageBus to track them (an interactive
+   * session's bus keeps the same fact in #pendingSteers). Items without an id
+   * are in-core injections (a mid-run /skill body), not the user's queue.
+   */
+  steeringQueue?: Array<{
+    content: string | Array<Record<string, unknown>>;
+    id?: string;
+    system?: boolean;
+  }>;
+  /** Addressed steering removal/edit (queue cancel/edit). See Agent. */
+  removeSteering?(id: string): boolean;
+  editSteering?(id: string, content: string | Array<Record<string, unknown>>): boolean;
   commandRegistry?: CommandRegistryLike | null;
   modelRegistry?: Record<string, ModelConfig> | null;
   config?: Record<string, unknown> | null;

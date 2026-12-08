@@ -147,19 +147,57 @@ export function handleCancel(ctx: RouteContext): void {
 const QUEUE_ITEM_GONE =
   "That message is no longer queued -- it may have already started. Stop/interrupt covers in-flight turns.";
 
+/** A worker row's queue is the task's steer queue, not a bus queue: nothing
+ *  "started" in the turn sense, and the task controls are the task's. */
+const WORKER_QUEUE_ITEM_GONE =
+  "That subagent steer is no longer queued -- the model may have already seen it, or its task has ended.";
+
+/**
+ * One session's queue addressee. A worker row owns no bus (its task agent is
+ * steered straight onto the agent), so its rows resolve to the TaskManager's
+ * worker steer queue; an interactive row keeps the bus. The addressee carries
+ * its own refusal text: the two queues fail for different reasons.
+ */
+function queueOps(
+  registry: SessionRegistry,
+  sid: string,
+): {
+  cancel: (id: string) => boolean;
+  edit: (id: string, content: string) => boolean;
+  gone: string;
+} {
+  if (registry.getRow(sid)?.kind === "worker") {
+    const taskManager = registry.getTaskManager();
+    if (taskManager) {
+      return {
+        cancel: (id) => taskManager.cancelWorkerQueued(sid, id),
+        edit: (id, content) => taskManager.editWorkerQueued(sid, id, content),
+        gone: WORKER_QUEUE_ITEM_GONE,
+      };
+    }
+  }
+  const bus = registry.getSessionManager().getBus(sid);
+  return {
+    cancel: (id) => bus?.cancelQueued(id) ?? false,
+    edit: (id, content) => bus?.editQueued(id, content) ?? false,
+    gone: QUEUE_ITEM_GONE,
+  };
+}
+
 export function handleQueueCancel(ctx: RouteContext): void {
   const { ws, msg, registry } = ctx;
   const sid = typeof msg.sessionId === "string" ? msg.sessionId : "";
   const id = typeof msg.id === "string" ? msg.id : "";
   const requestId = msg.requestId ?? null;
   if (!sid || !id) return;
-  const ok = registry.getSessionManager().getBus(sid)?.cancelQueued(id) ?? false;
+  const ops = queueOps(registry, sid);
+  const ok = ops.cancel(id);
   SessionRegistry.sendSafe(ws, {
     type: S2C.QUEUE_OP_RESULT,
     sessionId: sid,
     requestId,
     ok,
-    ...(ok ? {} : { error: QUEUE_ITEM_GONE }),
+    ...(ok ? {} : { error: ops.gone }),
   });
 }
 
@@ -180,12 +218,13 @@ export function handleQueueEdit(ctx: RouteContext): void {
     });
     return;
   }
-  const ok = registry.getSessionManager().getBus(sid)?.editQueued(id, content) ?? false;
+  const ops = queueOps(registry, sid);
+  const ok = ops.edit(id, content);
   SessionRegistry.sendSafe(ws, {
     type: S2C.QUEUE_OP_RESULT,
     sessionId: sid,
     requestId,
     ok,
-    ...(ok ? {} : { error: QUEUE_ITEM_GONE }),
+    ...(ok ? {} : { error: ops.gone }),
   });
 }

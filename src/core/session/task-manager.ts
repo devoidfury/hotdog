@@ -1,8 +1,8 @@
 import { logger } from "@utils/logger.ts";
 import { sleep } from "@utils/promise.ts";
 import { HOOKS } from "../hooks.ts";
-import { Message } from "../context/message.ts";
-import type { OutputEvent } from "../context/output.ts";
+import { Message, contentToText } from "../context/message.ts";
+import { OUTPUT_EVENT, type OutputEvent, type QueuedItemView } from "../context/output.ts";
 import { formatError } from "../error.ts";
 import { ProfileManager } from "../config/profiles.ts";
 import { type CoreConfigWithExtensions } from "../config/schema-loader.ts";
@@ -91,6 +91,10 @@ export class TaskManager {
   /** Host seam: worker-session row birth at the recordAgentSession site
    *  (null: no host row table). See TaskManagerOptions.onWorkerSessionStarted. */
   #onWorkerSessionStarted: ((info: WorkerSessionStartedInfo) => void) | null = null;
+  /** Monotonic worker steer id counter (the queue box's cancel/edit
+   *  addressing). Same `q<N>` grammar the bus mints for its own items; the
+   *  frames carry the session, so the two counters never meet. */
+  #steerSeq = 0;
 
   constructor(options: TaskManagerOptions & TaskManagerRequiredOptions) {
     this.#buildAgent = options.buildAgent;
@@ -341,6 +345,11 @@ export class TaskManager {
       // records either way (the run journal reconciles the run).
       this.#spawnLog?.recordEnd(entry.taskId, status);
       this.#evictTerminalTasks();
+      // A terminal task has no turn left to drain steering, so anything still
+      // parked in its agent's queue is undeliverable: re-attest the worker's
+      // queue box empty instead of leaving a row that claims a steer the model
+      // will never see.
+      if (this.#workerSteerView(entry.agent).length > 0) this.#emitWorkerQueue(entry, []);
     }
   }
 
@@ -942,7 +951,15 @@ export class TaskManager {
     }
 
     if (typeof task.agent.steer === "function") {
-      task.agent.steer(message);
+      // The steer is a queue item, not a fire-and-forget: it gets an id (the
+      // box's cancel/edit address it) and re-attests the view on the way in
+      // and on the way out. A worker has no bus to do this, so the producer
+      // seam owns it. The settle callback is worker-only by construction -- a
+      // manager session's steers are delivered by its bus, which settles its
+      // own entry and emits its own frame.
+      const id = `q${++this.#steerSeq}`;
+      task.agent.steer(message, () => this.#emitWorkerQueue(task, this.#workerSteerView(task.agent)), { id });
+      this.#emitWorkerQueue(task, this.#workerSteerView(task.agent));
       return true;
     }
     return false;
@@ -1004,6 +1021,64 @@ export class TaskManager {
       }
     }
     return undefined;
+  }
+
+  /**
+   * The worker's addressable steer queue: the queue box's view for a worker
+   * session. The agent's OWN steeringQueue is the single source of truth --
+   * a task agent has no MessageBus to track pending steers, and an
+   * interactive session's bus keeps the same fact for its own view. Items
+   * without an id are in-core injections (a mid-run /skill body) and never
+   * the user's queue; a terminal or released worker owns no live steer.
+   */
+  #workerSteerView(agent: AgentLike | null | undefined): QueuedItemView[] {
+    return (agent?.steeringQueue ?? [])
+      .filter((item) => item.id !== undefined && item.system !== true)
+      .map((item) => ({ id: item.id!, mode: "steer" as const, text: contentToText(item.content) }));
+  }
+
+  /** The worker queue view for a session (empty when no RUNNING task owns it). */
+  workerQueueView(agentSessionId: string): QueuedItemView[] {
+    const entry = this.#entryBySession(agentSessionId);
+    return entry ? this.#workerSteerView(entry.agent) : [];
+  }
+
+  /**
+   * Re-attest one worker's queue over the activity relay -- the same path
+   * every other worker OutputEvent rides (the websocket maps it to a
+   * queueUpdate frame on the worker's own channels).
+   */
+  #emitWorkerQueue(entry: TaskEntry, items: QueuedItemView[]): void {
+    this.#notify({
+      kind: "activity",
+      taskId: entry.taskId,
+      event: {
+        type: OUTPUT_EVENT.QUEUE_UPDATE,
+        pending: items.length,
+        preview: items[0]?.text ?? "",
+        items,
+      },
+    });
+  }
+
+  /**
+   * Remove ONE queued steer from a worker session's queue box. False when the
+   * id addresses nothing still parked (already delivered, or never existed).
+   */
+  cancelWorkerQueued(agentSessionId: string, id: string): boolean {
+    const entry = this.#entryBySession(agentSessionId);
+    if (!entry?.agent?.removeSteering?.(id)) return false;
+    this.#emitWorkerQueue(entry, this.#workerSteerView(entry.agent));
+    return true;
+  }
+
+  /** Replace ONE queued steer's content in place (position kept). Same
+   *  addressing rule as cancelWorkerQueued. */
+  editWorkerQueued(agentSessionId: string, id: string, content: string): boolean {
+    const entry = this.#entryBySession(agentSessionId);
+    if (!entry?.agent?.editSteering?.(id, content)) return false;
+    this.#emitWorkerQueue(entry, this.#workerSteerView(entry.agent));
+    return true;
   }
 
   /**

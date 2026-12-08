@@ -97,6 +97,9 @@ async function makeHarness(
   const workerSid = `worker-attach-${Math.random().toString(36).slice(2, 8)}`;
   const releaseBox: { release?: () => void } = {};
   const sinkBox: { emit?: (event: unknown) => void } = {};
+  // The Agent steering seam on the worker: it owns no bus, so its queue
+  // box's rows live in this array (see Agent.steeringQueue).
+  const workerSteers: Array<{ content: string; onDelivered?: () => void; id?: string }> = [];
   const buildAgent = async (config: { model?: string; sessionId?: string; sink?: { emit: (event: unknown) => void } }): Promise<AgentLike> => {
     if (config.sessionId) {
       return makeWsMockAgent({ sessionId: config.sessionId, model: config.model || "test-model" });
@@ -106,6 +109,26 @@ async function makeHarness(
       sessionId: workerSid,
       model: config.model || "test-model",
       abortSignal: null,
+      steeringQueue: workerSteers,
+      steer: (content: string, onDelivered?: () => void, steerOpts?: { id?: string }) => {
+        workerSteers.push({
+          content,
+          ...(onDelivered ? { onDelivered } : {}),
+          ...(steerOpts?.id !== undefined ? { id: steerOpts.id } : {}),
+        });
+      },
+      removeSteering: (id: string) => {
+        const i = workerSteers.findIndex((e) => e.id === id);
+        if (i < 0) return false;
+        workerSteers.splice(i, 1);
+        return true;
+      },
+      editSteering: (id: string, content: string) => {
+        const item = workerSteers.find((e) => e.id === id);
+        if (!item) return false;
+        item.content = content;
+        return true;
+      },
       run: () =>
         new Promise<never>((res, rej) => {
           releaseBox.release = () => res(undefined as never);
@@ -312,6 +335,42 @@ describe("worker attach: windowed replay, cursor, working, subagent fields", () 
       await poll(() => (h.tm.taskStatus(h.taskId) === TASK_STATUS.COMPLETED ? 1 : null), "worker completes");
       expect(h.tm.taskWorkingForAgentSession(h.workerSid)).toBeNull();
       expect(h.tm.taskWorkingForAgentSession("no-such-sid")).toBeNull();
+    } finally {
+      cleanup(h);
+    }
+  });
+});
+
+// ── The queue box on a worker row ────────────────────────────────────────────
+
+describe("worker queue box: the steer rides the worker's own channels", () => {
+  it("a mid-run steer is visible to an attached watcher and re-attested on attach", async () => {
+    const h = await makeHarness();
+    try {
+      // Steered while nobody watches, over the composer's own wire route
+      // (C2S taskFollowup): the push has no channel to land on, so the only
+      // way this socket can learn about it is the attach snapshot.
+      h.send(h.ws, { type: C2S.TASK_FOLLOWUP, taskId: h.taskId, message: "steer me" });
+      expect(h.tm.workerQueueView(h.workerSid)).toHaveLength(1);
+
+      const w = await watchWorker(h);
+      const attested = await poll(
+        () => byType(w, S2C.QUEUE_UPDATE).find((m) => m.sessionId === h.workerSid),
+        "worker queue re-attestation",
+      );
+      expect(attested.items).toEqual([
+        { id: expect.any(String), mode: "steer", text: "steer me" },
+      ]);
+      expect(attested.pending).toBe(1);
+
+      // And from here on the live push reaches the watcher too: the box
+      // re-attests on the next steer instead of waiting for a reconnect.
+      expect(h.tm.sendFollowUp(h.taskId, "and this")).toBe(true);
+      const live = await poll(() => {
+        const frames = byType(w, S2C.QUEUE_UPDATE).filter((m) => m.sessionId === h.workerSid);
+        return frames.length >= 2 ? frames[frames.length - 1] : null;
+      }, "live queue push");
+      expect(live.items.map((i: { text: string }) => i.text)).toEqual(["steer me", "and this"]);
     } finally {
       cleanup(h);
     }

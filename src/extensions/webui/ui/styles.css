@@ -1032,6 +1032,30 @@ body.sidebar-resizing {
     outline-offset: -1px;
 }
 
+/* Catch-up dot (chat.ts's catchupAtom, rendered by SidebarRow): subagent
+   activity that arrived while this session's pane and deck were off screen.
+   The card's corner, NOT the kebab's slot: the kebab is a hover/focus
+   reveal, so a dot beside it would be invisible at rest -- the opposite of
+   an unread signal. The corner is free of the join/hung border (that rides
+   the card's LEFT edge) and of the line-1 right cluster, which the padding
+   reservation yields to (the status badge / Stop never sit under the dot).
+   7px circle in --accent: the .status-disconnected::before size and the
+   accent wash vocabulary. */
+.session-item.catchup {
+    position: relative; /* anchor for the corner dot (joined cards set it too) */
+    padding-right: 18px; /* reserve the corner for the dot */
+}
+
+.row-catchup {
+    position: absolute;
+    top: 9px;
+    right: 9px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+}
+
 /* ── Sidebar Row Grammar (shared by live sessions and cold logs) ───────────
    line 1 (.row-l1): profile · provider/model [status][action] -- the model
        ellipsizes; badge + action form the right-hand cluster

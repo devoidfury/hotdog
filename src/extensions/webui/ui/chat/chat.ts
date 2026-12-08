@@ -17,6 +17,7 @@ import {
 import { createMessageList, MessageListManager } from "./message-list.ts";
 import { versionSkews } from "../build-info.ts";
 import { loadHideThinking, saveHideThinking } from "../thinking-pref.ts";
+import { isCatchupActivity, loadCatchupDots, saveCatchupDots } from "./catchup.ts";
 import type { UiImage } from "./message-list.ts";
 import type { LogInfo, SessionInfo } from "../sidebar/sessions.tsx";
 import {
@@ -119,12 +120,16 @@ const tasksAtom = reactiveState<TaskInfoWire[]>([]);
 const sessionKindAtom = reactiveState<string | null>(null);
 const sessionParentAtom = reactiveState<string | null>(null);
 
-function upsertTask(info: TaskInfoWire): void {
+/** Fold one task row into the feed; the PREVIOUS held row comes back (undefined
+ *  on first sight) so the caller can diff the transition. */
+function upsertTask(info: TaskInfoWire): TaskInfoWire | undefined {
   const tasks = tasksAtom().slice();
   const i = tasks.findIndex((t) => t.taskId === info.taskId);
+  const prev = i >= 0 ? tasks[i] : undefined;
   if (i >= 0) tasks[i] = info;
   else tasks.push(info);
   tasksAtom(tasks);
+  return prev;
 }
 
 /** Drop the ticker: the module-global feed must not outlive the socket. */
@@ -443,6 +448,11 @@ export interface ChatController {
   tasksAtom: Atom<TaskInfoWire[]>;
   sessionKindAtom: Atom<string | null>;
   sessionParentAtom: Atom<string | null>;
+  /** The catch-up dots (sidebar/catchup.ts): manager session ids carrying
+   *  subagent activity that arrived while the session's pane and deck were
+   *  NOT on screen. Hydrated from localStorage at construction (the dot
+   *  survives a reload); clicking the card (the attach) clears its id. */
+  catchupAtom: Atom<ReadonlySet<string>>;
   /** Steer the worker task whose session is on screen (C2S taskFollowup --
    *  the existing, validated steering route onto TaskManager.sendFollowUp).
    *  Text-only on the wire; NO client echo: the drained steer re-enters the
@@ -641,6 +651,142 @@ export function createChat({
   // every transition is a wire fact: sessionCreated attaches, logViewed
   // opens a peek or an observe, log-deletion / any attach closes them.
   const sessionViewAtom = reactiveState<SessionViewState>({ ...ATTACHED_VIEW });
+
+  // ── Catch-up dots (sidebar session cards; see catchup.ts) ───────────────
+  // A lit dot marks subagent activity for a manager session that arrived
+  // while its pane AND deck were off screen. Two channels carry task rows
+  // to the client, and both feed the same rule + store:
+  //   - the taskUpdate feed (upsertTask): per-task deltas for the ATTACHED
+  //     manager -- the server scopes TASK_UPDATE to the attached session's
+  //     sockets, so this channel only ever sees the attached board (a known
+  //     ceiling: it cannot light a dot for a session the pane has left). It
+  //     is also the only carrier of questionPending, which the sidecar never
+  //     rides.
+  //   - the SESSIONS sidecar stamp: the fleet-wide debounced re-push
+  //     (the server's scheduleSidebarRefresh) that keeps BACKGROUND
+  //     managers' boards ticking -- the only channel that carries a
+  //     background manager's settle on main.
+  // Clearing rides the attach itself (switchSession / sessionCreated): the
+  // act of attaching IS the look. Expanding the subagents section neither
+  // clears nor counts as viewing: the sidebar is navigation chrome and a
+  // fold state says nothing about attention -- the pane's SUBJECT is the
+  // honest "what is on screen" signal (the deck's join rule keys on the
+  // same one).
+  const catchupAtom = reactiveState<ReadonlySet<string>>(new Set(loadCatchupDots()));
+  // The sidecar channel's baseline: manager sid -> (taskId -> the last
+  // attested row). A manager's FIRST stamp only establishes the baseline
+  // (arrival is not a transition; page-load lineage would otherwise light
+  // every card at once).
+  const sidecarBaseline = new Map<string, Map<string, TaskInfoWire>>();
+
+  function writeCatchup(next: ReadonlySet<string>): void {
+    catchupAtom(next);
+    saveCatchupDots(next);
+  }
+
+  function markCatchup(sid: string): void {
+    const cur = catchupAtom();
+    if (cur.has(sid)) return;
+    const next = new Set(cur);
+    next.add(sid);
+    writeCatchup(next);
+  }
+
+  /** The attach IS the look: clicking a card (or a reconnect landing on the
+   *  session) clears its dot. A session without a dot is a no-op (no
+   *  storage write, no atom churn). */
+  function clearCatchup(sid: string | null): void {
+    if (!sid) return;
+    const cur = catchupAtom();
+    if (!cur.has(sid)) return;
+    const next = new Set(cur);
+    next.delete(sid);
+    writeCatchup(next);
+  }
+
+  /** Dots for sessions that no longer exist die with the session (the
+   *  subagentsCollapsed prune's stance): the set stays bounded to live
+   *  cards instead of carrying dead ids forever. */
+  function pruneCatchup(live: ReadonlySet<string>): void {
+    const cur = catchupAtom();
+    const next = new Set<string>();
+    let dropped = false;
+    for (const id of cur) {
+      if (live.has(id)) next.add(id);
+      else dropped = true;
+    }
+    if (dropped) writeCatchup(next);
+  }
+
+  /**
+   * Is this session's pane or deck on screen? The two viewing rules the
+   * dot must honor, and the deck's join rule's own source: the attached
+   * session, or any session whose worker is the pane's SUBJECT (a worker
+   * pane IS looking at its manager's board). The subject is the browsed
+   * log when one is open (a worker's durable log rides its worker sid),
+   * else the attached session. The worker membership reads both channels:
+   * the feed (live rows, when this session's board is held) and the
+   * sidecar baseline (durable rows, held for every seen manager).
+   */
+  function isSessionOnScreen(sid: string): boolean {
+    if (sid === sessionIdAtom()) return true;
+    const subject = viewedLogId ?? sessionIdAtom();
+    if (subject === null) return false;
+    for (const t of tasksAtom()) {
+      if (t.sessionId === sid && t.agentSessionId === subject) return true;
+    }
+    const base = sidecarBaseline.get(sid);
+    if (base !== undefined) {
+      for (const t of base.values()) {
+        if (t.agentSessionId === subject) return true;
+      }
+    }
+    return false;
+  }
+
+  /** The feed channel: a taskUpdate delta on a task the feed already held.
+   *  First-seen rows are spawn announcements -- not catch-up activity. */
+  function observeTaskDelta(prev: TaskInfoWire | undefined, next: TaskInfoWire): void {
+    if (next.sessionId === null) return; // orphan: no card to mark
+    if (isCatchupActivity(prev, next) && !isSessionOnScreen(next.sessionId)) {
+      markCatchup(next.sessionId);
+    }
+  }
+
+  /** The sidecar channel: diff every manager's SESSIONS stamp against its
+   *  baseline. A first-seen row HERE is a record that reached terminal
+   *  since the last stamp -- the settle that just became durable, the
+   *  catch-up signal par excellence for a backgrounded manager (whose
+   *  live-task frames never reach this socket on main); a known row diffs
+   *  like the feed's. Stamp absence re-baselines to empty: absence is not
+   *  activity, and a row re-appearing later is a real change. */
+  function observeSidecarStamps(sessions: SessionInfo[]): void {
+    pruneCatchup(new Set(sessions.map((s) => s.id)));
+    for (const s of sessions) {
+      const stamp = s.subagents;
+      const base = sidecarBaseline.get(s.id);
+      if (base === undefined) {
+        sidecarBaseline.set(s.id, new Map((stamp ?? []).map((t) => [t.taskId, t])));
+        continue;
+      }
+      if (stamp === undefined) {
+        base.clear();
+        continue;
+      }
+      let lit = false;
+      for (const row of stamp) {
+        const prev = base.get(row.taskId);
+        if (
+          (prev === undefined || isCatchupActivity(prev, row)) &&
+          !isSessionOnScreen(s.id)
+        ) {
+          lit = true;
+        }
+        base.set(row.taskId, row);
+      }
+      if (lit) markCatchup(s.id);
+    }
+  }
   // A peek armed and waiting for its logViewed reply: the reply for THIS id
   // opens peeking mode; any other logViewed is a plain observe.
   let peekTargetId: string | null = null;
@@ -835,6 +981,9 @@ export function createChat({
         // over; later error frames are real turn errors again.
         pendingSubagentAttach = null;
         sessionIdAtom(data.sessionId);
+        // The attach IS the look: a landed attach (switch, resume, or the
+        // reconnect landing on the remembered session) clears the dot.
+        clearCatchup(data.sessionId);
         sessionTitleAtom(data.title ?? null);
         currentModelAtom(data.currentModel || "");
         if (data.profile) {
@@ -965,6 +1114,9 @@ export function createChat({
         // (e.g. after a rename from this or another tab).
         sessionTitleAtom(activeSession.title ?? null);
       }
+      // Diff the stamp (and prune dead dots) BEFORE the repaint reads it:
+      // onSessionsUpdate renders the cards from these same frames.
+      observeSidecarStamps(data.sessions as SessionInfo[]);
       onSessionsUpdate?.(data.sessions as SessionInfo[], sessionIdAtom());
         return;
       }
@@ -1348,7 +1500,7 @@ export function createChat({
         if (!sessionViewAtom().workerView) tasksAtom(data.tasks.slice());
         return;
       case "taskUpdate":
-        upsertTask(data.task);
+        observeTaskDelta(upsertTask(data.task), data.task);
         return;
       case "taskControl": {
         // Requester-only reply to our taskFollowup/taskInterrupt. A refusal
@@ -1952,6 +2104,10 @@ export function createChat({
     pendingSubagentAttach = opts?.subagent === true ? sessionId : null;
     send({ type: "switchSession", sessionId });
     sessionIdAtom(sessionId);
+    // The act of attaching IS the look: the card's dot clears on the click
+    // itself, not on the server's sessionCreated reply (which clears it
+    // again -- a no-op -- when the attach lands).
+    clearCatchup(sessionId);
     // Per-session truth: the new session's frames re-attest the cost line.
     sessionCostAtom(null);
     // The queue box shows ONE session's queue: the new session's first
@@ -2476,6 +2632,7 @@ export function createChat({
     tasksAtom,
     sessionKindAtom,
     sessionParentAtom,
+    catchupAtom,
     taskFollowup,
     interruptTask,
     clearTasks,

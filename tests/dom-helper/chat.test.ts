@@ -6,6 +6,8 @@
 import { describe, it, expect, afterEach } from "bun:test";
 import { createChat, type ChatController } from "@extensions/webui/ui/chat/chat.ts";
 import { HIDE_THINKING_STORAGE_KEY } from "@extensions/webui/ui/thinking-pref.ts";
+import { CATCHUP_STORAGE_KEY } from "@extensions/webui/ui/chat/catchup.ts";
+import type { TaskInfoWire } from "@extensions/websocket/protocol.ts";
 import { FakeWebSocket, useFakeWebSocket } from "../dom-helper/index.ts";
 
 type Sent = Record<string, unknown>;
@@ -1440,5 +1442,304 @@ describe("history image stub fetch (ruling C)", () => {
       globalThis.fetch = originalFetch;
       timers.restore();
     }
+  });
+});
+
+// ── Catch-up dots: task activity that arrived while off screen ──────────────
+// chat.ts's catchupAtom is the dot engine. Two channels carry task rows to
+// the client and both feed the same rule + store: the taskUpdate feed (per-
+// task deltas; carries questionPending, which the sidecar never rides) and
+// the SESSIONS sidecar stamp (the fleet-wide scheduleSidebarRefresh re-push
+// -- the only channel that carries a BACKGROUND manager's settle on main,
+// since TASK_UPDATE frames reach only the attached manager's socket). The
+// viewing rule covers at least the attached session and any session whose
+// worker is the pane's subject (the deck's join rule's own fact); clearing
+// rides the attach itself (the act of attaching IS the look). Storage is the
+// thinking-pref idiom: guarded, throwing-safe, the dot survives a reload.
+
+describe("catch-up dots (task activity while off screen)", () => {
+  const win = window as unknown as Record<string, unknown>;
+  const prevLocalStorage = win.localStorage;
+
+  /** Map-backed window.localStorage (the reasoning-visibility describe's
+   *  idiom; chat reads it at createChat and on every dot write). */
+  function storageWith(entries: Record<string, string> = {}): Map<string, string> {
+    const map = new Map<string, string>(Object.entries(entries));
+    win.localStorage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, String(v)),
+      removeItem: (k: string) => void map.delete(k),
+    };
+    return map;
+  }
+
+  /** Private-mode Safari / blocked origin: even the property access throws. */
+  function storageThatThrows(): void {
+    Object.defineProperty(win, "localStorage", {
+      configurable: true,
+      get() {
+        throw new Error("SecurityError: localStorage access denied");
+      },
+    });
+  }
+
+  afterEach(() => {
+    delete win.localStorage; // also drops a defineProperty getter
+    if (prevLocalStorage !== undefined) win.localStorage = prevLocalStorage;
+  });
+
+  const task = (over: Partial<TaskInfoWire> = {}): TaskInfoWire => ({
+    taskId: "t-1",
+    description: "do the thing",
+    sessionId: null,
+    status: "running",
+    createdAt: Date.now() - 5000,
+    startedAt: Date.now() - 4000,
+    endedAt: null,
+    activeMs: 1000,
+    inRun: true,
+    turnStartedAt: Date.now() - 1000,
+    ...over,
+  });
+
+  /** Attach the socket to a session the way the server's attach burst does. */
+  function attachTo(ws: FakeWebSocket, sid: string): void {
+    ws.fireMessage({ type: "sessionCreated", sessionId: sid });
+  }
+
+  it("a settle for a session NOT on screen lights its dot; the same event for the ATTACHED session does not", () => {
+    storageWith();
+    const { chat, ws } = makeChat();
+    attachTo(ws, "sess-a"); // the pane is on sess-a
+    expect(chat.catchupAtom().size).toBe(0);
+
+    // The feed channel: a first-seen row is a spawn announcement -- no dot.
+    ws.fireMessage({ type: "taskUpdate", task: task({ taskId: "t-b", sessionId: "sess-b" }) });
+    expect(chat.catchupAtom().size).toBe(0);
+    // The settle: status change on a known task of an off-screen session.
+    ws.fireMessage({
+      type: "taskUpdate",
+      task: task({ taskId: "t-b", sessionId: "sess-b", status: "completed", endedAt: Date.now() }),
+    });
+    expect([...chat.catchupAtom()]).toEqual(["sess-b"]);
+
+    // The SAME event for the attached session: the pane is on sess-a, so its
+    // own board moving is the look -- no dot.
+    ws.fireMessage({ type: "taskUpdate", task: task({ taskId: "t-a", sessionId: "sess-a" }) });
+    ws.fireMessage({
+      type: "taskUpdate",
+      task: task({ taskId: "t-a", sessionId: "sess-a", status: "completed", endedAt: Date.now() }),
+    });
+    expect([...chat.catchupAtom()]).toEqual(["sess-b"]);
+
+    // A questionPending flip lights too, with NO status change (the flip is
+    // the feed channel's exclusive carrier -- the sidecar never rides it).
+    ws.fireMessage({ type: "taskUpdate", task: task({ taskId: "t-c", sessionId: "sess-c" }) });
+    ws.fireMessage({
+      type: "taskUpdate",
+      task: task({ taskId: "t-c", sessionId: "sess-c", questionPending: true }),
+    });
+    expect([...chat.catchupAtom()].sort()).toEqual(["sess-b", "sess-c"]);
+  });
+
+  it("clicking the session clears its dot (switchSession AND the attach landing)", () => {
+    storageWith();
+    const { chat, ws } = makeChat();
+    attachTo(ws, "sess-a");
+    const settle = (taskId: string, sessionId: string): void => {
+      ws.fireMessage({ type: "taskUpdate", task: task({ taskId, sessionId }) });
+      ws.fireMessage({
+        type: "taskUpdate",
+        task: task({ taskId, sessionId, status: "completed", endedAt: Date.now() }),
+      });
+    };
+    settle("t-b", "sess-b");
+    settle("t-c", "sess-c");
+    expect(chat.catchupAtom().size).toBe(2);
+
+    // The click: the act of attaching IS the look.
+    chat.switchSession("sess-b");
+    expect([...chat.catchupAtom()]).toEqual(["sess-c"]);
+
+    // The attach landing (the server's sessionCreated -- also the reconnect's
+    // path): the same clear.
+    attachTo(ws, "sess-c");
+    expect(chat.catchupAtom().size).toBe(0);
+  });
+
+  it("the dot survives a reload: the persisted set round-trips through localStorage", () => {
+    const store = storageWith();
+    const first = makeChat();
+    attachTo(first.ws, "sess-a");
+    first.ws.fireMessage({ type: "taskUpdate", task: task({ taskId: "t-b", sessionId: "sess-b" }) });
+    first.ws.fireMessage({
+      type: "taskUpdate",
+      task: task({ taskId: "t-b", sessionId: "sess-b", status: "completed", endedAt: Date.now() }),
+    });
+    expect([...first.chat.catchupAtom()]).toEqual(["sess-b"]);
+    // The write landed in storage (the reload's source of truth).
+    expect(JSON.parse(store.get(CATCHUP_STORAGE_KEY) ?? "null")).toEqual(["sess-b"]);
+    first.chat.disconnect();
+
+    // Reload simulation: a fresh chat hydrates the dot from storage.
+    const second = makeChat();
+    expect([...second.chat.catchupAtom()]).toEqual(["sess-b"]);
+    // And the fresh page still clears it on the click.
+    second.chat.switchSession("sess-b");
+    expect(second.chat.catchupAtom().size).toBe(0);
+  });
+
+  it("a throwing localStorage degrades: no crash, no hydrated dot, saves swallowed", () => {
+    storageThatThrows();
+    const { chat, ws } = makeChat(); // createChat reads storage: no crash
+    expect(chat.catchupAtom().size).toBe(0); // nothing hydrates from a dead store
+    attachTo(ws, "sess-a");
+    // Live activity still lights the in-memory dot (only persistence is lost).
+    ws.fireMessage({ type: "taskUpdate", task: task({ taskId: "t-b", sessionId: "sess-b" }) });
+    ws.fireMessage({
+      type: "taskUpdate",
+      task: task({ taskId: "t-b", sessionId: "sess-b", status: "completed", endedAt: Date.now() }),
+    });
+    expect([...chat.catchupAtom()]).toEqual(["sess-b"]);
+    chat.switchSession("sess-b"); // the clear path writes too: swallowed
+    expect(chat.catchupAtom().size).toBe(0);
+  });
+
+  it("the sidecar stamp lights the dot for a BACKGROUND manager's settle (main's only channel)", () => {
+    storageWith();
+    const { chat, ws } = makeChat();
+    attachTo(ws, "sess-a");
+    const rowA = { id: "sess-a", connectedClients: 0, createdAt: 1, lastActivityAt: 1 };
+    const rowB = { id: "sess-b", connectedClients: 0, createdAt: 1, lastActivityAt: 1 };
+    // First stamp: baseline only -- arrival is not a transition (page-load
+    // lineage would otherwise light every card at once).
+    ws.fireMessage({
+      type: "sessions",
+      sessions: [rowA, { ...rowB, subagents: [task({ taskId: "t-s", sessionId: "sess-b" })] }],
+    });
+    expect(chat.catchupAtom().size).toBe(0);
+    // The settle rides the stamp (the live-task frames never reach a socket
+    // attached elsewhere): sess-b is off screen -> dot.
+    ws.fireMessage({
+      type: "sessions",
+      sessions: [
+        rowA,
+        {
+          ...rowB,
+          subagents: [
+            task({ taskId: "t-s", sessionId: "sess-b", status: "completed", endedAt: Date.now() }),
+          ],
+        },
+      ],
+    });
+    expect([...chat.catchupAtom()]).toEqual(["sess-b"]);
+    // A repeated stamp with no change lights nothing further (and the dot
+    // stays lit until the look clears it).
+    ws.fireMessage({
+      type: "sessions",
+      sessions: [
+        rowA,
+        {
+          ...rowB,
+          subagents: [
+            task({ taskId: "t-s", sessionId: "sess-b", status: "completed", endedAt: Date.now() }),
+          ],
+        },
+      ],
+    });
+    expect([...chat.catchupAtom()]).toEqual(["sess-b"]);
+  });
+
+  it("the attached session's own stamp moving lights nothing (sidecar channel)", () => {
+    storageWith();
+    const { chat, ws } = makeChat();
+    attachTo(ws, "sess-b"); // the pane is on sess-b
+    const rowB = { id: "sess-b", connectedClients: 0, createdAt: 1, lastActivityAt: 1 };
+    ws.fireMessage({
+      type: "sessions",
+      sessions: [{ ...rowB, subagents: [task({ taskId: "t-s", sessionId: "sess-b" })] }],
+    });
+    ws.fireMessage({
+      type: "sessions",
+      sessions: [
+        {
+          ...rowB,
+          subagents: [
+            task({ taskId: "t-s", sessionId: "sess-b", status: "completed", endedAt: Date.now() }),
+          ],
+        },
+      ],
+    });
+    expect(chat.catchupAtom().size).toBe(0);
+  });
+
+  it("a worker pane keeps its manager's board on screen: the manager's settle lights nothing", () => {
+    storageWith();
+    const { chat, ws } = makeChat();
+    attachTo(ws, "sess-m");
+    // The feed holds the manager's board (a worker attach's empty snapshot
+    // never re-attests it -- the worker-view staleness the join rule reads).
+    ws.fireMessage({ type: "taskList", tasks: [task({ taskId: "t-m", sessionId: "sess-m", agentSessionId: "wsess-m" })] });
+    // The pane moves to the manager's worker (the deck is on screen per the
+    // join rule: a worker pane IS looking at its manager's board).
+    attachTo(ws, "wsess-m");
+    ws.fireMessage({ type: "taskUpdate", task: task({ taskId: "t-m", sessionId: "sess-m", agentSessionId: "wsess-m", status: "completed", endedAt: Date.now() }) });
+    expect(chat.catchupAtom().size).toBe(0);
+    // The SAME settle with the pane elsewhere lights the manager.
+    attachTo(ws, "sess-x");
+    ws.fireMessage({ type: "taskUpdate", task: task({ taskId: "t-m2", sessionId: "sess-m" }) });
+    ws.fireMessage({
+      type: "taskUpdate",
+      task: task({ taskId: "t-m2", sessionId: "sess-m", status: "completed", endedAt: Date.now() }),
+    });
+    expect([...chat.catchupAtom()]).toEqual(["sess-m"]);
+  });
+
+  it("garbage storage means no dots; a quota-full save only costs the reload", () => {
+    storageWith({ [CATCHUP_STORAGE_KEY]: "{not json" });
+    const broken = makeChat();
+    expect(broken.chat.catchupAtom().size).toBe(0); // unparseable: none
+    broken.chat.disconnect();
+
+    // The store exists but refuses writes (quota exceeded), and carries
+    // garbage entries: only the string ids hydrate, and the dot still rides
+    // the page for this lifetime.
+    storageWith({ [CATCHUP_STORAGE_KEY]: '["sess-a", 5, null]' });
+    (win.localStorage as { setItem: (k: string, v: string) => void }).setItem = () => {
+      throw new Error("QuotaExceededError: the disk is full");
+    };
+    const quota = makeChat();
+    expect([...quota.chat.catchupAtom()]).toEqual(["sess-a"]); // garbage ids dropped
+    attachTo(quota.ws, "sess-z");
+    quota.ws.fireMessage({ type: "taskUpdate", task: task({ taskId: "t-q", sessionId: "sess-q" }) });
+    quota.ws.fireMessage({
+      type: "taskUpdate",
+      task: task({ taskId: "t-q", sessionId: "sess-q", status: "completed", endedAt: Date.now() }),
+    });
+    expect([...quota.chat.catchupAtom()].sort()).toEqual(["sess-a", "sess-q"]);
+  });
+
+  it("a session that never had subagent activity carries no dot; dead sessions' dots prune", () => {
+    const store = storageWith();
+    const { chat, ws } = makeChat();
+    attachTo(ws, "sess-a");
+    ws.fireMessage({
+      type: "sessions",
+      sessions: [{ id: "sess-a", connectedClients: 0, createdAt: 1, lastActivityAt: 1 }],
+    });
+    expect(chat.catchupAtom().size).toBe(0); // no activity ever: no dot
+    // Seed a dot, then drop the session from the list: the prune kills it.
+    ws.fireMessage({ type: "taskUpdate", task: task({ taskId: "t-b", sessionId: "sess-b" }) });
+    ws.fireMessage({
+      type: "taskUpdate",
+      task: task({ taskId: "t-b", sessionId: "sess-b", status: "completed", endedAt: Date.now() }),
+    });
+    expect(chat.catchupAtom().size).toBe(1);
+    ws.fireMessage({
+      type: "sessions",
+      sessions: [{ id: "sess-a", connectedClients: 0, createdAt: 1, lastActivityAt: 1 }],
+    });
+    expect(chat.catchupAtom().size).toBe(0);
+    expect(JSON.parse(store.get(CATCHUP_STORAGE_KEY) ?? "null")).toEqual([]);
   });
 });

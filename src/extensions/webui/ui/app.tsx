@@ -595,6 +595,7 @@ function startChat(): void {
     getChat()!.profilesAtom,
     getChat()!.currentProfileAtom,
     getChat()!.tasksAtom,
+    getChat()!.catchupAtom,
     getChat()!.sessionKindAtom,
     getChat()!.sttEnabledAtom,
     getChat()!.toolExecAtom,
@@ -1001,6 +1002,7 @@ function App() {
           onTaskMenu={(e, t, rowEl) => onSubagentMenu(e, t, rowEl, (p) => revealTaskRunDir(p, ensureWorkbenchVisible))}
           onToggleSubagents={onToggleSubagents}
           tasks={allTasks}
+          catchupIds={getChat()?.catchupAtom() ?? new Set()}
           subagentsCollapsed={subagentsCollapsedAtom()}
           now={nowAtom()}
           onSessionMenu={(e, s, rowEl) => onSessionMenu(e, s, rowEl, (id) => onCancelSession(id, armLiveStopped))}

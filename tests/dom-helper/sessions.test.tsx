@@ -51,7 +51,7 @@ const noop = (): void => {};
 // Search closed by default; individual search tests override `search`.
 const CLOSED_SEARCH = { open: false, query: "", pending: false, results: null } as const;
 
-function mountSidebar(container: Element, opts: { sessions?: SessionInfo[]; logs?: LogInfo[]; working?: Map<string, boolean>; pinned?: Set<string>; search?: SearchState; logsCollapsed?: boolean; tasks?: TaskInfoWire[]; subagentsCollapsed?: ReadonlySet<string>; now?: number; activeSessionId?: string | null; activeLogId?: string | null }): Mounted {
+function mountSidebar(container: Element, opts: { sessions?: SessionInfo[]; logs?: LogInfo[]; working?: Map<string, boolean>; pinned?: Set<string>; search?: SearchState; logsCollapsed?: boolean; tasks?: TaskInfoWire[]; catchupIds?: ReadonlySet<string>; subagentsCollapsed?: ReadonlySet<string>; now?: number; activeSessionId?: string | null; activeLogId?: string | null }): Mounted {
   return mount(
     <Sidebar
       sessions={opts.sessions ?? []}
@@ -68,6 +68,7 @@ function mountSidebar(container: Element, opts: { sessions?: SessionInfo[]; logs
       logsMin={96}
       logsMax={450}
       tasks={opts.tasks ?? []}
+      catchupIds={opts.catchupIds ?? new Set()}
       subagentsCollapsed={opts.subagentsCollapsed ?? new Set()}
       now={opts.now ?? STAMP}
       onCreate={noop}
@@ -482,7 +483,7 @@ describe("formatDateTime", () => {
 
 function mountInteractive(
   container: Element,
-  opts: { sessions?: SessionInfo[]; logs?: LogInfo[]; working?: Map<string, boolean>; pinned?: Set<string>; search?: SearchState; activeSessionId?: string | null; activeLogId?: string | null; tasks?: TaskInfoWire[]; subagentsCollapsed?: ReadonlySet<string>; now?: number },
+  opts: { sessions?: SessionInfo[]; logs?: LogInfo[]; working?: Map<string, boolean>; pinned?: Set<string>; search?: SearchState; activeSessionId?: string | null; activeLogId?: string | null; tasks?: TaskInfoWire[]; catchupIds?: ReadonlySet<string>; subagentsCollapsed?: ReadonlySet<string>; now?: number },
   calls: string[],
 ): Mounted {
   return mount(
@@ -501,6 +502,7 @@ function mountInteractive(
       logsMin={96}
       logsMax={450}
       tasks={opts.tasks ?? []}
+      catchupIds={opts.catchupIds ?? new Set()}
       subagentsCollapsed={opts.subagentsCollapsed ?? new Set()}
       now={opts.now ?? STAMP}
       onCreate={() => calls.push("create")}
@@ -1190,6 +1192,70 @@ describe("Subagents section", () => {
       preventDefault: () => {},
     } as unknown as Event);
     expect(calls).toEqual([]);
+  });
+});
+
+// ── Catch-up dot (session cards) ────────────────────────────────────────────
+// The dot marks subagent activity that arrived while the session's pane and
+// deck were off screen (chat.ts's catchupAtom decides; these pins own the
+// RENDER half): which card wears it, the a11y weight it carries (color alone
+// would say nothing -- the deck-badge title/aria grammar), and that it never
+// swallows the click that clears it.
+
+describe("catch-up dot (session cards)", () => {
+  it("the dot rides the marked card's corner with the deck-badge a11y weight; the click still clears", () => {
+    const calls: string[] = [];
+    const root = renderInteractive(
+      {
+        sessions: [liveSession(), liveSession({ id: "sess-b" })],
+        catchupIds: new Set(["sess-b"]),
+      },
+      calls,
+    );
+    const [rowA, rowB] = [...root.querySelectorAll(".session-item")];
+    // The marked card: the class reserves the corner, the dot is a DIRECT
+    // child of the card (never inside a flex line -- it shifts no slot),
+    // and it states itself the way the deck's question pill does (native
+    // title + aria-label; color alone is not an affordance).
+    expect(rowB!.classList.contains("catchup")).toBe(true);
+    const dot = rowB!.querySelector(".row-catchup");
+    expect(dot).toBeTruthy();
+    // A DIRECT child of the card (never inside a flex line -- it shifts no
+    // slot when it appears).
+    expect(dot!.parentNode).toBe(rowB!);
+    expect(dot!.getAttribute("title")).toBe("New subagent activity");
+    expect(dot!.getAttribute("aria-label")).toBe("New subagent activity");
+    expect(dot!.getAttribute("role")).toBe("img");
+    expect(dot!.textContent).toBe(""); // a dot, never a count or a badge number
+    // The unmarked card stays clean: no class, no dot.
+    expect(rowA!.classList.contains("catchup")).toBe(false);
+    expect(rowA!.querySelector(".row-catchup")).toBeNull();
+    // The dot never swallows the look: a click landing on it still routes
+    // to the card's select (the act of attaching IS the clear).
+    dot!.dispatchEvent({ type: "click", bubbles: true } as unknown as Event);
+    expect(calls).toEqual(["switch:sess-b"]);
+  });
+
+  it("a session with no subagent activity ever carries no dot", () => {
+    const root = render({
+      sessions: [liveSession(), liveSession({ id: "sess-b" })],
+      logs: [coldLog()],
+    });
+    expect(root.querySelectorAll(".row-catchup")).toHaveLength(0);
+    expect(root.querySelectorAll(".session-item.catchup")).toHaveLength(0);
+  });
+
+  it("cold log rows never carry the dot, even when their id is in the set", () => {
+    // A dot marks TASK activity, and the task feed is live-session traffic:
+    // the Sidebar hands catchup only to live cards, so a cold id in the set
+    // renders nowhere.
+    const root = render({
+      sessions: [liveSession()],
+      logs: [coldLog({ id: "log-c" })],
+      catchupIds: new Set(["log-c"]),
+    });
+    expect(root.querySelectorAll(".row-catchup")).toHaveLength(0);
+    expect(root.querySelector(".log-item")!.classList.contains("catchup")).toBe(false);
   });
 });
 

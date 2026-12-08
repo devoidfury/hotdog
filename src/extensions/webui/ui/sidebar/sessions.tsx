@@ -153,6 +153,11 @@ interface SidebarProps {
    *  card filters it to its own manager (null-parent tasks match no row and
    *  never render -- same scoping rule the retired strip enforced). */
   tasks: TaskInfoWire[];
+  /** Manager session ids carrying catch-up dots (chat.ts's catchupAtom):
+   *  subagent activity that arrived while the session's pane and deck were
+   *  not on screen. Live cards only -- a dot marks task activity, and the
+   *  task feed is live-session traffic. */
+  catchupIds: ReadonlySet<string>;
   /** Subagents-section collapse, keyed by session id (each card folds on
    *  its own; see layout-chrome.ts). */
   subagentsCollapsed: ReadonlySet<string>;
@@ -243,6 +248,11 @@ interface SidebarRowProps {
   createdAt: number;
   /** Server pin flag: leads line-1 with a small badge (see styles .row-pin). */
   pinned?: boolean;
+  /** The catch-up dot: subagent activity arrived while this session's pane
+   *  and deck were off screen (chat.ts's catchupAtom). Renders as a corner
+   *  dot on the card; the click that attaches clears it (the act of
+   *  attaching IS the look). Absent/false renders nothing. */
+  catchup?: boolean;
   /** Line-1 trailing action node (Stop / Resume); null omits the slot. */
   action?: JsxChild;
   onSelect: () => void;
@@ -252,8 +262,8 @@ interface SidebarRowProps {
   onContextMenu?: (e: MouseEvent | KeyboardEvent, rowEl: HTMLElement) => void;
 }
 
-function rowClass(kindClass: string, active: boolean, joined?: boolean): string {
-  return `${kindClass}${active ? " active" : ""}${joined ? " joined" : ""}`;
+function rowClass(kindClass: string, active: boolean, joined?: boolean, catchup?: boolean): string {
+  return `${kindClass}${active ? " active" : ""}${joined ? " joined" : ""}${catchup ? " catchup" : ""}`;
 }
 
 /** Status tokens with a custom glyph (see .row-glyph-* in styles.css); the
@@ -456,7 +466,7 @@ export function SidebarRow(p: SidebarRowProps) {
 
   return (
     <div
-      className={rowClass(p.kindClass, p.active, p.joined)}
+      className={rowClass(p.kindClass, p.active, p.joined, p.catchup)}
       data-sid={p.sid}
       // Focusable list item (audit 1.2): the div carried click/contextmenu
       // listeners but no semantics, so rows were invisible to keyboards and
@@ -485,6 +495,20 @@ export function SidebarRow(p: SidebarRowProps) {
         p.onContextMenu?.(e, e.currentTarget as HTMLElement);
       }}
     >
+      {/* The catch-up dot: subagent activity that arrived while this
+          session's pane and deck were off screen. Color alone would say
+          nothing to a reader, so it carries the deck-badge weight: native
+          title + aria-label (role=img), the question pill's own grammar.
+          Absolutely placed in the card's corner (see .row-catchup): never
+          inside a flex line, so it shifts no slot when it appears. */}
+      {p.catchup ? (
+        <span
+          className="row-catchup"
+          role="img"
+          title="New subagent activity"
+          aria-label="New subagent activity"
+        />
+      ) : null}
       <div className="row-l1">{line1}</div>
       {/* Middle line: the title, ellipsized with the full value on the
           native title; omitted outright when absent (two-line row). */}
@@ -711,6 +735,9 @@ export function Sidebar(p: SidebarProps) {
               messageCount={s.messageCount}
               connectedClients={s.connectedClients}
               createdAt={s.createdAt}
+              // The catch-up dot: live cards only (the task feed is
+              // live-session traffic; cold lineage rows never carry one).
+              catchup={p.catchupIds.has(s.id)}
               action={
                 isWorking ? (
                   // The composer idiom: the spinner rides the Stop button

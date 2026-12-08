@@ -6,7 +6,7 @@
 import { describe, it, expect, afterEach } from "bun:test";
 import { createChat, type ChatController } from "@extensions/webui/ui/chat/chat.ts";
 import { HIDE_THINKING_STORAGE_KEY } from "@extensions/webui/ui/thinking-pref.ts";
-import { CATCHUP_STORAGE_KEY } from "@extensions/webui/ui/chat/catchup.ts";
+import { CATCHUP_STORAGE_KEY, CATCHUP_VIEWED_KEY } from "@extensions/webui/ui/chat/catchup.ts";
 import type { TaskInfoWire } from "@extensions/websocket/protocol.ts";
 import { FakeWebSocket, useFakeWebSocket } from "../dom-helper/index.ts";
 
@@ -1741,5 +1741,184 @@ describe("catch-up dots (task activity while off screen)", () => {
     });
     expect(chat.catchupAtom().size).toBe(0);
     expect(JSON.parse(store.get(CATCHUP_STORAGE_KEY) ?? "null")).toEqual([]);
+  });
+});
+// ── Catch-up dots on the stamp channel (shape 2) ────────────────────────────
+// The stamp now carries THIS lifetime's task rows (agent-sessions'
+// #liveRowsByManager), so the sidecar channel is the one that carries a
+// background manager's settle in production. These pins own the RULE on that
+// channel: the spawn boundary (a first sighting is not activity), the
+// materialized settle, the question flip, and the cross-reload baseline that
+// the look stamps make attributable.
+
+describe("catch-up dots: the stamp channel's spawn boundary and reload baseline", () => {
+  const win = window as unknown as Record<string, unknown>;
+  const prevLocalStorage = win.localStorage;
+
+  function storageWith(entries: Record<string, string> = {}): Map<string, string> {
+    const map = new Map<string, string>(Object.entries(entries));
+    win.localStorage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, String(v)),
+      removeItem: (k: string) => void map.delete(k),
+    };
+    return map;
+  }
+
+  afterEach(() => {
+    delete win.localStorage;
+    if (prevLocalStorage !== undefined) win.localStorage = prevLocalStorage;
+  });
+
+  const stampRow = (over: Partial<TaskInfoWire> = {}): TaskInfoWire => ({
+    taskId: "t-s",
+    description: "do the thing",
+    sessionId: "sess-b",
+    status: "running",
+    createdAt: 1000,
+    startedAt: 1000,
+    endedAt: null,
+    activeMs: 500,
+    inRun: true,
+    turnStartedAt: 1000,
+    ...over,
+  });
+
+  const rowA = { id: "sess-a", connectedClients: 0, createdAt: 1, lastActivityAt: 1 };
+  const rowB = { id: "sess-b", connectedClients: 0, createdAt: 1, lastActivityAt: 1 };
+
+  /** A sessions frame carrying one manager's stamp. */
+  function frame(subagents?: TaskInfoWire[]): Record<string, unknown> {
+    return {
+      type: "sessions",
+      sessions: [rowA, subagents === undefined ? rowB : { ...rowB, subagents }],
+    };
+  }
+
+  it("a first-seen queued row is a spawn; the settle that follows is the activity", () => {
+    storageWith();
+    const { chat, ws } = makeChat();
+    ws.fireMessage({ type: "sessionCreated", sessionId: "sess-a" });
+
+    // Baseline: the manager's board is empty.
+    ws.fireMessage(frame());
+    expect(chat.catchupAtom().size).toBe(0);
+
+    // The spawn arrives on a LATER stamp: first-sighted, so a spawn
+    // announcement -- the same boundary the feed channel draws.
+    ws.fireMessage(frame([stampRow({ status: "queued", inRun: false, turnStartedAt: null })]));
+    expect(chat.catchupAtom().size).toBe(0);
+
+    // The settle: a known row's status change.
+    ws.fireMessage(frame([stampRow({ status: "completed", endedAt: 4000, inRun: false, turnStartedAt: null })]));
+    expect([...chat.catchupAtom()]).toEqual(["sess-b"]);
+  });
+
+  it("a first-sighted SETTLED row is a materialized settle; a first-sighted live one is not", () => {
+    storageWith();
+    const { chat, ws } = makeChat();
+    ws.fireMessage({ type: "sessionCreated", sessionId: "sess-a" });
+    ws.fireMessage(frame());
+    // A task that spawned AND settled between two stamps (the debounce
+    // collapsed the pair) arrives first-sighted and terminal: the settle
+    // happened out of sight and is owed.
+    ws.fireMessage(frame([stampRow({ status: "completed", endedAt: 4000, inRun: false, turnStartedAt: null })]));
+    expect([...chat.catchupAtom()]).toEqual(["sess-b"]);
+  });
+
+  it("a first-sighted live row on a LATER stamp stays silent (the spawn boundary holds)", () => {
+    storageWith();
+    const { chat, ws } = makeChat();
+    ws.fireMessage({ type: "sessionCreated", sessionId: "sess-a" });
+    ws.fireMessage(frame());
+    ws.fireMessage(frame([stampRow({ status: "running" })]));
+    ws.fireMessage(frame([stampRow({ status: "running", activeMs: 900, turnStartedAt: 2000 })]));
+    expect(chat.catchupAtom().size).toBe(0);
+  });
+
+  it("a background worker's question flip rides the stamp (live rows carry questionPending)", () => {
+    storageWith();
+    const { chat, ws } = makeChat();
+    ws.fireMessage({ type: "sessionCreated", sessionId: "sess-a" });
+    ws.fireMessage(frame([stampRow({ status: "running" })]));
+    ws.fireMessage(frame([stampRow({ status: "running", questionPending: true })]));
+    expect([...chat.catchupAtom()]).toEqual(["sess-b"]);
+  });
+
+  it("a stamp row leaving the board is not activity; its return diffs honestly", () => {
+    storageWith();
+    const { chat, ws } = makeChat();
+    ws.fireMessage({ type: "sessionCreated", sessionId: "sess-a" });
+    ws.fireMessage(frame([stampRow({ status: "running" })]));
+    // Eviction: the registry dropped the record, so the stamp no longer
+    // carries it. Absence is not activity -- the dot must not light on a row
+    // that simply aged out of the bound.
+    ws.fireMessage(frame([]));
+    expect(chat.catchupAtom().size).toBe(0);
+    // The row comes back settled (a respawn on a reused id, or the durable
+    // lineage attesting it): a real change against the held row.
+    ws.fireMessage(frame([stampRow({ status: "completed", endedAt: 9000, inRun: false, turnStartedAt: null })]));
+    expect([...chat.catchupAtom()]).toEqual(["sess-b"]);
+  });
+
+  it("the attached session's first-sighted settle lights nothing (viewing suppression)", () => {
+    storageWith();
+    const { chat, ws } = makeChat();
+    ws.fireMessage({ type: "sessionCreated", sessionId: "sess-b" }); // the pane is on B
+    ws.fireMessage({
+      type: "sessions",
+      sessions: [{ ...rowB, subagents: [stampRow({ status: "completed", endedAt: 4000 })] }],
+    });
+    expect(chat.catchupAtom().size).toBe(0);
+  });
+
+  it("cross-reload: a settle AFTER the last look lights at the baseline; one before does not", () => {
+    // The look stamps persist (a reload keeps them), so the baseline branch
+    // can still attribute a settle that landed while the page was closed.
+    storageWith({ [CATCHUP_VIEWED_KEY]: JSON.stringify({ "sess-b": 2000, "sess-c": 8000 }) });
+    const { chat, ws } = makeChat();
+    ws.fireMessage({ type: "sessionCreated", sessionId: "sess-a" });
+
+    // sess-b: last looked at 2000, the task ended at 4000 -- owed.
+    // sess-c: last looked at 8000, the task ended at 4000 -- already seen.
+    ws.fireMessage({
+      type: "sessions",
+      sessions: [
+        rowA,
+        { ...rowB, subagents: [stampRow({ status: "completed", endedAt: 4000 })] },
+        {
+          id: "sess-c",
+          connectedClients: 0,
+          createdAt: 1,
+          lastActivityAt: 1,
+          subagents: [stampRow({ taskId: "t-c", sessionId: "sess-c", status: "completed", endedAt: 4000 })],
+        },
+      ],
+    });
+    expect([...chat.catchupAtom()]).toEqual(["sess-b"]);
+
+    // A manager with no recorded look has no reference: its first stamp stays
+    // silent (the page-load rule -- otherwise every card dots on reload).
+    storageWith(); // a page that never recorded a look
+    const fresh = makeChat();
+    fresh.ws.fireMessage({ type: "sessionCreated", sessionId: "sess-a" });
+    fresh.ws.fireMessage({
+      type: "sessions",
+      sessions: [rowA, { ...rowB, subagents: [stampRow({ status: "completed", endedAt: 4000 })] }],
+    });
+    expect(fresh.chat.catchupAtom().size).toBe(0);
+    fresh.chat.disconnect();
+  });
+
+  it("the look is recorded on the attach, whether or not a dot was waiting", () => {
+    const store = storageWith();
+    const { chat, ws } = makeChat();
+    ws.fireMessage({ type: "sessionCreated", sessionId: "sess-b" });
+    const viewed = JSON.parse(store.get(CATCHUP_VIEWED_KEY) ?? "null") as Record<string, number>;
+    expect(typeof viewed["sess-b"]).toBe("number");
+    // The clear is still the no-op it was for a session without a dot: no dot
+    // write at all, only the look stamp moved.
+    expect(chat.catchupAtom().size).toBe(0);
+    expect(store.get(CATCHUP_STORAGE_KEY)).toBeUndefined();
   });
 });

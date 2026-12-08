@@ -33,7 +33,7 @@ import { taskWire, overlayAdoptedLive } from "./wire-messages.ts";
 import type { LineageRecord } from "@core/session/spawn-log.ts";
 import { resumedHeldQuestions } from "./resume.ts";
 import type { TaskManager } from "@core/session/task-manager.ts";
-import type { WorkerSessionStartedInfo } from "@core/session/task-types.ts";
+import type { TaskInfo, WorkerSessionStartedInfo } from "@core/session/task-types.ts";
 import type { LlmClient } from "@core/llm-client/client.ts";
 import { sharedExecFenceDisplay, toolExecModeLabel, sharedToolExecDegraded } from "@core/tool-exec-broker.ts";
 import {
@@ -296,7 +296,8 @@ export class AgentSessions {
    *  synchronously; the sidecar read is I/O). SpawnLog.lineage()'s cached
    *  records mutate in place on recordEnd(), so the groups self-update;
    *  liveness is re-read per stamp through overlayAdoptedLive, never frozen
-   *  into the cache. Null until the first resolution: the field is omitted. */
+   *  into the cache. Null until the first resolution: the stamp then carries
+   *  only this lifetime's rows (#liveRowsByManager). */
   #lineageByManager: Map<string, LineageRecord[]> | null = null;
 
   /** Resolve and cache the manager-grouped lineage (idempotent; every
@@ -313,15 +314,44 @@ export class AgentSessions {
     this.#lineageByManager = byManager;
   }
 
+  /** This lifetime's task rows grouped by manager, for ONE list() build.
+   *  The boot-resolved lineage cannot carry these (lineageTasks() filters
+   *  live-registry ids out by construction, and a settle does not leave the
+   *  registry until MAX_TERMINAL_TASKS eviction), so without this half a task
+   *  spawned AND settled inside this process materializes in NO stamp row and
+   *  the fleet-wide re-push has nothing to say about a background manager's
+   *  board. Bound: the registry's OWN -- every QUEUED/RUNNING row plus the
+   *  terminal rows it still keeps (the same retention MAX_SUBAGENT_LINEAGE_ROWS
+   *  already mirrors for the wire). A tighter cap would drop rows the registry
+   *  still holds and read to the client exactly like an eviction. */
+  #liveRowsByManager(): Map<string, TaskInfo[]> {
+    const byManager = new Map<string, TaskInfo[]>();
+    if (!this.#taskManager) return byManager;
+    for (const task of this.#taskManager.listTasks()) {
+      if (task.sessionId === null) continue; // no parent, no card to nest under
+      const group = byManager.get(task.sessionId);
+      if (group) group.push(task);
+      else byManager.set(task.sessionId, [task]);
+    }
+    return byManager;
+  }
+
   /** Builds the sync `subagents` stamp for one live row's SESSIONS payload
-   *  (semantics: the subagents field doc on list()'s return type). */
-  #subagentsField(managerSid: string): { subagents?: Array<Record<string, unknown>> } {
+   *  (semantics: the subagents field doc on list()'s return type). This
+   *  lifetime's rows ride in taskWire's own grammar (the live-feed row shape,
+   *  `durable` absent) ahead of the durable lineage rows, matching
+   *  sendTaskSnapshot's order; the client dedupes the two boards by taskId. */
+  #subagentsField(
+    managerSid: string,
+    live: TaskInfo[] | undefined,
+  ): { subagents?: Array<Record<string, unknown>> } {
     const group = this.#lineageByManager?.get(managerSid);
-    if (group === undefined || group.length === 0) return {};
+    const durable = (group ?? [])
+      .slice(-MAX_SUBAGENT_LINEAGE_ROWS)
+      .map((rec) => overlayAdoptedLive(rec, this));
+    if (durable.length === 0 && (live === undefined || live.length === 0)) return {};
     return {
-      subagents: group
-        .slice(-MAX_SUBAGENT_LINEAGE_ROWS)
-        .map((rec) => overlayAdoptedLive(rec, this)),
+      subagents: [...(live ?? []).map(taskWire), ...durable],
     };
   }
 
@@ -813,10 +843,13 @@ export class AgentSessions {
     /** Absolute JSONL log path (sidebar "Copy log file path"); omitted when
      *  the id fails the core path helper's safety gate. */
     logPath?: string;
-    /** Sidecar-attested subagent lineage for this manager row (spawn order,
-     *  capped), overlaid with adopted-row liveness. Omitted until the lineage
-     *  resolves and for rows without a group: no field, no section, so a
-     *  payload without lineage stays byte-identical. */
+    /** This manager's subagent board: this lifetime's task rows (taskWire
+     *  grammar, QUEUED/RUNNING plus the terminal rows the registry still
+     *  keeps) ahead of the sidecar-attested lineage (spawn order, capped,
+     *  overlaid with adopted-row liveness). Omitted when BOTH halves are
+     *  empty: no field, no section, so a payload without a board stays
+     *  byte-identical. The live half is what makes a background manager's
+     *  in-process settle visible at all -- the lineage cannot carry it. */
     subagents?: Array<Record<string, unknown>>;
   }> {
     const result: Array<{
@@ -836,6 +869,9 @@ export class AgentSessions {
       subagents?: Array<Record<string, unknown>>;
     }> = [];
     const pinnedIds = getPinnedIds();
+    // ONE pass over the registry for the whole build: the stamp's same-lifetime
+    // half is per-build (the durable half stays boot-resolved).
+    const liveByManager = this.#liveRowsByManager();
     for (const [id, meta] of this.#metadata) {
       // R4 projection: worker rows are nested under their task, never
       // top-level rows. The exclusion happens HERE, so the SESSIONS payload,
@@ -860,7 +896,7 @@ export class AgentSessions {
         pinned: pinnedIds.has(id),
         questionPending: meta.questionPending === true,
         ...(logPath !== undefined ? { logPath } : {}),
-        ...this.#subagentsField(id),
+        ...this.#subagentsField(id, liveByManager.get(id)),
       });
     }
     return result;

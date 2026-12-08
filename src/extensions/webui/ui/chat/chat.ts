@@ -17,7 +17,14 @@ import {
 import { createMessageList, MessageListManager } from "./message-list.ts";
 import { versionSkews } from "../build-info.ts";
 import { loadHideThinking, saveHideThinking } from "../thinking-pref.ts";
-import { isCatchupActivity, loadCatchupDots, saveCatchupDots } from "./catchup.ts";
+import {
+  isCatchupActivity,
+  isSettledRow,
+  loadCatchupDots,
+  loadCatchupViewed,
+  saveCatchupDots,
+  saveCatchupViewed,
+} from "./catchup.ts";
 import type { UiImage } from "./message-list.ts";
 import type { LogInfo, SessionInfo } from "../sidebar/sessions.tsx";
 import {
@@ -659,13 +666,13 @@ export function createChat({
   //   - the taskUpdate feed (upsertTask): per-task deltas for the ATTACHED
   //     manager -- the server scopes TASK_UPDATE to the attached session's
   //     sockets, so this channel only ever sees the attached board (a known
-  //     ceiling: it cannot light a dot for a session the pane has left). It
-  //     is also the only carrier of questionPending, which the sidecar never
-  //     rides.
+  //     ceiling: it cannot light a dot for a session the pane has left).
   //   - the SESSIONS sidecar stamp: the fleet-wide debounced re-push
   //     (the server's scheduleSidebarRefresh) that keeps BACKGROUND
-  //     managers' boards ticking -- the only channel that carries a
-  //     background manager's settle on main.
+  //     managers' boards ticking. The stamp carries this lifetime's task rows
+  //     (the server's #liveRowsByManager half), so a background manager's
+  //     in-process settle rides here and nowhere else -- the feed's frames
+  //     never cross sessions.
   // Clearing rides the attach itself (switchSession / sessionCreated): the
   // act of attaching IS the look. Expanding the subagents section neither
   // clears nor counts as viewing: the sidebar is navigation chrome and a
@@ -673,6 +680,11 @@ export function createChat({
   // honest "what is on screen" signal (the deck's join rule keys on the
   // same one).
   const catchupAtom = reactiveState<ReadonlySet<string>>(new Set(loadCatchupDots()));
+  // The look stamps (catchup.ts): manager sid -> when the user last attached
+  // to it. Read only at a manager's BASELINE stamp, to answer the one question
+  // the baseline cannot: did anything settle AFTER the last look (a settle
+  // that landed while this page was closed)?
+  const lastViewedAt = new Map<string, number>(Object.entries(loadCatchupViewed()));
   // The sidecar channel's baseline: manager sid -> (taskId -> the last
   // attested row). A manager's FIRST stamp only establishes the baseline
   // (arrival is not a transition; page-load lineage would otherwise light
@@ -704,9 +716,20 @@ export function createChat({
     writeCatchup(next);
   }
 
+  /** The look itself, kept apart from the clear: the stamp is ALWAYS true
+   *  (you are here now) whether or not a dot was waiting, and it is the only
+   *  reference the baseline branch has for attributing a settle that landed
+   *  while this page was closed. One small write per attach. */
+  function noteCatchupLook(sid: string): void {
+    if (!sid) return;
+    lastViewedAt.set(sid, Date.now());
+    saveCatchupViewed(Object.fromEntries(lastViewedAt));
+  }
+
   /** Dots for sessions that no longer exist die with the session (the
    *  subagentsCollapsed prune's stance): the set stays bounded to live
-   *  cards instead of carrying dead ids forever. */
+   *  cards instead of carrying dead ids forever. The look stamps ride the
+   *  same bound -- they are keyed by the same live sids. */
   function pruneCatchup(live: ReadonlySet<string>): void {
     const cur = catchupAtom();
     const next = new Set<string>();
@@ -716,6 +739,14 @@ export function createChat({
       else dropped = true;
     }
     if (dropped) writeCatchup(next);
+    let viewedDropped = false;
+    for (const id of [...lastViewedAt.keys()]) {
+      if (!live.has(id)) {
+        lastViewedAt.delete(id);
+        viewedDropped = true;
+      }
+    }
+    if (viewedDropped) saveCatchupViewed(Object.fromEntries(lastViewedAt));
   }
 
   /**
@@ -754,12 +785,13 @@ export function createChat({
   }
 
   /** The sidecar channel: diff every manager's SESSIONS stamp against its
-   *  baseline. A first-seen row HERE is a record that reached terminal
-   *  since the last stamp -- the settle that just became durable, the
-   *  catch-up signal par excellence for a backgrounded manager (whose
-   *  live-task frames never reach this socket on main); a known row diffs
-   *  like the feed's. Stamp absence re-baselines to empty: absence is not
-   *  activity, and a row re-appearing later is a real change. */
+   *  baseline. The stamp carries this lifetime's rows, so a first-seen row
+   *  here is one of two things: a SETTLED row (a settle that materialized
+   *  without this socket ever seeing the spawn -- the catch-up signal for a
+   *  backgrounded manager, whose live-task frames never reach it) or a
+   *  queued/running one (a spawn announcement, not activity). A known row
+   *  diffs like the feed's. Stamp absence re-baselines to empty: absence is
+   *  not activity, and a row re-appearing later is a real change. */
   function observeSidecarStamps(sessions: SessionInfo[]): void {
     pruneCatchup(new Set(sessions.map((s) => s.id)));
     for (const s of sessions) {
@@ -767,6 +799,19 @@ export function createChat({
       const base = sidecarBaseline.get(s.id);
       if (base === undefined) {
         sidecarBaseline.set(s.id, new Map((stamp ?? []).map((t) => [t.taskId, t])));
+        // The baseline itself is not a transition -- but a settle that landed
+        // while this page was closed is still owed, and the look stamp is the
+        // only reference that can say so. A manager never looked at has no
+        // reference: its first stamp stays silent (the page-load rule).
+        const viewed = lastViewedAt.get(s.id);
+        if (
+          viewed !== undefined &&
+          stamp !== undefined &&
+          !isSessionOnScreen(s.id) &&
+          stamp.some((t) => isSettledRow(t) && (t.endedAt ?? 0) > viewed)
+        ) {
+          markCatchup(s.id);
+        }
         continue;
       }
       if (stamp === undefined) {
@@ -777,7 +822,7 @@ export function createChat({
       for (const row of stamp) {
         const prev = base.get(row.taskId);
         if (
-          (prev === undefined || isCatchupActivity(prev, row)) &&
+          ((prev === undefined && isSettledRow(row)) || isCatchupActivity(prev, row)) &&
           !isSessionOnScreen(s.id)
         ) {
           lit = true;
@@ -984,6 +1029,7 @@ export function createChat({
         // The attach IS the look: a landed attach (switch, resume, or the
         // reconnect landing on the remembered session) clears the dot.
         clearCatchup(data.sessionId);
+        noteCatchupLook(data.sessionId);
         sessionTitleAtom(data.title ?? null);
         currentModelAtom(data.currentModel || "");
         if (data.profile) {
@@ -2108,6 +2154,7 @@ export function createChat({
     // itself, not on the server's sessionCreated reply (which clears it
     // again -- a no-op -- when the attach lands).
     clearCatchup(sessionId);
+    noteCatchupLook(sessionId);
     // Per-session truth: the new session's frames re-attest the cost line.
     sessionCostAtom(null);
     // The queue box shows ONE session's queue: the new session's first

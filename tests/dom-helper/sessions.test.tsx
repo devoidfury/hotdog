@@ -2218,3 +2218,109 @@ describe("the deck: cards, meta, and the settled field", () => {
     ]);
   });
 });
+// ── Background board liveness (the stamp's same-lifetime rows) ──────────────
+// The SESSIONS stamp now carries this lifetime's task rows, so a manager whose
+// pane the user is NOT in still draws a live deck: N-live meta, ticking cards,
+// settled badges, and the question pill -- all from the stamp, with an empty
+// task feed (the feed's frames never cross sessions).
+
+describe("background board liveness (stamp-borne rows)", () => {
+  it("an unattached manager's card draws its deck from the stamp alone", () => {
+    const root = render({
+      activeSessionId: "sess-other",
+      sessions: [
+        liveSession({
+          id: "sess-bg",
+          subagents: [
+            subTask({
+              taskId: "run:bg#1",
+              sessionId: "sess-bg",
+              status: "running",
+              questionPending: true,
+            }),
+            subTask({
+              taskId: "run:bg#2",
+              sessionId: "sess-bg",
+              status: "queued",
+              createdAt: STAMP - 2000,
+              startedAt: null,
+              activeMs: 0,
+              inRun: false,
+              turnStartedAt: null,
+            }),
+            subTask({
+              taskId: "run:bg#3",
+              sessionId: "sess-bg",
+              status: "completed",
+              createdAt: STAMP - 9000,
+              startedAt: STAMP - 8000,
+              endedAt: STAMP - 3000,
+              activeMs: 5000,
+              inRun: false,
+              turnStartedAt: null,
+            }),
+          ],
+        }),
+        liveSession({ id: "sess-other" }),
+      ],
+      tasks: [], // the feed carries nothing for a background manager
+      now: STAMP,
+    });
+    // Exactly one board: the background manager's. The unattached card is not
+    // "hung" (that stays the active/joined rule), but it IS live.
+    const sections = root.querySelectorAll(".subagents-section");
+    expect(sections).toHaveLength(1);
+    expect(sections[0]!.getAttribute("class")).not.toContain("hung");
+    // N-live meta counts the stamp's live rows.
+    expect(sections[0]!.querySelector(".subagents-meta")!.textContent).toBe("2 live");
+    // Both live rows render as cards with their clocks: the running one from
+    // its banked turn time, the queued one from wall-since-spawn.
+    const cards = sections[0]!.querySelectorAll(".subagent-row");
+    expect(cards).toHaveLength(2);
+    expect(cards[0]!.getAttribute("data-task-id")).toBe("run:bg#1");
+    expect(cards[0]!.querySelector(".subagent-row-elapsed")!.textContent).toBe("2s");
+    expect(cards[1]!.getAttribute("data-task-id")).toBe("run:bg#2");
+    expect(cards[1]!.querySelector(".subagent-row-elapsed")!.textContent).toBe("2s");
+    // The question pill rides the stamp row (live rows carry questionPending).
+    expect(cards[0]!.querySelector(".subagent-row-question")!.getAttribute("role")).toBe("img");
+    expect(cards[1]!.querySelector(".subagent-row-question")).toBeNull();
+    // The settled half: a badge field, not a card.
+    expect(sections[0]!.querySelector(".subagents-settled-label")!.textContent).toBe("Settled · 1");
+    const badges = sections[0]!.querySelectorAll(".subagent-badge");
+    expect(badges).toHaveLength(1);
+    expect(badges[0]!.getAttribute("data-task-id")).toBe("run:bg#3");
+    expect(badges[0]!.getAttribute("class")).toContain("status-completed");
+  });
+
+  it("the attached card's feed copy still wins over the stamp's live row", () => {
+    const root = render({
+      activeSessionId: FULL_ID,
+      sessions: [
+        liveSession({
+          subagents: [subTask({ taskId: "run:both#1", description: "stamp copy" })],
+        }),
+      ],
+      // The feed's row is fresher (it settled after the stamp was built).
+      tasks: [
+        subTask({
+          taskId: "run:both#1",
+          description: "feed copy",
+          status: "completed",
+          endedAt: STAMP,
+          inRun: false,
+          turnStartedAt: null,
+        }),
+      ],
+      now: STAMP,
+    });
+    // One row for the task, drawn from the feed copy: the debounced stamp is
+    // always at least as stale as the feed, so it never gets the last word.
+    const drawn = root.querySelectorAll(".subagent-row, .subagent-badge");
+    expect(drawn).toHaveLength(1);
+    expect(drawn[0]!.getAttribute("data-task-id")).toBe("run:both#1");
+    // The tell is the shape itself: the stamp's copy is a RUNNING card, the
+    // feed's is a settled badge, and the badge is what drew.
+    expect(drawn[0]!.getAttribute("class")).toContain("subagent-badge");
+    expect(drawn[0]!.getAttribute("class")).toContain("status-completed");
+  });
+});

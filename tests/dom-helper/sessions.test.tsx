@@ -1195,6 +1195,70 @@ describe("Subagents section", () => {
   });
 });
 
+// ── The one-row board guard ─────────────────────────────────────────────────
+// A board of exactly one SETTLED row is a partial truth, not a deck -- but
+// only when the session is UNATTESTED: a cold boot that reconnects straight
+// onto a worker pane upserts one row and nothing else, so an ungated
+// "board.length > 0" grows a "Settled · 1" field that reads as the whole
+// story. A session whose SESSIONS row carries the `subagents` stamp IS
+// attested (the server's durable + this-lifetime board), so its one settled
+// row is corroborated and renders. The card's join reads the same predicate,
+// so the two can never disagree.
+
+describe("the one-row board guard", () => {
+  it("an UNATTESTED one-row SETTLED board renders no section, and the card does not join", () => {
+    const root = render({
+      sessions: [liveSession()],
+      tasks: [subTask({ taskId: "run:only#1", status: "completed", inRun: false, turnStartedAt: null })],
+      activeSessionId: FULL_ID,
+      now: STAMP,
+    });
+    expect(root.querySelectorAll("#session-list .subagents-section")).toHaveLength(0);
+    expect(root.querySelector("#session-list .session-item")!.getAttribute("class")).not.toContain("joined");
+  });
+
+  it("an ATTESTED one-row SETTLED board still renders (the stamp corroborates it)", () => {
+    // The session's SESSIONS row carries the subagents stamp: the server
+    // attested this board, so the one settled row is the whole story -- the
+    // cold-boot suppression is for the unattested case only (owner ruling).
+    const root = render({
+      sessions: [
+        liveSession({
+          subagents: [subTask({ taskId: "run:only#1", status: "completed", inRun: false, turnStartedAt: null })],
+        }),
+      ],
+      activeSessionId: FULL_ID,
+      now: STAMP,
+    });
+    const sections = root.querySelectorAll("#session-list .subagents-section");
+    expect(sections).toHaveLength(1);
+    expect(sections[0]!.querySelector(".subagents-settled-label")!.textContent).toBe("Settled · 1");
+    expect(root.querySelector("#session-list .session-item")!.getAttribute("class")).toContain("joined");
+  });
+
+  it("a one-row LIVE board still renders (there is work to show)", () => {
+    const root = render({
+      sessions: [liveSession()],
+      tasks: [subTask({ taskId: "run:only#1" })],
+      activeSessionId: FULL_ID,
+      now: STAMP,
+    });
+    const sections = root.querySelectorAll("#session-list .subagents-section");
+    expect(sections).toHaveLength(1);
+    expect(sections[0]!.querySelectorAll(".subagent-row")).toHaveLength(1);
+    expect(root.querySelector("#session-list .session-item")!.getAttribute("class")).toContain("joined");
+  });
+
+  it("a QUEUED row counts as live too (the guard keys on liveness, not on running)", () => {
+    const root = render({
+      sessions: [liveSession()],
+      tasks: [subTask({ taskId: "run:only#1", status: "queued", inRun: false, turnStartedAt: null })],
+      now: STAMP,
+    });
+    expect(root.querySelectorAll("#session-list .subagents-section")).toHaveLength(1);
+  });
+});
+
 // ── Catch-up dot (session cards) ────────────────────────────────────────────
 // The dot marks subagent activity that arrived while the session's pane and
 // deck were off screen (chat.ts's catchupAtom decides; these pins own the
@@ -1997,9 +2061,14 @@ describe("deck join: the active card hangs its section", () => {
   it("a selected worker's durable log keeps the join too (the log pane's subject)", () => {
     // The pane holds the worker's durable LOG (activeLogId): same rule --
     // the board's worker is the subject, so the manager's deck stays joined.
+    // A second settled row: an unattested session's one settled row earns no
+    // section (the one-row guard), so the board carries two.
     const root = render({
       sessions: [liveSession()],
-      tasks: [subTask({ taskId: "a#1", status: "completed", inRun: false, turnStartedAt: null })],
+      tasks: [
+        subTask({ taskId: "a#1", status: "completed", inRun: false, turnStartedAt: null }),
+        subTask({ taskId: "b#2", status: "completed", inRun: false, turnStartedAt: null, agentSessionId: "w-b#2" }),
+      ],
       activeSessionId: "s-unrelated",
       activeLogId: "w-a#1",
     });
@@ -2089,14 +2158,19 @@ describe("the deck: cards, meta, and the settled field", () => {
     // The one live task holds the deck, never the field.
     expect(root.querySelectorAll(".subagent-row")).toHaveLength(1);
     // The all-settled end (the mockup's third column): no cards, the section
-    // IS the field, and the label counts what it shows.
+    // IS the field, and the label counts what it shows. Two rows: an
+    // unattested session's one settled row earns no section (the one-row
+    // guard).
     const quiet = render({
       sessions: [liveSession()],
-      tasks: [subTask({ taskId: "run:d4", status: "completed", inRun: false, turnStartedAt: null })],
+      tasks: [
+        subTask({ taskId: "run:d4", status: "completed", inRun: false, turnStartedAt: null }),
+        subTask({ taskId: "run:d5", status: "failed", inRun: false, turnStartedAt: null }),
+      ],
       now: STAMP,
     });
     expect(quiet.querySelectorAll(".subagent-row")).toHaveLength(0);
-    expect(quiet.querySelector(".subagents-settled-label")!.textContent).toBe("Settled · 1");
+    expect(quiet.querySelector(".subagents-settled-label")!.textContent).toBe("Settled · 2");
   });
 
   it("badges carry their status class and a step -- status, duration tooltip", () => {
@@ -2173,10 +2247,14 @@ describe("the deck: cards, meta, and the settled field", () => {
     );
     expect(headerKids).toEqual(["subagents-label", "subagents-meta", "subagents-toggle"]);
     // At rest: no meta at all -- and no "0 live" text anywhere (the resting
-    // state is the default, the session rows' own rule).
+    // state is the default, the session rows' own rule). Two settled rows:
+    // one alone earns no section for an unattested session (the one-row guard).
     const quiet = render({
       sessions: [liveSession()],
-      tasks: [subTask({ taskId: "run:d#1", status: "completed", inRun: false, turnStartedAt: null })],
+      tasks: [
+        subTask({ taskId: "run:d1", status: "completed", inRun: false, turnStartedAt: null }),
+        subTask({ taskId: "run:d2", status: "completed", inRun: false, turnStartedAt: null }),
+      ],
       now: STAMP,
     });
     expect(quiet.querySelector(".subagents-meta")).toBeNull();
@@ -2315,6 +2393,8 @@ describe("background board liveness (stamp-borne rows)", () => {
     });
     // One row for the task, drawn from the feed copy: the debounced stamp is
     // always at least as stale as the feed, so it never gets the last word.
+    // The session's stamp attests the board, so the one settled row renders
+    // (the one-row guard suppresses the UNATTESTED case only).
     const drawn = root.querySelectorAll(".subagent-row, .subagent-badge");
     expect(drawn).toHaveLength(1);
     expect(drawn[0]!.getAttribute("data-task-id")).toBe("run:both#1");

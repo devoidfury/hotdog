@@ -56,7 +56,10 @@ function isParked(info: TaskInfoWire): boolean {
   return info.status === "running" && !info.inRun;
 }
 
-function isLive(info: TaskInfoWire): boolean {
+/** Exported for the sidebar's board guard (Sidebar's `showBoard`): the
+ *  section's own live/settled split, so the caller and the deck agree on
+ *  which half a row is. */
+export function isLive(info: TaskInfoWire): boolean {
   return info.status === "running" || info.status === "queued";
 }
 

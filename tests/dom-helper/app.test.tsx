@@ -2697,6 +2697,23 @@ describe("subagents sidebar and main-view transcript", () => {
     ...over,
   });
 
+  /** A settled row to stand beside the test's own task: an UNATTESTED
+   *  session's board of exactly one SETTLED row renders no section at all
+   *  (the sidebar's one-row guard -- a lone settled row is a partial truth,
+   *  not a deck; these fixture sessions carry no `subagents` stamp), so the
+   *  flows that reach a settled badge need a second row to earn theirs. The
+   *  older stamp keeps the deck's newest-first order: the test's own row
+   *  still leads. */
+  const settledPeer = (): Record<string, unknown> =>
+    task({
+      taskId: "task-peer",
+      description: "the peer",
+      status: "completed",
+      inRun: false,
+      endedAt: Date.now(),
+      createdAt: Date.now() - 600_000,
+    });
+
   /** Live row press: sends the plain switchSession for the worker's own
    *  session (B4 -- the pane becomes the worker's session view), and the
    *  fake server answers with the standard attach burst (sessionCreated
@@ -3100,7 +3117,7 @@ describe("subagents sidebar and main-view transcript", () => {
     await attach();
     ws.fireMessage({
       type: "taskList",
-      tasks: [task({ status: "completed", inRun: false, endedAt: Date.now() })],
+      tasks: [task({ status: "completed", inRun: false, endedAt: Date.now() }), settledPeer()],
     });
     await tick();
     clearSent();
@@ -3144,7 +3161,7 @@ describe("subagents sidebar and main-view transcript", () => {
     // omits the fields and the seats say "unset" -- the manager's m1 must
     // not stand in for a value this session never attested.
     await attach();
-    ws.fireMessage({ type: "taskList", tasks: [task({ status: "completed", inRun: false, endedAt: Date.now() })] });
+    ws.fireMessage({ type: "taskList", tasks: [task({ status: "completed", inRun: false, endedAt: Date.now() }), settledPeer()] });
     await tick();
     els(".subagent-badge")[0]!.click();
     await tick();
@@ -3718,7 +3735,7 @@ describe("subagents sidebar and main-view transcript", () => {
 
   it("running rows tick; the last live task ending freezes the clocks", async () => {
     await toManagerView();
-    ws.fireMessage({ type: "taskList", tasks: [task()] });
+    ws.fireMessage({ type: "taskList", tasks: [task(), settledPeer()] });
     await tick();
     const before = el(".subagent-row-elapsed").textContent;
     await sleep(1100); // the once-per-second nowAtom tick while a task is live
@@ -3823,7 +3840,7 @@ describe("subagents sidebar and main-view transcript", () => {
   it("the settle flip is chrome-only; a settled reopen asks the durable log once and replaces wholesale", async () => {
     const T = "task-flip";
     await attach();
-    ws.fireMessage({ type: "taskList", tasks: [task({ taskId: T })] });
+    ws.fireMessage({ type: "taskList", tasks: [task({ taskId: T }), settledPeer()] });
     await tick();
     els(".subagent-row")[0]!.click();
     await tick();
@@ -4013,7 +4030,7 @@ describe("subagents sidebar and main-view transcript", () => {
     await attach();
     ws.fireMessage({
       type: "taskList",
-      tasks: [task({ taskId: T, status: "completed", inRun: false, endedAt: Date.now() })],
+      tasks: [task({ taskId: T, status: "completed", inRun: false, endedAt: Date.now() }), settledPeer()],
     });
     await tick();
     clearSent();
@@ -4038,7 +4055,7 @@ describe("subagents sidebar and main-view transcript", () => {
     await attach();
     ws.fireMessage({
       type: "taskList",
-      tasks: [task({ taskId: T, status: "completed", inRun: false, endedAt: Date.now() })],
+      tasks: [task({ taskId: T, status: "completed", inRun: false, endedAt: Date.now() }), settledPeer()],
     });
     await tick();
     els(".subagent-badge")[0]!.click(); // DECK REWORK: settled -> badge
@@ -4133,7 +4150,7 @@ describe("subagents sidebar and main-view transcript", () => {
     await attach();
     ws.fireMessage({
       type: "taskList",
-      tasks: [task({ taskId: T, status: "completed", inRun: false, endedAt: Date.now() })],
+      tasks: [task({ taskId: T, status: "completed", inRun: false, endedAt: Date.now() }), settledPeer()],
     });
     await tick();
     els(".subagent-badge")[0]!.click(); // DECK REWORK: settled -> badge
@@ -4179,7 +4196,7 @@ describe("subagents sidebar and main-view transcript", () => {
     await attach();
     ws.fireMessage({
       type: "taskList",
-      tasks: [task({ taskId: T, description: "audit the fixtures" })],
+      tasks: [task({ taskId: T, description: "audit the fixtures" }), settledPeer()],
     });
     await tick();
     els(".subagent-row")[0]!.click();

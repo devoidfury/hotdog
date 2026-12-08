@@ -20,7 +20,7 @@
 
 import { formatTokenCount, SIDEBAR_MIN_WIDTH, shortId } from "../utils.ts";
 import { IconChevron, IconKebab, IconPlug, IconSearch, RowStatusGlyph } from "../icons.tsx";
-import { SubagentsSection } from "./subagents.tsx";
+import { SubagentsSection, isLive } from "./subagents.tsx";
 import type { JsxChild, Ref } from "@utils/jsx";
 import type { SearchHitWire, TaskInfoWire } from "@extensions/websocket/protocol.ts";
 
@@ -703,17 +703,26 @@ export function Sidebar(p: SidebarProps) {
             p.tasks.filter((t) => t.sessionId === s.id),
             s.subagents,
           );
+          // A board of exactly one SETTLED row is a partial truth, not a
+          // deck -- but only when the session is UNATTESTED: a cold boot
+          // that reconnects straight onto a worker pane upserts one row and
+          // nothing else, and the manager may have more the client never
+          // saw. A session whose SESSIONS row carries the `subagents` stamp
+          // IS attested (the server's durable + this-lifetime board), so
+          // its one settled row is corroborated and renders. Two rows or any
+          // live task earn the section regardless.
+          const attested = (s.subagents?.length ?? 0) > 0;
+          const showBoard = board.length > 1 || board.some(isLive) || attested;
           // The deck join (deck.html option 2): the card and its section
           // read as one shape when THIS is the active manager -- or when the
           // pane holds one of its workers (a selected subagent keeps the
           // manager's borders up, owner ask 2026-12-07) -- and it actually
-          // has a board to hang. Same board the section's own render
+          // has a board to hang. Same predicate the section's own render
           // condition reads, so the two can never disagree.
           const workerOnScreen = board.some(
             (t) => t.agentSessionId !== undefined && t.agentSessionId === viewedSubjectId,
           );
-          const joined =
-            (s.id === p.activeSessionId || workerOnScreen) && board.length > 0;
+          const joined = (s.id === p.activeSessionId || workerOnScreen) && showBoard;
           return [
             <SidebarRow
               key={s.id}
@@ -762,7 +771,7 @@ export function Sidebar(p: SidebarProps) {
             // The collapsible Subagents section nests directly under the
             // manager card: task-feed rows plus the SESSIONS row's sidecar
             // snapshot (boards that predate this lifetime).
-            board.length > 0 ? (
+            showBoard ? (
               <SubagentsSection
                 key={`${s.id}:subagents`}
                 sid={s.id}

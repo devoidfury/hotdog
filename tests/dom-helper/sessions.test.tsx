@@ -821,20 +821,53 @@ describe("Subagents section", () => {
     expect(sections[1]!.querySelectorAll(".subagent-row")).toHaveLength(1);
     const rows = sections[0]!.querySelectorAll(".subagent-row");
     expect(rows[0]!.getAttribute("data-task-id")).toBe("2:chrome#1");
-    // chipLabel: the step name after the last ':', the clock right-aligned.
+    // shortName: the step name after the last ':', the clock right-aligned.
     expect(rows[0]!.querySelector(".subagent-row-label")!.textContent).toBe("chrome#1");
     expect(rows[0]!.querySelector(".subagent-row-elapsed")!.textContent).toBe("2s");
     // DECK REWORK: the card carries no status glyph -- the live tell is the
     // 2px status edge behind the status-* class (the glyph vocabulary moved
     // to the settled badges; see the deck describe below).
     expect(rows[0]!.getAttribute("class")).toContain("status-running");
-    // No card text leaks the raw task id (title only); sessions keep their
-    // data-sid anchors, rows ride data-task-id (scrollHitIntoView stays
-    // session-id-only).
+    // No card text leaks the raw task id ANYWHERE now (the title rides the
+    // short name + status + clock -- the shared tooltip; the raw id lives on
+    // in the task menu's Copy task id); sessions keep their data-sid anchors,
+    // rows ride data-task-id (scrollHitIntoView stays session-id-only).
     expect(rows[0]!.getAttribute("data-sid")).toBeNull();
-    expect(rows[0]!.getAttribute("title")).toContain("2:chrome#1");
+    expect(rows[0]!.getAttribute("title")).toBe("chrome#1 -- running, 2s");
     // The null-parent task (workflow-engine spawn) belongs to no card.
     expect(root.textContent).not.toContain("orphan");
+  });
+
+  it("the top line is the resolved profile · short name -- never the description's words", () => {
+    const root = render({
+      sessions: [liveSession()],
+      tasks: [
+        // The duplication case: a colon-free taskId (delegate_task ids carry
+        // no run:step convention) WITH a resolved profile.
+        subTask({
+          taskId: "queue-notices-fixer",
+          description: "fix the queue notices please",
+          profile: "explorer",
+        }),
+        // No profile: the short name alone, no stray separator.
+        subTask({ taskId: "plain-task", description: "another job" }),
+      ],
+      now: STAMP,
+    });
+    const labeled = root.querySelector('[data-task-id="queue-notices-fixer"] .subagent-row-label')!;
+    expect(labeled.textContent).toBe("explorer · queue-notices-fixer");
+    // The duplication is GONE: the top line no longer repeats the
+    // description's words; the meta line keeps the description (unchanged).
+    expect(labeled.textContent).not.toContain("queue notices");
+    expect(
+      root.querySelector('[data-task-id="queue-notices-fixer"] .subagent-row-meta')!.textContent,
+    ).toBe("fix the queue notices please");
+    // The card title shares the badge grammar (profile · short name --
+    // status, duration; the worker key is recorded, so no transcript note).
+    expect(root.querySelector('[data-task-id="queue-notices-fixer"]')!.getAttribute("title"))
+      .toBe("explorer · queue-notices-fixer -- running, 2s");
+    const plain = root.querySelector('[data-task-id="plain-task"] .subagent-row-label')!;
+    expect(plain.textContent).toBe("plain-task");
   });
 
   it("the live card unions the SESSIONS snapshot with the task feed, deduped by taskId, feed copy winning", () => {
@@ -856,17 +889,20 @@ describe("Subagents section", () => {
             adoptedLive: true,
             agentSessionId: "w-run:snap#1",
           },
-          subTask({ taskId: "run:both#1", description: "snapshot copy" }),
+          subTask({ taskId: "run:both#1", description: "snapshot copy", profile: "snap-probe" }),
         ],
       })],
-      tasks: [subTask({ taskId: "run:both#1", description: "feed copy" })],
+      tasks: [subTask({ taskId: "run:both#1", description: "feed copy", profile: "feed-probe" })],
       now: STAMP,
     });
     const rows = root.querySelectorAll(".subagent-row");
-    // The overlap renders once, with the feed copy winning.
+    // The overlap renders once, with the feed copy winning. The title carries
+    // the profile (the description no longer rides it): the FEED copy's
+    // profile is the tell that the feed copy won the dedupe.
     expect(rows).toHaveLength(2);
-    expect(root.querySelector('[data-task-id="run:both#1"]')!.getAttribute("title"))
-      .toContain("feed copy");
+    const bothTitle = root.querySelector('[data-task-id="run:both#1"]')!.getAttribute("title");
+    expect(bothTitle).toContain("feed-probe");
+    expect(bothTitle).not.toContain("snap-probe");
     // Wall-since-spawn clock, not the banked previous-lifetime number.
     // (DECK REWORK: the glyph pin left with the card -- both tasks are live,
     // so both ride as cards and the status class is the tell.)
@@ -1991,6 +2027,39 @@ describe("the deck: cards, meta, and the settled field", () => {
     expect(dead.getAttribute("class")).toContain("status-interrupted");
     expect(dead.getAttribute("title")).toBe("dead#3 -- interrupted, 33s");
     expect(dead.querySelector("svg")!.getAttribute("class")).toContain("subagent-glyph-interrupted");
+  });
+
+  it("the badge tooltip carries the profile when attested -- live row or durable survivor", () => {
+    const root = render({
+      sessions: [liveSession()],
+      tasks: [
+        subTask({
+          taskId: "run:ok#1",
+          status: "completed",
+          inRun: false,
+          turnStartedAt: null,
+          activeMs: 90_000,
+          profile: "explorer",
+        }),
+        // The durable path: the sidecar recorded the profile on the spawn
+        // line, so the rebuilt row keeps the segment too.
+        durableRow({
+          taskId: "run:prof#1",
+          status: "completed",
+          profile: "fixer",
+          sessionId: FULL_ID,
+          agentSessionId: "w-prof",
+        }),
+      ],
+      now: STAMP,
+    });
+    const ok = root.querySelector('.subagent-badge[data-task-id="run:ok#1"]')!;
+    expect(ok.getAttribute("title")).toBe("explorer · ok#1 -- completed, 1m 30s");
+    const prof = root.querySelector('.subagent-badge[data-task-id="run:prof#1"]')!;
+    expect(prof.getAttribute("title")).toBe("fixer · prof#1 -- completed, 1m 30s");
+    // The absent-profile absence (pre-profile sidecar bytes / a planning-
+    // window snapshot): the byte-identical old shape, pinned above
+    // ("ok#1 -- completed, 1m 30s") -- no profile segment, no stray separator.
   });
 
   it("the header's 'N live' meta appears only while live tasks exist", () => {

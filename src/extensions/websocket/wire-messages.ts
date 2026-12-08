@@ -64,6 +64,9 @@ export function taskWire(info: TaskInfo): Record<string, unknown> {
  *    Open/menu items whose fields are absent, the rowMenuTail idiom).
  *  - The engine run dir (workflow spawns record it on the spawn line) rides
  *    the same gate taskWire uses, so a restart survivor keeps Reveal.
+ *  - The resolved profile name rides the same omit-when-absent gate: a
+ *    spawn line that recorded none (every record predating the field) renders
+ *    without a profile segment -- nothing is invented.
  */
 export function taskLineageWire(rec: LineageRecord): Record<string, unknown> {
   const logPath = rec.agentSessionId ? trySessionPath(rec.agentSessionId) : undefined;
@@ -86,6 +89,7 @@ export function taskLineageWire(rec: LineageRecord): Record<string, unknown> {
     ...(rec.agentSessionId !== null ? { agentSessionId: rec.agentSessionId } : {}),
     ...(logPath !== undefined ? { agentLogPath: logPath } : {}),
     ...(rec.runDir !== null ? { runDir: rec.runDir } : {}),
+    ...(rec.profile !== null ? { profile: rec.profile } : {}),
   };
 }
 

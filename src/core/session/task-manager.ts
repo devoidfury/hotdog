@@ -258,9 +258,14 @@ export class TaskManager {
       description: entry.description,
       sessionId: entry.sessionId,
       // Additive display fields (omit-when-absent keeps old wire frames
-      // byte-identical): the worker's durable-log key + the engine run dir.
+      // byte-identical): the worker's durable-log key + the engine run dir +
+      // the resolved profile name (stamped with agentConfig after planning;
+      // a planning-window snapshot simply carries no key).
       ...(entry.agentSessionId !== null ? { agentSessionId: entry.agentSessionId } : {}),
       ...(entry.runDir !== null ? { runDir: entry.runDir } : {}),
+      ...(typeof entry.agentConfig.profileName === "string" && entry.agentConfig.profileName !== ""
+        ? { profile: entry.agentConfig.profileName }
+        : {}),
       status: entry.statusRef.value,
       createdAt: entry.createdAt,
       startedAt: entry.startedAt,
@@ -607,12 +612,15 @@ export class TaskManager {
     // Restart sidecar (fire-and-forget): every spawn is recorded; parked
     // (workflow-engine) ones carry the parked mark + their run dir so they
     // rebuild the webui lineage without ever reading as restart orphans (the
-    // run journal owns the run's own reconciliation). A failed write never
-    // disturbs execution.
+    // run journal owns the run's own reconciliation). The resolved profile
+    // name rides too (the plan resolved it above), so a restart survivor's
+    // rebuilt row keeps its profile segment. A failed write never disturbs
+    // execution.
     this.#spawnLog?.recordSpawn({
       taskId,
       description: entry.description,
       sessionId: entry.sessionId,
+      profile: profileName,
       parked,
       runDir: options.runDir,
     });

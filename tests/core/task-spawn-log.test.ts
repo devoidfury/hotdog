@@ -148,7 +148,25 @@ describe("spawn sidecar records", () => {
     expect(`${end.id}:${end.outcome}`).toBe("run:n#1:cancelled");
   });
 
-  it("delegate spawn lines stay byte-identical: no parked/run keys", async () => {
+  it("the spawn line carries the resolved profile name (explicit or the task-profile default)", async () => {
+    const path = join(freshDir(), "task-spawns.jsonl");
+    const { manager } = managerWithSidecar(path);
+    const h1 = await manager.spawnTask("t-prof", "Profiled work", { profile: "explorer" });
+    const h2 = await manager.spawnTask("t-plain", "Plain work");
+    await h1.done;
+    await h2.done;
+    await settle(
+      () => existsSync(path) && readLines(path).filter((l) => l.ev === "spawn").length >= 2,
+      "both spawn lines",
+    );
+    const lines = readLines(path);
+    expect(lines.find((l) => l.ev === "spawn" && l.id === "t-prof")!.profile).toBe("explorer");
+    // No explicit profile: the resolved task-profile default rides (the same
+    // name the agent factory receives -- never blank).
+    expect(lines.find((l) => l.ev === "spawn" && l.id === "t-plain")!.profile).toBe("default");
+  });
+
+  it("delegate spawn lines carry no parked/run keys", async () => {
     const path = join(freshDir(), "task-spawns.jsonl");
     const { manager } = managerWithSidecar(path);
     const handle = await manager.spawnTask("t1", "bare delegate");

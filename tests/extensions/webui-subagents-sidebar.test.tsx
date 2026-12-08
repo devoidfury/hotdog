@@ -9,6 +9,7 @@ import { describe, it, expect } from "bun:test";
 import {
   formatElapsed,
   chipLabel,
+  shortName,
   openTargetFor,
   runDiscriminators,
 } from "@extensions/webui/ui/sidebar/subagents.tsx";
@@ -120,6 +121,18 @@ describe("chipLabel + runDiscriminators", () => {
     // The shortest unique tail: no reprinting of the shared timestamp run.
     expect(discs.get("20261017-1848-hotdog-archeology:review#1")).toBe("archeology");
     expect(discs.get("20261017-1848-hotdog-reprint:pass#1")).toBe("reprint");
+  });
+});
+
+describe("shortName", () => {
+  it("the task-id suffix after the last ':'; the full id without one -- never the description", () => {
+    expect(shortName({ taskId: "hotdog-archeology:review#2" })).toBe("review#2");
+    expect(shortName({ taskId: "plain-id" })).toBe("plain-id");
+    // The duplication the deck top line shed: chipLabel's description
+    // fallback does NOT ride here (the meta line shows the description).
+    expect(shortName({ taskId: "plain-id" })).not.toBe("do the thing now please");
+    // A trailing ':' has no suffix: the raw id rides whole.
+    expect(shortName({ taskId: "run:" })).toBe("run:");
   });
 });
 

@@ -8,7 +8,7 @@
 // live pid still owns its open record.
 
 import { describe, it, expect, afterAll } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hostname, tmpdir } from "node:os";
 import { SpawnLog } from "@core/session/spawn-log.ts";
@@ -129,6 +129,47 @@ describe("SpawnLog.lineage", () => {
   it("no sidecar file reads as an empty lineage", async () => {
     const path = join(freshDir(), "absent.jsonl");
     expect(await new SpawnLog(path, () => false).lineage()).toEqual([]);
+  });
+
+  it("the spawn line's resolved profile rides the record; pre-profile bytes read null", async () => {
+    const path = writeSidecar([
+      { t: "2026-11-13T10:00:00.000Z", ev: "spawn", id: "t-prof", desc: "with profile", session: "mgr-a", profile: "explorer", pid: 111, host: "box" },
+      // Pre-profile bytes (the exact old line shape): an honest null, never
+      // an invented name (the row renders without a profile segment).
+      { t: "2026-11-13T10:01:00.000Z", ev: "spawn", id: "t-old", desc: "predates the field", session: "mgr-a", pid: 112, host: "box" },
+    ]);
+    const recs = await new SpawnLog(path, () => false).lineage();
+    expect(recs[0]!.profile).toBe("explorer");
+    expect(recs[1]!.profile).toBeNull();
+  });
+
+  it("recordSpawn writes the profile when given and omits the key when not (round-trip)", async () => {
+    const path = join(freshDir(), "task-spawns.jsonl");
+    const log = new SpawnLog(path, () => false);
+    log.recordSpawn({ taskId: "w-prof", description: "profiled", sessionId: "mgr-a", profile: "fixer" });
+    log.recordSpawn({ taskId: "w-plain", description: "plain", sessionId: "mgr-a" });
+    await settle(
+      () => {
+        try {
+          return readFileSync(path, "utf8").split("\n").filter((l) => l.trim() !== "").length >= 2;
+        } catch {
+          return false;
+        }
+      },
+      "both spawn lines",
+    );
+    // The raw line: the pre-field shape stays byte-identical for the no-profile
+    // record (no stray key), the profiled one carries it.
+    const lines = readFileSync(path, "utf8")
+      .split("\n")
+      .filter((l) => l.trim() !== "")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(lines[0]!.profile).toBe("fixer");
+    expect("profile" in lines[1]!).toBe(false);
+    // The round-trip: a fresh read of the same file answers both records.
+    const recs = await log.lineage();
+    expect(recs.find((r) => r.taskId === "w-prof")!.profile).toBe("fixer");
+    expect(recs.find((r) => r.taskId === "w-plain")!.profile).toBeNull();
   });
 });
 

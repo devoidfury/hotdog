@@ -2743,8 +2743,11 @@ describe("subagents sidebar and main-view transcript", () => {
     const rows = els(".subagent-row");
     expect(rows).toHaveLength(1);
     expect(rows[0]!.getAttribute("data-task-id")).toBe("task-1");
-    // chipLabel falls back to the description words when the id has no ":".
-    expect(rows[0]!.textContent).toContain("do the thing");
+    // The deck top line is the SHORT NAME (the bare id when it has no ":"
+    // suffix -- the description fallback left the label); the description
+    // rides the meta line, never the label.
+    expect(rows[0]!.querySelector(".subagent-row-label")!.textContent).toBe("task-1");
+    expect(rows[0]!.querySelector(".subagent-row-meta")!.textContent).toBe("do the thing");
     // Disclosure grammar: the header names the section, the chevron is open.
     expect(el(".subagents-header").textContent).toContain("Subagents");
     expect(el(`#subagents-toggle-${SID}`).getAttribute("aria-expanded")).toBe("true");

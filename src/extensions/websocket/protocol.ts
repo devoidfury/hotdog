@@ -1470,6 +1470,15 @@ export interface TaskInfoWire {
    */
   questionPending?: boolean;
   /**
+   * The resolved worker profile name (explorer, fixer, task-default, ...):
+   * leads the deck's card label and the badge/card tooltips. Additive: old
+   * clients ignore it. Live rows carry it from the spawn announcement onward
+   * (planning-window snapshots omit it); durable (sidecar) rows carry it only
+   * when their spawn line recorded one -- pre-profile records render without
+   * a profile segment.
+   */
+  profile?: string;
+  /**
    * The worker agent's own session id -- the key of its durable session log
    * (a finished subagent is a finished session). Additive: old clients ignore
    * it; the row menu uses it for Export/Copy-path, and settled rows open

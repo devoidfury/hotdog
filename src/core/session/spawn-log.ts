@@ -2,8 +2,9 @@
  * Restart sidecar for task records: one append-only JSONL file beside the
  * task-lanes/ and sessions/ dirs (resolved config: taskSpawnsPath). One
  * spawn line per spawn (engine-owned parked spawns carry `parked: true` and
- * optionally their `run` dir), one agent line when the worker's own session
- * id is known, one end line per terminal transition, and one promote line
+ * optionally their `run` dir; every spawn carries its resolved profile name),
+ * one agent line when the worker's own session id is known, one end line per
+ * terminal transition, and one promote line
  * when a human adopts a worker log (D6: the id stops reading as a joined
  * worker). A later process
  * lifetime reads it to surface restart orphans (plan_status section, honest
@@ -65,6 +66,12 @@ export interface LineageRecord {
   outcome: string | null;
   /** The engine run dir (workflow rows' reveal target); null when unrecorded. */
   runDir: string | null;
+  /**
+   * The resolved worker profile name; null when the spawn line predates the
+   * field or carried none (records written before the profile ride simply
+   * render without a profile segment -- nothing is invented).
+   */
+  profile: string | null;
   observedAt: number;
 }
 
@@ -104,6 +111,8 @@ export class SpawnLog {
     taskId: string;
     description: string;
     sessionId: string | null;
+    /** The resolved worker profile name; rides the spawn line when set. */
+    profile?: string;
     /** Engine-owned (workflow) spawn: lineage-only, never an orphan. */
     parked?: boolean;
     /** The engine run dir (reveal target for workflow rows). */
@@ -115,6 +124,9 @@ export class SpawnLog {
       id: rec.taskId,
       desc: rec.description,
       session: rec.sessionId,
+      // Omit-when-absent: a spawn without a profile writes the same bytes as
+      // before the field existed (old readers and old records both ignore it).
+      ...(typeof rec.profile === "string" && rec.profile !== "" ? { profile: rec.profile } : {}),
       ...(rec.parked === true ? { parked: true } : {}),
       ...(typeof rec.runDir === "string" && rec.runDir !== "" ? { run: rec.runDir } : {}),
       pid: process.pid,
@@ -324,6 +336,9 @@ export class SpawnLog {
             endedAt: null,
             outcome: null,
             runDir: typeof ev.run === "string" && ev.run !== "" ? ev.run : null,
+            // Pre-profile records read null: the row renders without a
+            // profile segment (honest absence, never an invented name).
+            profile: typeof ev.profile === "string" && ev.profile !== "" ? ev.profile : null,
             observedAt,
           },
           pid: typeof ev.pid === "number" ? ev.pid : undefined,

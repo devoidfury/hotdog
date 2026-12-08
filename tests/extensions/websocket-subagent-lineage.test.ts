@@ -14,11 +14,12 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hostname, tmpdir } from "node:os";
 import { TMP_PARENT } from "../mocks/io.ts";
-import { taskLineageWire } from "@extensions/websocket/wire-messages.ts";
+import { taskLineageWire, taskWire } from "@extensions/websocket/wire-messages.ts";
 import { coldLogsPayload } from "@extensions/websocket/handlers-logs.ts";
 import { MAX_SUBAGENT_LINEAGE_ROWS } from "@extensions/websocket/constants.ts";
 import { SessionRegistry } from "@extensions/websocket/session-registry.ts";
 import { S2C } from "@extensions/websocket/protocol.ts";
+import type { TaskInfo } from "@core/session/task-types.ts";
 import { type LineageRecord } from "@core/session/spawn-log.ts";
 import { TaskManager } from "@core/session/task-manager.ts";
 import { createWsMockWs, makeWsMockAgent } from "../mocks/websocket.ts";
@@ -35,10 +36,56 @@ function rec(over: Partial<LineageRecord> & { taskId: string }): LineageRecord {
     endedAt: null,
     outcome: null,
     runDir: null,
+    profile: null,
     observedAt: END,
     ...over,
   };
 }
+
+// ── taskWire: the live-row grammar (TaskInfo -> wire) ───────────────────────
+
+describe("taskWire", () => {
+  const info = (over: Partial<TaskInfo> = {}): TaskInfo => ({
+    taskId: "t-live",
+    description: "do the thing",
+    sessionId: "mgr-1",
+    status: "running",
+    createdAt: SPAWN,
+    startedAt: SPAWN,
+    endedAt: null,
+    activeMs: 1000,
+    inRun: true,
+    turnStartedAt: null,
+    questionPending: false,
+    ...over,
+  });
+
+  it("carries the resolved profile when the entry attests one", () => {
+    const row = taskWire(info({ profile: "explorer" })) as Record<string, unknown>;
+    expect(row.profile).toBe("explorer");
+  });
+
+  it("omits the key when absent -- the pre-profile frame stays byte-identical", () => {
+    const row = taskWire(info()) as Record<string, unknown>;
+    expect("profile" in row).toBe(false);
+    // The pre-profile frame's exact key set: no stray field creeps in.
+    expect(Object.keys(row).sort()).toEqual(
+      [
+        "activeMs",
+        "createdAt",
+        "description",
+        "endedAt",
+        "inRun",
+        "questionPending",
+        "sessionId",
+        "startedAt",
+        "status",
+        "taskId",
+        "turnStartedAt",
+      ].sort(),
+    );
+  });
+});
 
 // ── taskLineageWire: the row grammar ────────────────────────────────────────
 
@@ -97,6 +144,18 @@ describe("taskLineageWire", () => {
     expect(engineRow.runDir).toBe("/runs/abc"); // Reveal stays honest: the journal dir outlived the run
     const bareRow = taskLineageWire(rec({ taskId: "t-plain" })) as Record<string, unknown>;
     expect("runDir" in bareRow).toBe(false); // no dir, no menu item
+  });
+
+  it("the resolved profile rides only when the spawn line recorded one", () => {
+    const row = taskLineageWire(
+      rec({ taskId: "run:prof#1", outcome: "completed", endedAt: END, profile: "explorer" }),
+    ) as Record<string, unknown>;
+    expect(row.profile).toBe("explorer");
+    // A record predating the profile field reads null: no key rides (the
+    // pre-profile frame stays byte-identical; the row renders without a
+    // profile segment -- nothing is invented).
+    const bareRow = taskLineageWire(rec({ taskId: "t-bare" })) as Record<string, unknown>;
+    expect("profile" in bareRow).toBe(false);
   });
 });
 

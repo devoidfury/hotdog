@@ -51,6 +51,13 @@ export interface TaskInfo {
    * omitted until an agent is built. Additive: old observers ignore it.
    */
   agentSessionId?: string;
+  /**
+   * The resolved worker profile name (entry.agentConfig.profileName -- the
+   * planning step's `options.profile || task-profile` resolution). Present
+   * from the spawn announcement onward; omitted while a spawn is still
+   * planning (no resolved profile yet). Additive: old observers ignore it.
+   */
+  profile?: string;
   /** Absolute workflow run dir (engine spawns only); omitted otherwise. */
   runDir?: string;
   status: TaskStatus;

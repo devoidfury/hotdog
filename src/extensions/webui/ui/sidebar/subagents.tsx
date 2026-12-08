@@ -3,14 +3,16 @@
 // "Subagents" list nested directly under the manager session card that
 // delegated the tasks (Recent Logs' disclosure idiom: label + chevron,
 // aria-expanded/aria-controls). LIVE tasks (running/queued) ride as CARDS --
-// step label, question pill, elapsed clock, meta line, 2px status left edge
-// -- longest-running first; everything else compresses into a "Settled · N"
+// top line the resolved profile · short name (the session row's grammar; the
+// short name is the task-id suffix, never the description), question pill,
+// elapsed clock, meta line, 2px status left edge -- longest-running first;
+// everything else compresses into a "Settled · N"
 // group label over a field of small status badges (glyph per status,
-// status-tinted chip, step -- status, duration tooltip). Pressing a card or
-// a badge opens the WORKER'S OWN session view (live ones attach via
-// switchSession, settled/durable ones open the durable log via viewLog --
-// openTargetFor decides; the transcript is the standard session surface, no
-// second path).
+// status-tinted chip, profile · short name -- status, duration tooltip).
+// Pressing a card or a badge opens the WORKER'S OWN session view (live ones
+// attach via switchSession, settled/durable ones open the durable log via
+// viewLog -- openTargetFor decides; the transcript is the standard session
+// surface, no second path).
 //
 // App re-renders never carry task streaming: the ticker updates the deck
 // when tasksAtom flips (per taskUpdate), and the transcript streams through
@@ -63,13 +65,39 @@ function isLive(info: TaskInfoWire): boolean {
  * `chrome#2`); without a ':' the first few words of the description; failing
  * everything, the raw id. The full id + description ride the title. Only the
  * two display fields are read, so the header can label an evicted task from
- * its bare id too.
+ * its bare id too. The deck's top line and tooltips do NOT use this: they
+ * take the bare suffix or the raw id (shortName) -- repeating the
+ * description here was the top line's duplication with the meta line.
  */
 export function chipLabel(task: Pick<TaskInfoWire, "taskId" | "description">): string {
   const at = task.taskId.lastIndexOf(":");
   if (at !== -1 && at < task.taskId.length - 1) return task.taskId.slice(at + 1);
   const words = (task.description || "").trim().split(/\s+/).slice(0, 5).join(" ");
   return words || task.taskId;
+}
+
+/**
+ * The short name: the task_id suffix after the last ':' (the step name, e.g.
+ * `chrome#2`); without a suffix, the FULL task_id -- never the description
+ * words (the meta line below the card already shows the description;
+ * repeating it in the label was the owner-flagged duplication). A bare id
+ * rides whole; the card's own width clips it.
+ */
+export function shortName(task: Pick<TaskInfoWire, "taskId">): string {
+  const at = task.taskId.lastIndexOf(":");
+  return at !== -1 && at < task.taskId.length - 1 ? task.taskId.slice(at + 1) : task.taskId;
+}
+
+/**
+ * The shared tooltip grammar (live card title + settled badge title): the
+ * resolved profile leads the short name when attested (the session row's
+ * "profile · model" grammar), then the status token and the display clock;
+ * a row whose worker key was never recorded says why it cannot open.
+ */
+function taskTooltip(t: TaskInfoWire, now: number): string {
+  const name = shortName(t);
+  const head = t.profile ? `${t.profile} · ${name}` : name;
+  return `${head} -- ${t.status}, ${formatElapsed(t, now)}${t.agentSessionId === undefined ? " (transcript not on record)" : ""}`;
 }
 
 /** The run part of a task id (`<run>:<step>` convention); null when unrunned. */
@@ -240,7 +268,7 @@ export function SubagentsSection(p: SectionProps) {
                   key={t.taskId}
                   data-task-id={t.taskId}
                   className={`subagent-row status-${t.status}${parked ? " waiting" : ""}${question ? " question" : ""}${t.agentSessionId !== undefined && t.agentSessionId === p.viewedSessionId ? " active" : ""}`}
-                  title={`${t.taskId}: ${t.description || "(no description)"} — ${parked ? "waiting" : t.status}${target === null ? " (transcript not on record)" : ""}`}
+                  title={taskTooltip(t, p.now)}
                   aria-current={
                     t.agentSessionId !== undefined && t.agentSessionId === p.viewedSessionId
                       ? "true"
@@ -272,7 +300,17 @@ export function SubagentsSection(p: SectionProps) {
                   }}
                 >
                   <div className="subagent-row-top">
-                    <span className="subagent-row-label">{disc ? `${disc}:` : ""}{chipLabel(t)}</span>
+                    {/* Top line: the resolved profile · short name, riding as
+                        ONE inline text run. The row-l1 profile/sep/model trio
+                        is three spans because .row-l1 is a flex container with
+                        a gap; this label is a single ellipsizing text container
+                        (a flex ITEM), where sibling spans would run together
+                        with no space between them. */}
+                    <span className="subagent-row-label">
+                      {disc ? `${disc}:` : ""}
+                      {t.profile ? `${t.profile} · ` : ""}
+                      {shortName(t)}
+                    </span>
                     {question && (
                       <span
                         className="subagent-row-question"
@@ -324,7 +362,7 @@ export function SubagentsSection(p: SectionProps) {
                 key={t.taskId}
                 data-task-id={t.taskId}
                 className={`subagent-badge status-${t.status}${viewed ? " active" : ""}`}
-                title={`${chipLabel(t)} -- ${t.status}, ${formatElapsed(t, p.now)}${target === null ? " (transcript not on record)" : ""}`}
+                title={taskTooltip(t, p.now)}
                 aria-current={viewed ? "true" : undefined}
                 role="listitem"
                 tabindex="0"

@@ -229,6 +229,47 @@ describe("TaskManager", () => {
       expect(builds).toHaveLength(1);
     });
 
+    it("a planning-window snapshot omits the profile key (omit-when-absent on #infoOf)", async () => {
+      let release!: () => void;
+      const builds: string[] = [];
+      const buildAgent = async (config: Record<string, unknown>) => {
+        builds.push(String(config.model));
+        return {
+          context: [],
+          run: () => new Promise<string>((resolve) => { release = () => resolve("done"); }),
+          notifyCompletion: () => {},
+        } as any;
+      };
+
+      const manager = new TaskManager({
+        buildAgent,
+        modelRegistry: { default: "test-model" } as any,
+        config: {} as any,
+        maxIterations: 100,
+        taskProfile: "default",
+      });
+
+      // Unawaited: the entry registers synchronously and the spawn suspends
+      // at its first await (profile load / plan), so the planning window is
+      // readable through the SYNC listTasks() right here -- the one moment
+      // agentConfig.profileName is not yet stamped.
+      const pending = manager.spawnTask("task-plan-window", "planning window");
+      const info = manager.listTasks().find((t) => t.taskId === "task-plan-window");
+      expect(info).toBeDefined();
+      // The key must be ABSENT, never `profile: null`: an unconditional key
+      // would widen every old-frame consumer's byte-identity (the gate's
+      // whole contract, shared with agentSessionId/runDir).
+      expect("profile" in info!).toBe(false);
+
+      const handle = await pending;
+      await settle(() => builds.length === 1, "planning resolves");
+      release();
+      await handle.done;
+      // After planning resolves the same snapshot CARRIES the profile.
+      const after = manager.listTasks().find((t) => t.taskId === "task-plan-window");
+      expect(after?.profile).toBe("default");
+    });
+
     it("allows reusing a terminal task id (long-lived managers)", async () => {
       const buildAgent = async (_config: Record<string, unknown>) => ({
         context: [],

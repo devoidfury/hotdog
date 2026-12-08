@@ -363,6 +363,10 @@ export class SessionManager {
     const sessionId = this.#store.addAgent(agent);
     // Don't displace the current session -- a CLI session shouldn't be bumped by a websocket one.
     this.#createSessionEntry(sessionId, agent, config || {});
+    // The mirror of deleteSession's task cascade below: a session coming alive
+    // under a known id is where a resumed task's buffered completion lands
+    // (a boot-swept orphan's delegating session reattaches by re-creating it).
+    this.#taskManager?.flushDeliveries(sessionId);
     return sessionId;
   }
 

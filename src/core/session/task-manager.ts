@@ -14,7 +14,7 @@ import {
 } from "./model-resolver.ts";
 import { LaneLedger } from "./lane-ledger.ts";
 import { SpawnLog, type LineageRecord, type OrphanedTask } from "./spawn-log.ts";
-import { trySessionPath } from "./session-log.ts";
+import { LOG_SOURCE, readSessionEntries, trySessionPath } from "./session-log.ts";
 import { resolveLanesRetryMs } from "./turn-lanes.ts";
 import { makeProviderHealth, type ProviderHealth } from "./provider-health.ts";
 import { TaskScheduler } from "./task-scheduler.ts";
@@ -34,6 +34,8 @@ import {
   type TurnResult,
   type TaskCompletion,
   type TurnPrompt,
+  type ResumeOutcome,
+  type ResumeStatus,
   type TaskEntry,
   type SpawnPlan,
   type SpawnTaskOptions,
@@ -80,6 +82,15 @@ export class TaskManager {
   #tasks: Map<string, TaskEntry>;
   /** Restart sidecar for delegate_task records (null: disabled). */
   #spawnLog: SpawnLog | null;
+  /**
+   * Delegating sessions a resume armed (resumeOrphaned): their task results
+   * BUFFER in #pendingDeliveries while the session has no bus, instead of
+   * dropping. A boot sweep re-dispatches before the human is back, so the
+   * resumed manager is normally cold; the result waits for its own session,
+   * never lands on whoever attaches next.
+   */
+  #resumeTargets = new Set<string>();
+  #pendingDeliveries = new Map<string, Array<Array<Record<string, unknown>>>>();
   #profileManager: ProfileManager | undefined;
   /** External observer (websocket/webui relay); null = task agents stay silent. */
   #observer: TaskObserver | null = null;
@@ -486,6 +497,19 @@ export class TaskManager {
         bus.enqueue(content, { source: "harness", steering: true, system: true });
         return;
       }
+      // A RESUMED task's delegating session is usually cold: the boot sweep
+      // re-dispatches before anyone reattaches, and the result must wait for
+      // that session's bus instead of dropping (see flushDeliveries). Only
+      // resumes arm this; every other target keeps the drop below.
+      if (this.#resumeTargets.has(delivery.sessionId)) {
+        const pending = this.#pendingDeliveries.get(delivery.sessionId) ?? [];
+        pending.push(content);
+        this.#pendingDeliveries.set(delivery.sessionId, pending);
+        logger.info(
+          `[task ${taskId}] delegating session ${delivery.sessionId} has no bus yet; buffering the result until it reattaches`,
+        );
+        return;
+      }
       // The delegating session is gone (deleted, or the delegator owns no
       // session entry, e.g. a nested task agent). Misdelivery to an
       // unrelated session is worse than dropping the result, so drop it.
@@ -841,11 +865,145 @@ export class TaskManager {
   /**
    * Tasks whose spawn the sidecar recorded but whose terminal transition never
    * landed and whose writer pid is not alive: survivors of a process restart,
-   * from THIS lifetime's view. Surfacing only -- nothing is auto-respawned.
+   * from THIS lifetime's view. Status surfaces read this list as-is; the
+   * resume sweep below is what turns a recoverable one back into work.
    * Empty when the sidecar is unset.
    */
   orphanedTasks(): Promise<OrphanedTask[]> {
     return this.#spawnLog ? this.#spawnLog.orphans() : Promise.resolve([]);
+  }
+
+  /**
+   * The FULL brief an orphan was spawned with, recovered from the worker's own
+   * durable log: the sidecar's `agent` line names the worker session, and that
+   * log's first input row is the prompt the worker ran (agent.run with the
+   * original TurnPrompt). The sidecar's `desc` is describeTask's 140-char
+   * display string and is NEVER a resume input -- re-dispatching a truncated
+   * brief would send the worker off on a different task than the user approved.
+   * Null when nothing attests a brief (no join line, no log, no input row).
+   *
+   * The read is the epoch view (readSessionEntries): correct for a worker log
+   * because a RESET never lands on one (RESET is a deliberate human rewind,
+   * and compaction writes its own row without slicing the epoch).
+   */
+  async #recoverBrief(rec: LineageRecord): Promise<TurnPrompt | null> {
+    if (!rec.agentSessionId) return null;
+    for (const entry of await readSessionEntries(rec.agentSessionId)) {
+      // PROMPT rides along for the legacy spelling: no writer produces it
+      // anymore, but an old orphan's log may.
+      if (entry.source !== LOG_SOURCE.INPUT && entry.source !== LOG_SOURCE.PROMPT) continue;
+      const content = entry.content;
+      if (typeof content === "string") return content.trim() === "" ? null : content;
+      // Raw parts round-trip as-is: an `untrusted` brief stays untrusted.
+      if (Array.isArray(content)) return content as Array<Record<string, unknown>>;
+      return null;
+    }
+    return null;
+  }
+
+  /**
+   * Resume one restart orphan: re-dispatch it under its RECORDED task id with
+   * its RECORDED delegating session as the delivery target, on the brief the
+   * worker's durable log still holds (see #recoverBrief). The fresh spawn
+   * writes its own sidecar line, so the record resets (last line wins) and the
+   * id stops reading as an orphan for the rest of this lifetime.
+   *
+   * Refusals are honest, never silent: see ResumeStatus. A resumed task's
+   * result BUFFERS until the recorded session has a bus (flushDeliveries).
+   */
+  async resumeOrphaned(taskId: string): Promise<ResumeOutcome> {
+    const outcome = (status: ResumeStatus): ResumeOutcome => ({ taskId, status });
+    const spawnLog = this.#spawnLog;
+    if (!spawnLog) return outcome("not-orphaned");
+    // A live id is spawnTask's hard refusal (it would replace a running
+    // registry entry); answer it here instead of throwing at the caller.
+    const live = this.taskStatus(taskId);
+    if (live === TASK_STATUS.QUEUED || live === TASK_STATUS.RUNNING) return outcome("live");
+    const orphan = (await spawnLog.orphans()).find((o) => o.taskId === taskId);
+    if (!orphan) return outcome("not-orphaned");
+    // No delegating session means no delivery target: the result would land
+    // nowhere (or on whoever is current), which is the misdelivery this
+    // manager refuses everywhere else.
+    if (!orphan.sessionId) return outcome("no-manager");
+    const lineage = (await spawnLog.lineage()).find((r) => r.taskId === taskId);
+    // The orphans view is a boot snapshot: a task that finished AFTER that read
+    // still reads open there. The lineage record is kept current by recordEnd,
+    // so a closed one is the honest "already ran" answer -- never re-dispatch
+    // work that reached a terminal state behind the user's back.
+    if (lineage && lineage.outcome !== null) return outcome("not-orphaned");
+    const brief = lineage ? await this.#recoverBrief(lineage) : null;
+    if (brief === null) return outcome("no-brief");
+
+    const sessionId = orphan.sessionId;
+    this.#resumeTargets.add(sessionId);
+    logger.info(
+      `[task ${taskId}] resuming a restart orphan (delegating session ${sessionId}; brief recovered from the worker log)`,
+    );
+    await this.spawnTask(taskId, brief, {
+      managerAgent: { sessionId },
+      // The recorded worker profile keeps the resumed worker's tool set the
+      // one the user delegated it with (records predating the field simply
+      // resume on the default profile). The original MODEL pin and the
+      // parentModel chain are not in the sidecar, so a resumed task places
+      // like a fresh delegation instead: a known, unstated difference.
+      ...(lineage?.profile ? { profile: lineage.profile } : {}),
+    });
+    return outcome("resumed");
+  }
+
+  /**
+   * One-shot boot sweep: re-dispatch every restart orphan whose brief the
+   * worker's durable log still holds (owner ruling 2026-12-08 -- auto-resume
+   * is the intended behavior; the old "surfacing only" stance is overruled).
+   * Refusals are logged, never fatal: an orphan that stays open keeps reading
+   * as interrupted on the status surfaces. Never rejects.
+   */
+  async resumeOrphans(): Promise<{ resumed: number; refused: number }> {
+    let orphans: OrphanedTask[] = [];
+    try {
+      orphans = await this.orphanedTasks();
+    } catch (e: unknown) {
+      logger.warn(`[tasks] auto-resume sweep could not read the sidecar: ${formatError(e)}`);
+      return { resumed: 0, refused: 0 };
+    }
+    let resumed = 0;
+    for (const orphan of orphans) {
+      try {
+        const { status } = await this.resumeOrphaned(orphan.taskId);
+        if (status === "resumed") resumed++;
+        else logger.info(`[task ${orphan.taskId}] auto-resume skipped (${status})`);
+      } catch (e: unknown) {
+        logger.warn(`[task ${orphan.taskId}] auto-resume failed: ${formatError(e)}`);
+      }
+    }
+    if (resumed > 0) {
+      logger.info(`[tasks] auto-resumed ${resumed} restart orphan(s), ${orphans.length - resumed} refused`);
+    }
+    return { resumed, refused: orphans.length - resumed };
+  }
+
+  /**
+   * Land everything buffered for a session that just came alive. Called when a
+   * session entry is registered: SessionManager.registerAgent for the hosts
+   * whose SessionManager owns a TaskManager, and the ws registry's
+   * AgentSessions.create for the host that sweeps (its SessionManager has no
+   * taskConfig, so the registry is the only seam that can reach the tasks).
+   * A resumed manager session reattaches by being created -- under its OWN id,
+   * the one the sidecar recorded -- and until that moment its task results
+   * have nowhere to go but #pendingDeliveries. No-op for a session with nothing
+   * buffered, and it keeps the buffer when the bus is still missing.
+   */
+  flushDeliveries(sessionId: string): void {
+    const pending = this.#pendingDeliveries.get(sessionId);
+    if (!pending || pending.length === 0) return;
+    const bus = this.#sessionManager?.getBus?.(sessionId);
+    if (!bus) return; // still cold: keep waiting
+    this.#pendingDeliveries.delete(sessionId);
+    this.#resumeTargets.delete(sessionId);
+    for (const content of pending) {
+      bus.enqueue(content, { source: "harness", steering: true, system: true });
+    }
+    logger.info(`[tasks] delivered ${pending.length} buffered task result(s) to session ${sessionId}`);
   }
 
   /**

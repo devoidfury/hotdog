@@ -508,7 +508,7 @@
   },
   "taskSpawnsPath": {
     "type": "string",
-    "description": "Append-only JSONL sidecar of delegate_task spawn/end records (default <dataDir>/task-spawns.jsonl) so a later process reports never-ended tasks as interrupted by restart; surfacing only, nothing auto-respawns. Workflow spawns live in the run journal instead.",
+    "description": "Append-only JSONL sidecar of delegate_task spawn/end records (default <dataDir>/task-spawns.jsonl) so a later process reports never-ended tasks as interrupted by restart AND re-dispatches them at boot (TaskManager.resumeOrphans; the full brief comes from the worker's own durable log, so a record with no recoverable brief stays interrupted). Workflow spawns live in the run journal instead.",
     "layers": [
       { "source": "config", "key": "taskSpawnsPath" },
       { "compute": "joinDataDir:task-spawns.jsonl" }

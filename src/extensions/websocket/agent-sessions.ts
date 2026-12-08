@@ -467,6 +467,12 @@ export class AgentSessions {
       model,
     });
 
+    // The mirror of the delete cascade below: this registry's SessionManager is
+    // built without taskConfig, so ITS registerAgent cascade cannot reach the
+    // tasks -- flush HERE or a boot-swept orphan's buffered completion waits
+    // for a process exit while its session sits in front of a live bus.
+    this.#taskManager?.flushDeliveries(actualSessionId);
+
     // Seed the writer-side record count from the existing log ONCE (cold-log
     // adoption brings its file; a fresh id seeds 0). The sidebar's live-row
     // messageCount then rides the append chokepoint (record-count.ts), never

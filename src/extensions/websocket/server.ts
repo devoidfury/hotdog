@@ -422,6 +422,17 @@ export function createWsServer(
         if (frame) registry.publish(tailSid, frame);
       }
     });
+
+    // Boot auto-resume (owner ruling 2026-12-08, overruling the old
+    // "surfacing only" stance): one-shot sweep over the restart sidecar,
+    // re-dispatching every orphan whose full brief the worker's durable log
+    // still holds. Fire-and-forget: the sweep awaits profile loads and lane
+    // admission, and a refused orphan keeps reading as interrupted on the
+    // status surfaces. The resumed manager session is normally cold here --
+    // its completion buffers in the TaskManager until that session reattaches
+    // (AgentSessions.create flushes it: this host's SessionManager owns no
+    // TaskManager, so the registry is the seam that can reach the tasks).
+    void tm.resumeOrphans();
   }
 
   bridge = new WebSocketQuestionBridge({

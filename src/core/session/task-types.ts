@@ -137,6 +137,26 @@ export interface TaskCompletion {
  */
 export type TurnPrompt = string | Array<Record<string, unknown>>;
 
+/**
+ * Why a restart orphan was (or was not) re-dispatched by TaskManager.resumeOrphaned.
+ * - `resumed`: re-spawned under its recorded task id, delivery aimed at the
+ *   recorded delegating session.
+ * - `live`: this lifetime already holds the id (queued or running); a second
+ *   spawn would replace a live registry entry, so nothing happens.
+ * - `not-orphaned`: the sidecar holds no open record for the id (it ended,
+ *   it belongs to a live process, or the sidecar is unset).
+ * - `no-manager`: the record names no delegating session, so the result would
+ *   have no delivery target.
+ * - `no-brief`: the worker's durable log holds no recoverable brief. The
+ *   sidecar's `desc` is a 140-char display string and is NEVER a resume input.
+ */
+export type ResumeStatus = "resumed" | "live" | "not-orphaned" | "no-manager" | "no-brief";
+
+export interface ResumeOutcome {
+  taskId: string;
+  status: ResumeStatus;
+}
+
 export class TaskHandle {
   taskId: string;
   #statusRef: { value: TaskStatus };

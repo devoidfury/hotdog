@@ -183,7 +183,7 @@ export class TaskStatusTool extends SubagentTool {
       );
       if (orphan) {
         return ToolResult.ok(
-          `Task ${args.task_id}: interrupted by process restart (spawned ${ageText(orphan.spawnedAt)}; nothing reruns it automatically)`,
+          `Task ${args.task_id}: interrupted by process restart (spawned ${ageText(orphan.spawnedAt)}; it is not running -- re-delegate the work with delegate_task if it still matters)`,
         ).withEntries({ task_id: args.task_id, status: "interrupted" });
       }
       return ToolResult.err(`Task ${args.task_id} not found`);
@@ -318,8 +318,10 @@ function ageText(spawnedAt: number | null): string {
 
 /**
  * Restart orphans (sidecar-spawned, never ended, writer pid dead). Absent on
- * backends without the sidecar. Surfacing only: a restart often means
- * deliberate tree changes, so nothing is ever auto-respawned.
+ * backends without the sidecar. A row that is STILL here after boot means the
+ * auto-resume sweep (TaskManager.resumeOrphans) refused it: its full brief is
+ * gone from the worker's durable log, so nothing re-runs it and a human has to
+ * re-delegate. Hosts without a boot sweep leave every orphan here.
  */
 async function restartOrphans(backend: TaskManager): Promise<Awaited<ReturnType<TaskManager["orphanedTasks"]>>> {
   try {
@@ -362,7 +364,7 @@ export class PlanStatusTool extends SubagentTool {
         );
         if (orphan) {
           return ToolResult.ok(
-            `Task ${args.task_id}: interrupted by process restart (spawned ${ageText(orphan.spawnedAt)}; nothing reruns it automatically)`,
+            `Task ${args.task_id}: interrupted by process restart (spawned ${ageText(orphan.spawnedAt)}; it is not running -- re-delegate the work with delegate_task if it still matters)`,
           ).withEntries({ task_id: args.task_id, status: "interrupted" });
         }
         return ToolResult.err(`Task ${args.task_id} not found`);

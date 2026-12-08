@@ -8,15 +8,20 @@
  * when a human adopts a worker log (D6: the id stops reading as a joined
  * worker). A later process
  * lifetime reads it to surface restart orphans (plan_status section, honest
- * task_status answers) and to rebuild the webui subagent lineage
- * (lineage(): per-task records for the sidebar feed) -- detection and
- * surfacing only; nothing is ever auto-respawned. Parked spawns rebuild the
+ * task_status answers), to rebuild the webui subagent lineage
+ * (lineage(): per-task records for the sidebar feed), and -- owner ruling
+ * 2026-12-08, overruling the old "surfacing only" stance -- to RESUME them:
+ * TaskManager.resumeOrphans() re-dispatches every open record whose full
+ * brief the worker's own durable log still holds, and the `agent` line is
+ * exactly that join. Parked spawns rebuild the
  * lineage but never read as orphans: the workflow run journal owns their
  * reconciliation, and a double report in task_status would lie twice.
  *
  * Fire-and-forget by contract: a sidecar write must NEVER break task
  * execution (debug-log and continue), and torn/unparsable lines are skipped
- * on read. The sidecar is a hint surface, not a scheduler input.
+ * on read. The sidecar is a resume record, never a transcript: `desc` is
+ * describeTask's 140-char display string and is never a resume input -- the
+ * worker's durable log (keyed by the `agent` line) holds the brief.
  *
  * Spawn lines carry the writer's pid + host: a co-resident live process
  * (webui daemon + CLI share the data dir) must not read as a restart orphan,
@@ -247,10 +252,18 @@ export class SpawnLog {
    * lifetime, and drop out. Engine-owned (parked) spawns drop out too: their
    * lifecycle is reconciled from the run journal (plan_status), and an orphan
    * line for them would double-report the same dead run.
+   *
+   * Ids THIS lifetime re-spawned drop out of the view as well: the snapshot is
+   * a boot read and cannot see this process's own spawn lines, so without the
+   * filter a resumed task (re-dispatched under the SAME id) would keep reading
+   * as interrupted beside its own live row for the rest of the lifetime.
    */
   orphans(): Promise<OrphanedTask[]> {
     if (!this.#orphans) this.#orphans = this.#readOrphans();
-    return this.#orphans;
+    return this.#orphans.then((list) => {
+      if (this.#liveSpawnSession.size === 0) return list;
+      return list.filter((orphan) => !this.#liveSpawnSession.has(orphan.taskId));
+    });
   }
 
   async #readOrphans(): Promise<OrphanedTask[]> {
@@ -262,7 +275,7 @@ export class SpawnLog {
     }
     const host = hostname();
     const open = new Map<string, { task: OrphanedTask; pid?: number; host?: string; parked?: boolean }>();
-    // Torn or foreign lines are skipped, never fatal: the sidecar is a hint surface.
+    // Torn or foreign lines are skipped, never fatal: the sidecar is best-effort.
     for (const ev of parseJsonLines(text, "skip")) {
       if (typeof ev.id !== "string") continue;
       if (ev.ev === "spawn") {

@@ -214,6 +214,11 @@ export function createAgentFactory(
     // (maxRetries / toolRetryDelay / maxToolResultChars are deliberately NOT
     // overlay pins; the ToolExecutor reads the cap per finalize). Pinned
     // hosts keep the byte-identical point-in-time copy.
+    // Workflow-engine run-dir binding (the `submit` tool's jail root):
+    // TaskManager stamps it from SpawnTaskOptions.runDir on engine spawns;
+    // absent for every non-engine spawn (the absence IS the discriminator).
+    const workflowRunDir =
+      typeof agentConfig.workflowRunDir === "string" ? (agentConfig.workflowRunDir as string) : undefined;
     const agentConfigView = store
       ? (liveAgentConfig(store, {
           // profile pin: resolved/profile-derived filter (applyProfile writes
@@ -231,6 +236,10 @@ export function createAgentFactory(
           maxIterations: maxIterationsValue,
           maxToolCallsPerIteration: resolved.maxToolCallsPerIteration as number,
           maxEmptyRetries: maxEmptyRetriesValue,
+          // engine-spawn binding, frozen with the build (a run dir does not
+          // move mid-agent); absent for non-engine spawns (no undefined
+          // own-prop on every other agent's overlay).
+          ...(workflowRunDir !== undefined ? { workflowRunDir } : {}),
         }) as NonNullable<Agent["config"]>)
       : {
           ...baseConfig,
@@ -248,6 +257,7 @@ export function createAgentFactory(
             (getLayerDefault(CONFIG_SCHEMA.maxToolResultChars) as number),
           workspaceRoots: workspaceRootsPin,
           workspaceDeny: workspaceDenyPin,
+          ...(workflowRunDir !== undefined ? { workflowRunDir } : {}),
         };
 
     const agent = new Agent({

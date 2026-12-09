@@ -934,6 +934,7 @@ describe("extension surfaces", () => {
       "workflow_status",
       "workflow_followup",
       "workflow_control",
+      "submit",
     ]);
 
     const cmds = new Map<string, { matches: (c: string) => boolean; handler: Function }>();

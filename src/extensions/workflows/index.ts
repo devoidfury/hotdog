@@ -4,6 +4,9 @@
 // - CLI: `hotdog workflow validate|render|run|list|status|reconcile|cancel`
 // - Manager tools: workflow_validate (validates AND saves) / workflow_dispatch (file + optional args) / workflow_status
 //   / workflow_followup (steer a running node, same seam as /followup) / workflow_control (skip | resume | cancel)
+// - Worker tool: submit -- the jailed run-dir write path node workers and judges get (read-only
+//   profiles included; see submit-tool.ts). Registered here, but stripped from every agent whose
+//   config carries no bound run dir (PROVIDER_REQUEST handler below).
 // - Slash commands: /workflow (status + cancel) and /followup <node> <msg>
 //   (mid-turn steering of a node's worker)
 // - Skills-style availability listing of <workflows.path>/*.workflow.yaml
@@ -41,6 +44,10 @@ import {
 } from "./workflow-tools.ts";
 import { resolveWorkflowLimits, type WorkflowLimits } from "./workflow.ts";
 import { buildTaskConfigOptions } from "@core/session/index.ts";
+import {
+  WORKFLOW_SUBMIT_TOOL_NAME,
+  WorkflowSubmitTool,
+} from "./submit-tool.ts";
 
 interface WorkflowsExtensionConfig {
   maxNodes?: number;
@@ -270,6 +277,34 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
             logger.error(`[workflows] failed to create tool '${name}': ${formatError(e)}`);
           }
         }
+        // Worker-facing companion: the run-dir write path node workers (and
+        // judges) get -- read-only profiles included (pinned metadata). The
+        // PROVIDER_REQUEST handler below keeps it out of every non-worker
+        // request; the tool itself hard-fails without a bound run dir.
+        try {
+          toolRegistry.register(WORKFLOW_SUBMIT_TOOL_NAME, new WorkflowSubmitTool());
+        } catch (e: unknown) {
+          logger.error(`[workflows] failed to create tool '${WORKFLOW_SUBMIT_TOOL_NAME}': ${formatError(e)}`);
+        }
+      },
+
+      /**
+       * `submit` exists only in workflow-node workers: every other agent's
+       * request has it stripped (the run-dir binding rides agent.config,
+       * stamped by TaskManager from the engine's spawn options -- see
+       * submit-tool.ts). Model-issued calls are then refused by the executor's
+       * availability set; the tool's own no-binding hard-fail covers nested
+       * dispatch. Agents built outside the factory (test doubles) carry no
+       * binding either way and answer the same strip.
+       */
+      [HOOKS.PROVIDER_REQUEST]: ({ agent, toolDefs }) => {
+        const dir = agent?.config?.workflowRunDir;
+        if (typeof dir === "string" && dir !== "") return;
+        const idx = toolDefs.findIndex((d) => d.function.name === WORKFLOW_SUBMIT_TOOL_NAME);
+        if (idx === -1) return;
+        const next = toolDefs.slice();
+        next.splice(idx, 1);
+        return { toolDefs: next };
       },
 
       /** Manager-facing availability listing (skills-style): saved workflow graphs by name + description. */

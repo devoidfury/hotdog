@@ -709,6 +709,12 @@ export class TaskManager {
       hideThinking: true,
       showTokenUse: false,
       maxIterations: this.#maxIterations,
+      // Engine spawns (workflow nodes/judges) carry the run dir: the factory
+      // stamps it onto agent.config as workflowRunDir, the workflows
+      // extension's `submit` tool jails its writes to it. Delegate-style
+      // spawns never set it -- the absence IS the discriminator (same
+      // posture as SpawnTaskOptions.runDir's TaskInfo ride).
+      ...(options.runDir ? { workflowRunDir: options.runDir } : {}),
     };
 
     // Fill the reserved entry with the resolved profile / placement fields.

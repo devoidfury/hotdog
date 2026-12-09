@@ -345,7 +345,7 @@ describe("B6a live coreTools block (store publishes, one registration)", () => {
     expect(resultStr(after)).toContain("Image file too large");
   });
 
-  it("maxEditInputSize: the NEXT edit enforces the published cap", async () => {
+  it("maxEditInputSize: the NEXT edit warns past the published cap instead of rejecting", async () => {
     fsSync.writeFileSync(path.join(dir, "editme.txt"), "alpha");
     const store = bootStore();
     const edit = registerAll(store).get("edit");
@@ -358,12 +358,16 @@ describe("B6a live coreTools block (store publishes, one registration)", () => {
     expect(before.isOk(), resultStr(before)).toBe(true);
 
     publish(store, { maxEditInputSize: 4 });
-    await expect(
-      edit.execute(
-        { path: "editme.txt", oldString: "beta", newString: "gamma" },
-        toolCtx({ workspaceRoots: [dir] }),
-      ),
-    ).rejects.toThrow(/Edit input too large: 9 characters \(max 4\)/);
+    const after = await edit.execute(
+      { path: "editme.txt", oldString: "beta", newString: "gamma" },
+      toolCtx({ workspaceRoots: [dir] }),
+    );
+    // The published cap is the warning threshold now: the edit executes, the
+    // warning rides the result.
+    expect(after.isOk(), resultStr(after)).toBe(true);
+    expect(fsSync.readFileSync(path.join(dir, "editme.txt"), "utf-8")).toBe("gamma");
+    expect(after.hint).toContain("9 characters");
+    expect(after.hint).toContain("4");
   });
 
   it("grepMaxResults: the NEXT grep truncates at the published cap", async () => {

@@ -84,12 +84,7 @@ export class EditTool {
     const resolvedPath = target.path;
 
     const inputSize = oldString.length + newString.length;
-    if (inputSize > this.maxEditInputSize) {
-      throw AssistantRetryableError.WithHint(
-        `Edit input too large: ${inputSize} characters (max ${this.maxEditInputSize}).`,
-        "Split this edit into multiple smaller edits, each targeting a specific section of the file.",
-      );
-    }
+    const oversized = inputSize > this.maxEditInputSize;
 
     let sourceContent: string;
     try {
@@ -137,7 +132,7 @@ export class EditTool {
     const action = isDelete
       ? `deleted ${deletedLines} line${deletedLines > 1 ? "s" : ""}`
       : `replaced with ${replacedLines} line${replacedLines !== 1 ? "s" : ""}`;
-    return ToolResult.ok(
+    const edited = ToolResult.ok(
       `Successfully edited '${filePath}', found ${matchCount} match${matchCount > 1 ? "es" : ""}, ${action}`,
     ).withEntries({
       path: filePath,
@@ -146,6 +141,15 @@ export class EditTool {
       start_line: String(matchInfo!.startLine),
       end_line: String(matchInfo!.endLine),
     });
+    // Owner ruling: an oversized edit costs nothing extra to APPLY (the tokens
+    // were spent generating it), so rejecting it only forces a retry. Execute
+    // it and carry the warning on the result instead.
+    if (oversized) {
+      edited.withHint(
+        `Oversized edit executed: ${inputSize} characters, over the ${this.maxEditInputSize}-character threshold. The edit was applied as given; split future edits into smaller ones, each targeting a specific section of the file.`,
+      );
+    }
+    return edited;
   }
 }
 

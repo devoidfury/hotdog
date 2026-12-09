@@ -1145,18 +1145,22 @@ export const FAMILY_PROBES: FamilyProbeRow[] = [
     value: 4,
     boot: () => coreToolsHost({ maxEditInputSize: 4_000 }, { "editme.txt": "alpha" }),
     async observe(ctx) {
+      // Reset the file each observation: the edit mutates it, and the probe
+      // must observe the SAME edit twice (boot cap, then published cap).
+      writeFileSync(join(ctx.host.dir as string, "editme.txt"), "alpha");
       try {
         const res = await coreTool(ctx, "edit").execute(
           { path: "editme.txt", oldString: "alpha", newString: "beta" },
           coreCtx(ctx),
         );
-        return res.error === null ? "ok" : "refused";
+        if (res.error !== null) return "refused";
+        return res.hint ? "warned" : "ok";
       } catch {
-        return "refused"; // the cap throws like any other edit-input refusal
+        return "refused";
       }
     },
     before: "ok",
-    expect: "refused",
+    expect: "warned",
     teardown: (ctx) => rmSync(ctx.host.dir as string, { recursive: true, force: true }),
   },
   {

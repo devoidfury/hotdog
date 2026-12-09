@@ -40,7 +40,7 @@
           "type": "number",
           "minimum": 0,
           "default": 16000,
-          "description": "Maximum edit input size in characters (oldString + newString combined)"
+          "description": "Edit input size in characters (oldString + newString combined) above which the edit executes but carries a warning advising smaller edits"
         }
       },
       "additionalProperties": false,

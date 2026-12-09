@@ -1493,7 +1493,7 @@ Notes on `pass-the-baton`:
 | `maxImageSize` | `number` | `10485760` | Maximum image file size in bytes the `read` tool will inline (default: 10MB). |
 | `findMaxResults` | `number` | `200` | Max results for the `find` tool. |
 | `grepMaxResults` | `number` | `100` | Max results for the `grep` tool. |
-| `maxEditInputSize` | `number` | `16000` | Max edit input size (oldString + newString) in characters. |
+| `maxEditInputSize` | `number` | `16000` | Edit input size (oldString + newString) in characters above which the edit executes with a warning advising smaller edits. |
 
 ```json
 {

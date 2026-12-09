@@ -421,18 +421,28 @@ describe('EditTool.execute — error cases', () => {
     expect(resultStr(result)).toContain('Path escape rejected');
   });
 
-  it('throws AssistantRetryableError when input is too large', async () => {
+  it('executes an oversized input and carries the warning instead of rejecting', async () => {
     const filePath = path.join(dir, 'file.txt');
-    fsSync.writeFileSync(filePath, 'hello');
+    const bigString = 'x'.repeat(16001); // DEFAULT_MAX_EDIT_INPUT_SIZE (16000) + 1
+    fsSync.writeFileSync(filePath, bigString);
 
     const tool = new EditTool({ maxEditInputSize: 16000 });
-    const bigString = 'x'.repeat(16001); // DEFAULT_MAX_EDIT_INPUT_SIZE (16000) + 1
-    await expect(
-      tool.execute(
-        { path: 'file.txt', oldString: bigString, newString: 'y' },
-        toolCtx({ workspaceRoots: [dir] })
-      )
-    ).rejects.toThrow(/Edit input too large/);
+    const result = await tool.execute(
+      { path: 'file.txt', oldString: bigString, newString: 'y' },
+      toolCtx({ workspaceRoots: [dir] })
+    );
+
+    // The edit landed despite the size: no rejection, the warning rides the result.
+    expect(fsSync.readFileSync(filePath, 'utf-8')).toBe('y');
+    expect(result.success).toBe(true);
+    expect(resultStr(result)).toContain('Successfully edited');
+    // The warning text reaches the model-facing result: the hint element.
+    // 16001 (oldString) + 1 (newString) = 16002 over the 16000 threshold.
+    expect(result.hint).toMatch(/16002 characters/);
+    expect(result.hint).toMatch(/16000/);
+    const rendered = xmlWireFormat.renderToolResult((result as ToolResult).toApiContent('edit'));
+    expect(rendered).toContain('<' + 'hint' + '>');
+    expect(rendered).toContain('16002');
   });
 
   it('handles input as string JSON', async () => {

@@ -41,16 +41,19 @@ import { killProcessGroup, OWN_PROCESS_GROUP } from "@utils/process-group.ts";
 import { normalizeMetadataTags, isShellSuperseded } from "./catalog.ts";
 import {
   ADMISSION_WAIT_MS,
+  BUN_GATE_ERROR,
   DIGEST_MAX_ROWS,
   FRAME_MAX_BYTES,
   INNER_CALL_CONCURRENCY,
   MAX_INNER_CALLS,
   MAX_LIVE_CHILDREN,
+  NODE_BUILTIN_GATE_ERROR,
   OUTPUT_KEEP_CHARS,
   OUTPUT_STREAM_CAP_BYTES,
   OUTPUT_STREAM_MAX_ITEMS,
   SEARCH_TOOLS_DEFAULT_LIMIT,
   WALL_DEFAULT_MS,
+  WORKER_GATE_ERROR,
 } from "./options.ts";
 import {
   newRunId,
@@ -141,6 +144,256 @@ function scanImportUse(code: string): string | null {
     if (asModule.imports.length > 0 || asModule.exports.length > 0) return IMPORT_GATE_ERROR;
   } catch {
     // Genuine syntax error -- let the runner surface the real, located one.
+  }
+  return null;
+}
+
+/** The reserved globals the static pass blocks, each with the phrase it
+ *  answers with: `Bun` (the Bun runtime API ban) and `Worker` (the Worker
+ *  ban -- a script-spawned realm gets a fresh, REAL, unfenced namespace, so
+ *  realms must not exist at all rather than be fenced per API). */
+const RESERVED_GLOBAL_GATES = [
+  { name: "Bun", error: BUN_GATE_ERROR },
+  { name: "Worker", error: WORKER_GATE_ERROR },
+] as const;
+
+const RESERVED_GLOBAL_NAMES: ReadonlySet<string> = new Set(
+  RESERVED_GLOBAL_GATES.map((gate) => gate.name),
+);
+
+/** The reserved MEMBER the static pass blocks: `process.getBuiltinModule`, the
+ *  node-builtin loader door. It is not a global, so it rides its own table
+ *  entry: the name only reads as a reference on a `process` receiver, on a
+ *  computed `process[...]` lookup, or as a bare identifier (destructuring
+ *  source -- the over-block the global names already get). */
+const RESERVED_MEMBER_GATES = [
+  { name: "getBuiltinModule", error: NODE_BUILTIN_GATE_ERROR },
+] as const;
+
+/** True when the token before a `.`-joined name is the global object:
+ *  globalThis.Bun / this.Worker (and the ?. spellings). Any other receiver
+ *  (mod.Bun) is a property of something else -- data, not a reference. */
+function globalReceiver(head: string): boolean {
+  return /(?:^|[^\w$.])(?:globalThis|this)$/.test(head);
+}
+
+/** The member ban's receiver test: `process` itself, or the global `process`
+ *  (globalThis.process / this.process, `?.` spellings included). Same doctrine
+ *  as globalReceiver -- `mod.process.getBuiltinModule` is another object's
+ *  data. Trailing `?` and space are trimmed here, so a `process?.` head from
+ *  the dotted path and a `process?.[` head from the computed one both land. */
+function processReceiver(head: string): boolean {
+  const trimmed = head.replace(/[\s?]+$/, "");
+  return (
+    /(?:^|[^\w$.])(?:globalThis|this)\??\.process$/.test(trimmed) ||
+    /(?:^|[^\w$.])process$/.test(trimmed)
+  );
+}
+
+/** The computed form of the same ban: globalThis["Bun"] / this["Worker"] --
+ *  checked while the string is still a string (the stripped pass cannot see
+ *  its content). `before` is the code emitted so far. */
+function computedGlobalName(before: string, name: string): boolean {
+  if (!RESERVED_GLOBAL_NAMES.has(name)) return false;
+  const trimmed = before.replace(/\s+$/, "");
+  if (!trimmed.endsWith("[")) return false;
+  const head = trimmed.slice(0, -1).replace(/[\s?.]+$/, "");
+  return globalReceiver(head);
+}
+
+/** The computed form of the member ban: process["getBuiltinModule"] /
+ *  process?.["getBuiltinModule"] -- same string-while-a-string check. */
+function computedMemberName(before: string, name: string): boolean {
+  for (const gate of RESERVED_MEMBER_GATES) {
+    if (gate.name !== name) continue;
+    const trimmed = before.replace(/\s+$/, "");
+    if (!trimmed.endsWith("[")) return false;
+    if (processReceiver(trimmed.slice(0, -1).replace(/[\s?.]+$/, ""))) return true;
+  }
+  return false;
+}
+
+interface StrippedSource {
+  /** The source with comments and literal text blanked, code kept. */
+  code: string;
+  /** Reserved names seen in computed lookups: globalThis["Bun"] and
+   *  process["getBuiltinModule"] alike. */
+  computedNames: Set<string>;
+}
+
+/** Regex-literal recognition, the classic prev-token heuristic: a `/` after
+ *  an operator/punct or a statement keyword starts a regex (skip it -- its
+ *  text is a pattern, not code); after an operand it is division. A
+ *  misjudged division desyncs the lexer at worst (see
+ *  scanReservedGlobalUse). */
+const REGEX_PREV_PUNCT = "(,=:[!&|?{};+-*%~^<>";
+const REGEX_KEYWORDS = new Set([
+  "return", "typeof", "instanceof", "in", "of", "new", "delete", "void",
+  "do", "else", "yield", "await", "case",
+]);
+
+function regexAllowed(out: string): boolean {
+  const trimmed = out.replace(/\s+$/, "");
+  const last = trimmed.slice(-1);
+  if (last === "") return true;
+  if (REGEX_PREV_PUNCT.includes(last)) return true;
+  const word = trimmed.match(/[\w$]+$/);
+  return word !== null && REGEX_KEYWORDS.has(word[0]!);
+}
+
+/**
+ * Best-effort JS literal/comment stripper for the reserved-global scan:
+ * comments and string/template literal TEXT are blanked (the word "Bun" or
+ * "Worker" in data is data -- the import gate's doctrine), while ${...}
+ * template EXPRESSIONS are kept (recursively stripped: code inside them is
+ * real). Regex literals are skipped by the prev-token heuristic above.
+ */
+function stripJsLiterals(src: string): StrippedSource {
+  let out = "";
+  const computed = new Set<string>();
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    const c = src[i]!;
+    if (c === "/" && src[i + 1] === "/") {
+      while (i < n && src[i] !== "\n") i += 1;
+      out += " ";
+      continue;
+    }
+    if (c === "/" && src[i + 1] === "*") {
+      i += 2;
+      while (i < n && !(src[i] === "*" && src[i + 1] === "/")) i += 1;
+      i += 2;
+      out += " ";
+      continue;
+    }
+    if (c === "/" && regexAllowed(out)) {
+      i += 1;
+      let inClass = false;
+      while (i < n) {
+        const d = src[i]!;
+        if (d === "\\") { i += 2; continue; }
+        if (d === "\n") break; // unterminated: the rest stays code
+        if (inClass) { if (d === "]") inClass = false; }
+        else if (d === "[") inClass = true;
+        else if (d === "/") { i += 1; break; }
+        i += 1;
+      }
+      out += " 0 "; // a regex literal is a value; keep the slot code-shaped
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      const quote = c;
+      i += 1;
+      let content = "";
+      while (i < n && src[i] !== quote) {
+        if (src[i] === "\\") { content += src[i]! + (src[i + 1] ?? ""); i += 2; continue; }
+        content += src[i];
+        i += 1;
+      }
+      i += 1; // closing quote (past-the-end unterminated strings included)
+      if (computedGlobalName(out, content) || computedMemberName(out, content)) {
+        computed.add(content);
+      }
+      out += " ";
+      continue;
+    }
+    if (c === "`") {
+      i += 1;
+      while (i < n) {
+        const d = src[i]!;
+        if (d === "\\") { i += 2; continue; }
+        if (d === "`") { i += 1; break; }
+        if (d === "$" && src[i + 1] === "{") {
+          i += 2;
+          let depth = 1;
+          const start = i;
+          while (i < n && depth > 0) {
+            const e = src[i]!;
+            if (e === "{") depth += 1;
+            else if (e === "}") depth -= 1;
+            else if (e === "'" || e === '"') {
+              const q = e;
+              i += 1;
+              while (i < n && src[i] !== q) { if (src[i] === "\\") i += 1; i += 1; }
+            }
+            i += 1;
+          }
+          const inner = stripJsLiterals(src.slice(start, i - 1));
+          out += inner.code;
+          for (const name of inner.computedNames) computed.add(name);
+          out += " ";
+          continue;
+        }
+        i += 1;
+      }
+      out += " ";
+      continue;
+    }
+    out += c;
+    i += 1;
+  }
+  return { code: out, computedNames: computed };
+}
+
+/** Which reserved name a script referenced, and the phrase for it. */
+export interface ReservedGlobalHit {
+  /** The global name ("Bun", "Worker") or the member's dotted form
+   *  ("process.getBuiltinModule"). */
+  name: string;
+  error: string;
+}
+
+/**
+ * Static reserved-global scan (pre-spawn, sibling of scanImportUse): the
+ * first banned name the script references, with its refusal phrase, or
+ * null. Covers the realistic forms per name -- `Bun.foo`, `Bun["foo"]`,
+ * `Bun?.foo`, destructuring (`const {spawn} = Bun`), `globalThis.Bun` /
+ * `this.Bun`, computed `globalThis["Bun"]` -- after blanking comments and
+ * literal text (the word in data never reads as a reference), keeping
+ * ${...} template expressions, and skipping regex literals by the prev-token
+ * heuristic. Best-effort by design, and the runner fence is the guarantee:
+ * a reference built at runtime (`globalThis["B"+"un"]`) passes this scan,
+ * and the worst a lexer disagreement here yields is a false refusal (safe)
+ * or a miss the fence catches. A bare identifier is treated as a reference
+ * everywhere it appears -- each name is effectively reserved inside a
+ * script, object-literal keys included.
+ *
+ * The member gates (RESERVED_MEMBER_GATES) ride the same pass with a
+ * receiver test instead of a global one: `process.getBuiltinModule`,
+ * `process?.getBuiltinModule`, `globalThis.process.getBuiltinModule`,
+ * computed `process["getBuiltinModule"]`, and the destructuring source
+ * (`const {getBuiltinModule} = process`) all refuse; a member of some other
+ * object is that object's data.
+ */
+export function scanReservedGlobalUse(code: string): ReservedGlobalHit | null {
+  const { code: src, computedNames } = stripJsLiterals(code);
+  for (const gate of RESERVED_GLOBAL_GATES) {
+    if (computedNames.has(gate.name)) return { name: gate.name, error: gate.error };
+    for (const m of src.matchAll(new RegExp(`\\b${gate.name}\\b`, "g"))) {
+      const i = m.index!;
+      if (src[i - 1] !== ".") return { name: gate.name, error: gate.error };
+      if (globalReceiver(src.slice(0, i - 1).replace(/[\s?]+$/, ""))) {
+        return { name: gate.name, error: gate.error };
+      }
+    }
+  }
+  for (const gate of RESERVED_MEMBER_GATES) {
+    if (computedNames.has(gate.name)) {
+      return { name: `process.${gate.name}`, error: gate.error };
+    }
+    for (const m of src.matchAll(new RegExp(`\\b${gate.name}\\b`, "g"))) {
+      const i = m.index!;
+      if (src[i - 1] === ".") {
+        if (processReceiver(src.slice(0, i - 1))) {
+          return { name: `process.${gate.name}`, error: gate.error };
+        }
+        continue; // another object's property: data
+      }
+      // Bare token: a destructuring source, a shorthand key, or the name
+      // borrowed as a local. Same over-block as the global names.
+      return { name: `process.${gate.name}`, error: gate.error };
+    }
   }
   return null;
 }
@@ -661,6 +914,18 @@ export class CodemodeBridge {
     // tools.exec). Syntax-level scan; runs AFTER the frame cap. See scanImportUse.
     const importErr = scanImportUse(request.code);
     if (importErr !== null) return refused(importErr, null);
+
+    // RUNTIME-ACCESS GATE (pre-spawn, static layer of the Bun, Worker, and
+    // node-builtin bans): the script must not reference the Bun runtime, spawn
+    // realms, or load a node builtin -- Bun.spawn/file/write/$/serve/connect
+    // are escape hatches around the tool pipeline (gate, logs, caps,
+    // approvals), a script-spawned Worker gets a fresh, REAL, unfenced
+    // namespace, and process.getBuiltinModule needs no import syntax for the
+    // gate above to see. Refuse before any child exists with the shared gate
+    // phrase; the runner fences the realm for what this scan cannot see
+    // (host/runner.ts). See scanReservedGlobalUse.
+    const reserved = scanReservedGlobalUse(request.code);
+    if (reserved !== null) return refused(reserved.error, null);
 
     // Journal dir + jail scratch SUBDIR, HOST-side, before the plan: bwrap
     // bind sources must exist, and the journal must NOT sit in the bound dir

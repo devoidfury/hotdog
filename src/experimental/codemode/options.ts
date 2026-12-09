@@ -3,6 +3,29 @@
 // max_output_chars), which may tighten a limit but never loosen it (values
 // over the ceilings are clamped down in tool.ts).
 
+/** The Bun runtime API ban: ONE phrase for both layers -- the bridge's
+ *  pre-spawn static scan and the runner's scope fence -- so a reference the
+ *  static pass misses and the fence catches answers the model with the same
+ *  actionable text. Bun.spawn/file/write/$/serve/connect are escape hatches
+ *  around the tool pipeline (gate, logs, caps, approvals); scripts get
+ *  tools.* instead. */
+export const BUN_GATE_ERROR =
+  "Bun.* APIs are not available in codemode; use tools.* -- runtime access is intentionally gated";
+
+/** The Worker ban's half of the same pair: ONE phrase for both layers, same
+ *  envelope treatment. A script-spawned Worker realm gets a fresh, REAL,
+ *  unfenced `Bun` namespace (the fence does not cross realms), so realms
+ *  cannot exist at all -- `Worker` is banned outright, not fenced per API. */
+export const WORKER_GATE_ERROR =
+  "Worker threads are not available in codemode; use tools.* -- runtime access is intentionally gated";
+
+/** The node-builtin loader ban: ONE phrase for both layers, same envelope.
+ *  `process.getBuiltinModule("node:child_process")` is the door that needs no
+ *  import syntax, so the import gate never sees it -- it hands the script the
+ *  real loader for every builtin, realms and spawn included. */
+export const NODE_BUILTIN_GATE_ERROR =
+  "process.getBuiltinModule is not available in codemode; use tools.* -- runtime access is intentionally gated";
+
 /** Wall-clock deadline for a script run when timeout_ms is absent. */
 export const WALL_DEFAULT_MS = 60_000;
 

@@ -47,11 +47,16 @@ an invented key is a schema error, not silently carried.
   function** -- top-level `await` and `return` work. `import`/`export`
   statements and dynamic `import(...)` are refused by the bridge **before the
   child spawns** (the script is a function body with no module graph; the
-  runner plane resolves nothing on its behalf). Filesystem work goes through
-  `tools.read`/`tools.head`/`tools.tail`, programs through `tools.exec` --
-  the script's ONLY program door: shell-descriptor tools are superseded
-  outright (Shadow posture, below). A bare `require` was never available
-  either; there is no compat shim.
+  runner plane resolves nothing on its behalf). `Bun.*` references are
+  refused the same way, and the runner fences the runtime regardless (The Bun
+  ban, below); so are `Worker` references, because a script-spawned realm
+  would carry an unfenced `Bun` (The Worker ban, below); and so is
+  `process.getBuiltinModule`, the loader door that needs no import syntax
+  (The node-builtin ban, below). Filesystem work goes
+  through `tools.read`/`tools.head`/`tools.tail`, programs through
+  `tools.exec` -- the script's ONLY program door: shell-descriptor tools are
+  superseded outright (Shadow posture, below). A bare `require` was never
+  available either; there is no compat shim.
 - `timeout_ms`: wall-clock deadline. Default 60 000; host ceiling 300 000.
   Non-integer / zero / negative values are refused pre-execution with a
   schema error; values above the ceiling are **clamped down, never honored**.
@@ -75,6 +80,9 @@ script with a different `timeout_ms` is a fresh ask.
 | `exit()` | End the run early (success). |
 | `store(key, value)` / `load(key)` | JSON values in the run store; writes **commit only on script success**. Quotas below. |
 | `callsRemaining()` | Tool calls left against the 255-per-script cap: full when unused, charges at call time (in-flight counts, meta/store/load never charge), floors at 0. Plan batches up front instead of discovering the cap mid-run. |
+| `Bun` | The fence, not the runtime: every property read, call, and `new` throws the gate phrase (The Bun ban, below). |
+| `Worker` | Also the fence: constructing it throws the gate phrase -- a script-spawned realm would carry a real `Bun` (The Worker ban, below). |
+| `process` | Ambient, and otherwise untouched (`pid`, `env`, `argv`, `hrtime` ... behave as they do anywhere): the one fenced property is `process.getBuiltinModule`, which throws the gate phrase (The node-builtin ban, below). |
 
 No `image()`, no `models.*`: inner-call **images are dropped** with the
 visible note `[image from read omitted: not supported inside codemode]` --
@@ -140,10 +148,174 @@ What the fence does **not** protect:
   against), but that gate is about honesty-of-surface, not containment: a
   script still reaches the fenced filesystem and network through its globals
   (`fetch`, the inner-call dispatch). Do not read the import gate as a wall.
+  The fence does not cross realms, so the runner fences the runtime surfaces
+  the scope-level guarantee cannot reach on its own: `Bun` (The Bun ban,
+  below), `Worker` (The Worker ban, below), and `process.getBuiltinModule`
+  (The node-builtin ban, below) -- tool-pipeline guarantees, not containment
+  claims.
 - **Tools executing in the host on the program's behalf** are as privileged
   as the model's own calls -- that is the design: the child holds *no*
   authority; every frame passes the host gate anew (validation, approval,
   durability, cap, log).
+
+## The Bun ban
+
+Model-authored code must not touch the `Bun` runtime API: `Bun.spawn`,
+`Bun.file`, `Bun.write`, `Bun.$`, `Bun.serve`, `Bun.connect` are escape
+hatches around the tool pipeline (gate, logs, caps, approvals). The ban runs
+in two layers, with one phrase:
+
+> Bun.\* APIs are not available in codemode; use tools.\* -- runtime access
+> is intentionally gated
+
+1. **Static (pre-spawn).** The bridge's scan pass refuses a script that
+   references the `Bun` identifier before any child spawns: `Bun.foo`,
+   `Bun["foo"]`, `Bun?.foo`, destructuring (`const { spawn } = Bun`),
+   `globalThis.Bun` / `this.Bun`, computed `globalThis["Bun"]`. Comments and
+   string/template literal text are blanked first (the word "Bun" in data is
+   data -- the import gate's doctrine); `${...}` template expressions are
+   kept and regex literals are skipped by a prev-token heuristic.
+   Best-effort by design: a reference built at runtime
+   (`globalThis["B"+"un"]`) passes it, and the bare identifier counts as a
+   reference everywhere it appears -- the name is effectively reserved inside
+   a script, object-literal keys included. The refusal is a normal
+   pre-spawn tool error: no child, no journal, no fence decision.
+2. **Runtime fence (the guarantee).** The runner builds the script's scope
+   with `Bun` as an AsyncFunction parameter bound to an inert fence -- every
+   property read, call, and `new` throws the phrase above -- so bare
+   references and **direct** `eval` resolve to the fence, never the runtime.
+   On top, the runner swaps every **writable** own property of the child's
+   `Bun` namespace for the same fence, which is what the global-scope paths
+   the scope shadow cannot reach hit: indirect `eval`, the `Function`
+   constructor, computed `globalThis["B"+"un"]` lookups.
+   `globalThis.Bun` itself is non-writable/non-configurable in Bun and
+   cannot be replaced; its non-writable residual properties stay real
+   (`fetch`, `dns` -- the network-adjacent globals that are not banned
+   anyway; `env` -- mirrors the scrubbed `process.env` the script can read
+   regardless; `plugin`, `WebView`, inert data) plus the `main` accessor.
+   The fence also does not cross realms: a script-spawned `Worker` gets a
+   fresh, REAL `Bun` namespace -- which is why `Worker` is banned outright
+   (The Worker ban, below). The escape-hatch names are writable today and
+   pinned by `tests/extensions/codemode-bun-ban.test.ts`: a Bun upgrade that
+   locks one of them fails the suite loudly instead of silently reopening the
+   door.
+
+The fence fences the **child's** realm only: the host's own `Bun` use (the
+import gate's Transpiler, the bridge's spawn) lives in the parent process
+and is untouched. A fence hit inside a script surfaces as the script's own
+catchable error -- or the run's `Script error:` when uncaught -- the same
+phrase, the same adaptation route as the import gate.
+
+## The Worker ban
+
+The Bun fence fences one realm. A script that could spawn a `Worker` would
+hand that fence to nothing: the new realm arrives with a **fresh, real,
+unfenced** `Bun` namespace (`Bun.spawn` works in there -- measured, not
+assumed), so the escape the Bun ban closes would simply reopen one level
+out. The owner's call: ban `Worker` too, so script-created realms cannot
+exist. Same two layers, same envelope, one sibling phrase:
+
+> Worker threads are not available in codemode; use tools.\* -- runtime
+> access is intentionally gated
+
+1. **Static (pre-spawn).** The same scan pass refuses `Worker` exactly the
+   way it refuses `Bun`: `new Worker(...)`, the bare identifier,
+   `globalThis.Worker` / `this.Worker` (and `?.`), computed
+   `globalThis["Worker"]`, destructuring, template `${...}` substitutions,
+   nested functions -- comments and literal text blanked first, so the word
+   in data stays data. One table drives both names; the first banned name the
+   scan finds answers with its own phrase. Same refusal surface: a normal
+   pre-spawn tool error, no child, no journal, no fence decision.
+2. **Runtime fence (the guarantee).** `Worker` rides in as an AsyncFunction
+   scope parameter bound to an inert fence (bare references and **direct**
+   `eval`), and -- unlike `globalThis.Bun`, which Bun ships non-writable --
+   `globalThis.Worker` is a plain writable own property the runner swaps for
+   the same fence, which is what indirect `eval`, the `Function`
+   constructor, and computed `globalThis["W"+"orker"]` lookups reach. That
+   swap is the one property carrying the whole door, so a Bun release that
+   makes it non-writable **fails the run closed** ("runtime fence could not
+   be installed") instead of shipping a realm.
+
+`globalThis.Worker` is writable and configurable, so a determined script can
+still delete it -- that costs it the fence and gains it nothing: the real
+constructor is gone with the swap. The one residual realm path is the module
+one: the bridge refuses `import`/`export`/dynamic `import(...)`, but an
+`import()` hidden inside a `Function` string or an `eval` is text to the
+scanner (measured: `(0, eval)('import("node:worker_threads")')` still yields
+the real `Worker`). The other one -- `process.getBuiltinModule`, which needs
+no import syntax at all -- is closed by the ban below. What is left is the
+same class as the documented residuals above: the realm is not the boundary,
+the OS jail is.
+
+`importScripts` needs no fence of its own: it is only defined inside a Worker,
+and with `Worker` banned there is no Worker for it to live in.
+
+## The node-builtin ban
+
+`process.getBuiltinModule("node:child_process")` is the loader door with no
+import syntax attached: it hands the script `node:worker_threads`,
+`node:child_process`, `node:vm` -- realms, spawn, and a fresh realm context
+in one call -- and the bridge's import gate never sees a word of it. So the
+property is banned outright, same two layers, same envelope, one sibling
+phrase:
+
+> process.getBuiltinModule is not available in codemode; use tools.\* --
+> runtime access is intentionally gated
+
+1. **Static (pre-spawn).** The same scan pass refuses the member on a
+   `process` receiver: `process.getBuiltinModule`, `process?.getBuiltinModule`,
+   `globalThis.process.getBuiltinModule` / `this.process....` (and `?.`),
+   computed `process["getBuiltinModule"]` / `process?.[...]`, the
+   destructuring source (`const { getBuiltinModule } = process`, renamed or
+   not), template `${...}` substitutions, nested functions -- comments and
+   literal text blanked first, so the name in data stays data, and a member
+   of some other object (`mod.getBuiltinModule`) is that object's data. The
+   bare identifier keeps the over-block the global names get: a shorthand key
+   or a local by that name is refused too. Same refusal surface as the other
+   two: a normal pre-spawn tool error, no child, no journal, no fence
+   decision. `process` itself is **not** reserved -- `process.pid`, `.env`,
+   `.argv`, `.hrtime` and friends stay clean and behave as anywhere.
+2. **Runtime fence (the guarantee).** No scope binding here: the door is a
+   property of an object the script already has, so the runner swaps the one
+   property for an inert fence that throws the phrase on any read, call, or
+   `new`. In Bun today `process.getBuiltinModule` is an **own, writable,
+   configurable** data property (verified, not assumed), so the swap is the
+   whole fence: the member read, indirect `eval`, the `Function`
+   constructor, and a computed `process["getBuiltin" + "Module"]` lookup all
+   land on it. A Bun release that turns it into an accessor or moves it onto
+   the prototype **fails the run closed** ("runtime fence could not be
+   installed") instead of shipping the loader.
+
+**The floor.** The property is configurable, so a script can delete or
+overwrite the fence. Both cost it the fence and gain it nothing: after a
+delete the property is simply gone (`TypeError`, not a loader), and after an
+overwrite the script has its own value. The real reference lives nowhere
+else the script can reach -- no copy on the prototype chain
+(`EventEmitter` -> `Object`), no other own property of `process` carrying it,
+no global alias, and `globalThis.process` is the same object -- and the
+runner's own module scope is out of reach, because the script body is
+compiled by `new AsyncFunction` in the *global* scope. A test pins all four
+facts, so a Bun release that relocates the loader trips the suite instead of
+quietly reopening the door.
+
+**Residual doors, measured after this ban** (one line each; none of them is
+this property):
+
+- `import()` hidden in an `eval` / `Function` string -- **open**
+  (`node:child_process`, `node:vm` both resolve). The import gate's
+  documented residual, and now the only route back to a loader.
+- `process.binding("buffer")` -- **open** (returns an internal binding
+  object). Native bindings, not the module loader; pre-existing.
+- `process.dlopen` -- **present** (loads a `.node` file from the fenced
+  filesystem). Pre-existing; same class as reading a file.
+- `process._linkedBinding("buffer")` -- dead end in Bun (answers `undefined`).
+- `require` -- **not defined** in the runner's ESM realm, `eval` included.
+- `Bun.fetch` / `Bun.dns` / `Bun.env` (the non-writable Bun residuals above)
+  -- **open**, unbanned by design; `Bun.spawn` and `Worker` stay fenced.
+
+Pinned by `tests/extensions/codemode-bun-ban.test.ts` (all three bans share
+the suite). The host process is untouched by any of the three fences: its own
+`Bun` use -- the Transpiler, the child spawn -- lives in the parent.
 
 ## Shadow posture
 
@@ -359,7 +531,8 @@ Until (v) passes, this stays experimental-tier-only.
 
 `tests/extensions/codemode*.test.ts` (envelope/index/chunk, fenced host with
 probe-gated live runs, bridge/caps/digest/journal, gates + approvals,
-shadow precedence law, discovery, head/tail),
+shadow precedence law, discovery, head/tail, the Bun + Worker + node-builtin
+bans),
 `tests/core/nested-tool-call.test.ts` (the dispatcher seam),
 `tests/extensions/ui-interactive-cli-nested.test.ts` (the nested rows), and
 `tests/lints/no-codemode-in-core.test.ts` (the leak guard: the string

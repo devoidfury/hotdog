@@ -38,21 +38,21 @@ describe("StringLengthTool.toToolDef", () => {
 // ── execute ─────────────────────────────────────────────────────────────────
 
 describe("StringLengthTool.execute", () => {
-  it("measures an ASCII string identically in all units", async () => {
+  it("measures an ASCII string across all units", async () => {
     const result = await runAsync({ string: "hello" });
     expect(result.success).toBe(true);
     const parsed = JSON.parse(resultStr(result));
-    expect(parsed).toEqual({ utf16: 5, codepoints: 5, bytes: 5, graphemes: 5 });
+    expect(parsed).toEqual({ utf16: 5, codepoints: 5, bytes: 5, graphemes: 5, words: 1, lines: 1 });
   });
 
   it("measures CJK text (multibyte UTF-8, 1:1 code points)", async () => {
     const parsed = JSON.parse(resultStr(await runAsync({ string: "日本語" })));
-    expect(parsed).toEqual({ utf16: 3, codepoints: 3, bytes: 9, graphemes: 3 });
+    expect(parsed).toEqual({ utf16: 3, codepoints: 3, bytes: 9, graphemes: 3, words: 1, lines: 1 });
   });
 
   it("counts a surrogate-pair emoji as 1 code point / 2 UTF-16 units / 4 bytes", async () => {
     const parsed = JSON.parse(resultStr(await runAsync({ string: "\u{1F44B}" })));
-    expect(parsed).toEqual({ utf16: 2, codepoints: 1, bytes: 4, graphemes: 1 });
+    expect(parsed).toEqual({ utf16: 2, codepoints: 1, bytes: 4, graphemes: 1, words: 1, lines: 1 });
   });
 
   it("counts a ZWJ emoji sequence as a single grapheme", async () => {
@@ -61,21 +61,23 @@ describe("StringLengthTool.execute", () => {
     expect(parsed.codepoints).toBe(7);
     expect(parsed.bytes).toBe(25);
     expect(parsed.graphemes).toBe(1);
+    expect(parsed.words).toBe(1);
+    expect(parsed.lines).toBe(1);
   });
 
   it("counts a base character plus combining mark as a single grapheme", async () => {
     const parsed = JSON.parse(resultStr(await runAsync({ string: COMBINING })));
-    expect(parsed).toEqual({ utf16: 2, codepoints: 2, bytes: 3, graphemes: 1 });
+    expect(parsed).toEqual({ utf16: 2, codepoints: 2, bytes: 3, graphemes: 1, words: 1, lines: 1 });
   });
 
   it("measures the empty string as all zeros", async () => {
     const parsed = JSON.parse(resultStr(await runAsync({ string: "" })));
-    expect(parsed).toEqual({ utf16: 0, codepoints: 0, bytes: 0, graphemes: 0 });
+    expect(parsed).toEqual({ utf16: 0, codepoints: 0, bytes: 0, graphemes: 0, words: 0, lines: 0 });
   });
 
   it("accepts a JSON-string input", async () => {
     const parsed = JSON.parse(resultStr(await runAsync(JSON.stringify({ string: "ab" }))));
-    expect(parsed).toEqual({ utf16: 2, codepoints: 2, bytes: 2, graphemes: 2 });
+    expect(parsed).toEqual({ utf16: 2, codepoints: 2, bytes: 2, graphemes: 2, words: 1, lines: 1 });
   });
 
   it("attaches unit counts to result metadata", async () => {
@@ -85,6 +87,62 @@ describe("StringLengthTool.execute", () => {
     expect(meta?.get("codepoints")).toBe("1");
     expect(meta?.get("bytes")).toBe("4");
     expect(meta?.get("graphemes")).toBe("1");
+    expect(meta?.get("words")).toBe("1");
+    expect(meta?.get("lines")).toBe("1");
+  });
+});
+
+// ── word and line counts ────────────────────────────────────────────────────
+// words = runs of non-whitespace (\S+); Unicode whitespace counts as a
+// separator; punctuation-only tokens count as words.
+// lines = newline count + 1 iff content follows the last newline; "" is 0.
+
+describe("StringLengthTool.execute word count", () => {
+  it("counts whitespace-delimited runs", async () => {
+    const parsed = JSON.parse(resultStr(await runAsync({ string: "hello   world" })));
+    expect(parsed.words).toBe(2);
+  });
+
+  it("treats tabs and newlines as separators", async () => {
+    const parsed = JSON.parse(resultStr(await runAsync({ string: "a\tb\nc" })));
+    expect(parsed.words).toBe(3);
+  });
+
+  it("counts punctuation-only tokens as words", async () => {
+    const parsed = JSON.parse(resultStr(await runAsync({ string: "... -- ?" })));
+    expect(parsed.words).toBe(3);
+  });
+
+  it("returns 0 words for the empty string", async () => {
+    const parsed = JSON.parse(resultStr(await runAsync({ string: "" })));
+    expect(parsed.words).toBe(0);
+  });
+
+  it("returns 0 words for whitespace-only input", async () => {
+    const parsed = JSON.parse(resultStr(await runAsync({ string: "  \t\n  " })));
+    expect(parsed.words).toBe(0);
+  });
+});
+
+describe("StringLengthTool.execute line count", () => {
+  it("counts a line without a trailing newline", async () => {
+    const parsed = JSON.parse(resultStr(await runAsync({ string: "a\nb" })));
+    expect(parsed.lines).toBe(2);
+  });
+
+  it("does not count a trailing newline as a new line", async () => {
+    const parsed = JSON.parse(resultStr(await runAsync({ string: "a\nb\n" })));
+    expect(parsed.lines).toBe(2);
+  });
+
+  it("counts the empty string as 0 lines", async () => {
+    const parsed = JSON.parse(resultStr(await runAsync({ string: "" })));
+    expect(parsed.lines).toBe(0);
+  });
+
+  it("counts a single line with no newline as 1", async () => {
+    const parsed = JSON.parse(resultStr(await runAsync({ string: "hello" })));
+    expect(parsed.lines).toBe(1);
   });
 });
 
@@ -131,5 +189,42 @@ describe("measureString", () => {
     expect(m.utf16).toBe(4);
     expect(m.codepoints).toBe(2);
     expect(m.graphemes).toBe(2);
+  });
+
+  it("counts words as runs of non-whitespace", () => {
+    expect(measureString("hello world").words).toBe(2);
+    expect(measureString("  spaced   out  ").words).toBe(2);
+    expect(measureString("one\ttwo\nthree").words).toBe(3);
+  });
+
+  it("treats Unicode whitespace as a word separator", () => {
+    // U+00A0 NBSP and U+3000 ideographic space are \s in JS regex.
+    expect(measureString("a\u00a0b\u3000c").words).toBe(3);
+  });
+
+  it("counts punctuation-only tokens as words", () => {
+    expect(measureString("...").words).toBe(1);
+    expect(measureString("a, b! c?").words).toBe(3);
+  });
+
+  it("returns 0 words for empty or whitespace-only input", () => {
+    expect(measureString("").words).toBe(0);
+    expect(measureString(" \t\n\r ").words).toBe(0);
+  });
+
+  it("counts lines with an unterminated final line", () => {
+    expect(measureString("a\nb").lines).toBe(2);
+    expect(measureString("a\nb\n").lines).toBe(2);
+    expect(measureString("single").lines).toBe(1);
+    expect(measureString("").lines).toBe(0);
+  });
+
+  it("counts a lone newline as one line", () => {
+    expect(measureString("\n").lines).toBe(1);
+  });
+
+  it("splits lines only on LF, not CR", () => {
+    expect(measureString("a\rb").lines).toBe(1);
+    expect(measureString("a\r\nb").lines).toBe(2);
   });
 });

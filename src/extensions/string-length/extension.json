@@ -2,7 +2,7 @@
   "name": "string-length",
   "provides": ["tools"],
   "loadOrder": 1,
-  "description": "String length tool — measures a string in UTF-16 code units, Unicode code points, UTF-8 bytes, and graphemes",
+  "description": "String length tool — measures a string in UTF-16 code units, Unicode code points, UTF-8 bytes, graphemes, words, and lines",
   "configSchema": {
     "stringLength": {
       "type": "object",

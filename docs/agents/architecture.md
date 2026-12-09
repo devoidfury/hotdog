@@ -295,7 +295,7 @@ Each extension has:
 | `tool-call-repair` | Repairs malformed Hermes/ChatML tool calls leaked into text by local backends (`toolCallRepair` config): `PROVIDER_RESPONSE` pipeline handler — fail-closed grammar recovers the call and the agent loop executes it |
 | `wire-format-xml` | Registers the built-in `"xml"` WireFormat (harness wrapper markup) |
 | `role-mapping-default` | Registers the built-in `"system-first"` and `"developer"` RoleMappings (wire roles for the `harness` role) |
-| `string-length` | `string_length` tool — measure a string in utf16/codepoints/bytes/graphemes |
+| `string-length` | `string_length` tool — measure a string in utf16/codepoints/bytes/graphemes/words/lines |
 
 ### The websocket extension (`src/extensions/websocket/`)
 Split along two seams behind one facade, so a session row never implies a socket and a socket never implies a session:

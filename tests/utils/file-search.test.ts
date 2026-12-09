@@ -786,40 +786,86 @@ describe("seam walk cells budget (D12-A)", () => {
     expect(r.ignored).toBe(true);
   });
 
+  // The shared-budget fixture below charges DEEP: a chain of long-named dirs
+  // whose files slice long enough that one file bills a lot. The chain's shape
+  // is DERIVED, because the platform decides what fits: darwin caps a path at
+  // PATH_MAX 1024 and Linux at 4096, and the old hardcoded 8 chain dirs of
+  // 255-byte names mkdir'd a 2,083-byte directory -- fine on Linux,
+  // ENAMETOOLONG on darwin before a single entry could be walked. So the chain
+  // keeps its DEPTH (the walk cap's depth, the one the budget docs quote) and
+  // its NAME_MAX file name, and the component size is whatever the binding
+  // limit leaves over: 255 on Linux (the old shape), 89 on a darwin runner's
+  // /tmp. Every number the assertions below use comes out of these, so a
+  // tighter limit re-tunes the fixture instead of breaking it.
+  const PATH_LIMIT = (process.platform === "darwin" ? 1024 : 4096) - 8; // safety margin below PATH_MAX
+  const NAME_MAX = 255; // one path component's ceiling on both platforms
+  const FILE_NAME = 255; // 249 'g's + a 6-digit index
+  const DEPTH = 8; // chain dirs
+  const DEEPEST_ROOT = join(TMP, "cells-rA").length; // both roots built below carry this name length
+  const RULES2 = [...Array.from({ length: 11 }, (_, i) => "f" + i + "u".repeat(63 - String(i).length)), "ahid/", "mfile*"];
+  const L2 = compileIgnoreLayer(RULES2.join("\n") + "\n", { implicitPatterns: [] }).cost;
+  const COMP = Math.min(NAME_MAX, Math.floor((PATH_LIMIT - DEEPEST_ROOT - 1 - FILE_NAME - DEPTH) / DEPTH));
+  const slice = DEPTH * COMP + DEPTH + FILE_NAME; // the deepest file's root-relative path
+  const q = L2 * slice; // what ONE deep file charges
+  // One root's whole walk, upper bound: its n deep files plus the 21 other
+  // dirents it classifies (root listing 4 + root lift re-checks 2 + chain
+  // dirs 7 x (child + lift re-check) = 14 + zdir's mfile, a file so one
+  // charge and no lift re-check), every one of which slices shorter than the
+  // deep file, so 22 x q covers them all with one charge of slack. n is the count that puts ONE root's spend under SHARE of the
+  // budget and TWO roots' over it: under, the target stays hidden; over, the
+  // call runs out mid-walk and the target surfaces.
+  const CHARGES = 22;
+  const SHARE = 3 / 4;
+  const n = Math.floor((SHARE * MAX_IGNORE_WALK_CELLS) / q);
+  const R_root = n * q + CHARGES * q;
+
+  const mkDeep = (name: string): string => {
+    const root = join(TMP, name);
+    rmSync(root, { recursive: true, force: true });
+    let deep = join(root, "c".repeat(COMP));
+    for (let i = 1; i < DEPTH; i++) deep = join(deep, "c".repeat(COMP));
+    expect(deep.length + 1 + FILE_NAME).toBeLessThan(PATH_LIMIT); // built, never assumed
+    mkdirSync(deep, { recursive: true });
+    mkdirSync(join(root, "ahid"), { recursive: true });
+    mkdirSync(join(root, "zdir"), { recursive: true });
+    writeFileSync(join(root, ".gitignore"), RULES2.join("\n") + "\n");
+    writeFileSync(join(root, "ahid", "x.txt"), "");
+    writeFileSync(join(root, "zdir", "mfile.txt"), "");
+    for (let i = 0; i < n; i++) writeFileSync(join(deep, "g".repeat(FILE_NAME - 6) + String(i).padStart(6, "0")), "");
+    return root;
+  };
+
+  it("deep-fixture pins: the chain fits the path limit and the charges straddle the budget", () => {
+    expect(COMP).toBeGreaterThan(0);
+    expect(COMP).toBeLessThanOrEqual(NAME_MAX);
+    expect(DEEPEST_ROOT + 1 + slice).toBeLessThan(PATH_LIMIT); // the longest path built
+    expect(2 * L2).toBeLessThanOrEqual(MAX_IGNORE_WALK_COST); // both root layers compile in one call
+    expect(R_root).toBeLessThan(MAX_IGNORE_WALK_CELLS); // one root alone: unspent, target hidden
+    // Two roots cross, and they cross INSIDE rB's file run rather than after
+    // it: both roots charge the same profile and rB's target is its last
+    // charge, so a shared call runs out of budget before it reaches it.
+    expect(2 * n * q).toBeGreaterThan(MAX_IGNORE_WALK_CELLS);
+    expect(2 * (n + DEPTH + 4)).toBeLessThanOrEqual(CAPS.maxScanned); // the scan cap never cuts first
+  });
+
   it("the budget is shared across roots in one call and fresh per call", async () => {
     // The roots fixture must NOT let the W compile aggregate (MAX_IGNORE_-
     // WALK_COST, shared across roots) do the dropping: both root layers cost
-    // 714 (11 fillers + ahid/ + mfile*), sum 1428 <= 1536, so BOTH apply and
-    // only the cells budget can spend the call. Charges run deep here:
-    // 8 chain dirs of 255-byte names put the file slices at ~2,302 chars.
-    const D = "c".repeat(255);
-    const RULES2 = [...Array.from({ length: 11 }, (_, i) => "f" + i + "u".repeat(63 - String(i).length)), "ahid/", "mfile*"];
-    const cD = compileIgnoreLayer(RULES2.join("\n") + "\n", { implicitPatterns: [] }).cost * (8 * 255 + 7 + 255);
-    const mkDeep = (name: string, n: number): string => {
-      const root = join(TMP, name);
-      rmSync(root, { recursive: true, force: true });
-      let deep = join(root, D);
-      for (let i = 1; i < 8; i++) deep = join(deep, D);
-      mkdirSync(deep, { recursive: true });
-      mkdirSync(join(root, "ahid"), { recursive: true });
-      mkdirSync(join(root, "zdir"), { recursive: true });
-      writeFileSync(join(root, ".gitignore"), RULES2.join("\n") + "\n");
-      writeFileSync(join(root, "ahid", "x.txt"), "");
-      writeFileSync(join(root, "zdir", "mfile.txt"), "");
-      for (let i = 0; i < n; i++) writeFileSync(join(deep, "g".repeat(249) + String(i).padStart(6, "0")), "");
-      return root;
-    };
-    expect(2 * cD / (8 * 255 + 7 + 255)).toBeLessThanOrEqual(MAX_IGNORE_WALK_COST); // both layers compile in one call
-    const rA = mkDeep("cells-rA", 2300); // ~3.78e9 cells: alone under budget
-    const rB = mkDeep("cells-rB", 2300);
+    // L2 (11 fillers + ahid/ + mfile*), and 2 x L2 still fits W, so BOTH
+    // apply and only the cells budget can spend the call. Charges run deep
+    // here: the chain puts each file's slice at `slice` chars, one file bills
+    // q, and n files per root spend SHARE of the budget each.
+    const rA = mkDeep("cells-rA");
+    const rB = mkDeep("cells-rB");
     const alone = await findIgnoring("zdir", { workspace: new Workspace([rB]) });
     expect(pathsOf(alone)).toEqual([]); // rB alone: unspent, hidden
     const shared = await findIgnoring("zdir", { workspace: new Workspace([rA, rB]) });
-    expect(shared.matches).toEqual([{ root: rB, path: join("zdir", "mfile.txt") }]); // rA spent most of the budget: rB crosses it
+    expect(shared.matches).toEqual([{ root: rB, path: join("zdir", "mfile.txt") }]); // rA spent its SHARE: rB crosses it
     expect(shared.truncated).toBe(false);
     const again = await findIgnoring("zdir", { workspace: new Workspace([rB]) });
     expect(pathsOf(again)).toEqual([]); // no leak across calls
-    // 2x2300 deep-named files and three ignore-heavy walks: ~1.5s clean, but
+    // Two roots of n deep-named files (n is 1,824 on Linux, 4,309 on darwin's
+    // 1024-byte paths) and three ignore-heavy walks: ~1.2s clean on Linux, but
     // coverage instrumentation on a loaded box multiplies that past the 5s
     // default. The timeout is what flakes here, not the semantics.
   }, 20_000);

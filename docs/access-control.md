@@ -160,6 +160,11 @@ existing dialect for a list that shadows another (`userGate.execEnvVars`, `userG
 it is the cost of unambiguous precedence, and only the tweaked list is restated -- the mode and the other lists still
 come from the set.
 
+An override that displaces a NON-EMPTY list pushes the warning finding the set replacement pushes, on the same boot
+and swap log surface, naming the profile key and the counts it replaced; the source label on the audit line then reads
+`profile accessAllow over <base>` instead of claiming `inline`. A replaced list is never dropped quietly, whichever
+layer did the replacing.
+
 Effective order, most explicit first: **profile override > selected set > inline `userGate` lists > empty.**
 
 ## The first-run migration

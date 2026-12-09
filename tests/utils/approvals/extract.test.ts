@@ -6,6 +6,7 @@ import { describe, it, expect } from "bun:test";
 import { Workspace } from "@utils/workspace.ts";
 import { extractTargets, suggestRuleLine } from "@utils/approvals/index.ts";
 import { compileApprovalRules, decide, BUILT_IN_DANGEROUS } from "@utils/approvals/rules.ts";
+import { EXEC_WORDS, isSafeCommandLine } from "@utils/approvals/safe.ts";
 
 const ws = new Workspace("/ws");
 const rules = compileApprovalRules({ default: "ask" });
@@ -530,6 +531,22 @@ describe("builtinSafe extraction (the SAFE tier's input, end to end)", () => {
     expect(safe("find", [".", "-exec", "rm", "{}", ";"])).toBe(false); // the parse bails
     expect(safe("find", [".", "-fprint", "/tmp/x"])).toBe(false); // the parse bails: -fprint* writes
     expect(safe("tree", ["-o", "/tmp/x"])).toBe(false); // the name left the set
+  });
+
+  it("find's nine write/exec words bail at BOTH doors (one set, no drift)", () => {
+    // The argv door's SAFE vouch rides the parse bail alone, so a word present
+    // in one copy of the list and missing from the other turns
+    // `find . -fls /tmp/x` into an auto-allow under deny with no prompt.
+    // safe.ts owns the set and bash.ts imports it; this pin fails if a second
+    // copy reappears and loses a word, in either direction.
+    const words = ["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"];
+    expect([...EXEC_WORDS].sort()).toEqual([...words].sort());
+    const argvSafe = (argv: unknown[]) =>
+      extract("mcp__argv__run", { program: "find", argv }, overlay).builtinSafe;
+    for (const word of words) {
+      expect(isSafeCommandLine(`find . ${word} /tmp/x`), `text door vouched for ${word}`).toBe(false);
+      expect(argvSafe([".", word, "/tmp/x"]), `argv door vouched for ${word}`).toBe(false);
+    }
   });
 
   it("non-shell calls carry no SAFE claim at all", () => {

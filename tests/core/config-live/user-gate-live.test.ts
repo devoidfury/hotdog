@@ -18,13 +18,13 @@
  *    beside it.
  *  - the APPLY hook swaps the rule holder the tool-call handler reads per call:
  *    a rewritten rule element flips the verdict of the very next gated call
- *    (both directions), a scalar rule field claims `live` in the reply, an
- *    accessRules selection re-resolves through the rule-set loader on the
- *    swap -- and its FIELD write, the one the settings panel edits, claims
- *    `live` too, so the row's restart badge does not understate the swap --
- *    in-memory session grants survive a swap, and a write under the same
- *    root that moves none of the fields the compile reads recompiles nothing
- *    and logs nothing.
+ *    (both directions), and every rule-list element write plus the scalar rule
+ *    fields and the accessRules selection claim `live` in the reply, so the
+ *    row's restart badge does not understate a swap the next call already
+ *    obeys. An accessRules selection re-resolves through the rule-set loader on
+ *    the swap. In-memory session grants survive a swap, and a write under the
+ *    same root that moves none of the fields the compile reads recompiles
+ *    nothing and logs nothing.
  * The swap's audit line carries who wrote it and the shape of what changed.
  *
  * Sequential-run isolation: the enabled gate registers its rows in the
@@ -256,12 +256,15 @@ describe("user-gate live: the swap reaches the rules the next call is decided by
     expect(swap.res.ok, swap.res.ok ? "" : swap.res.error).toBe(true);
     // The rule landed in the file the next boot reads.
     expect(file()).toContain("bash.cmd=ls");
-    // The element spelling has no row in the static live-class table (the table
-    // names the array field, which the write gate treats as chrome), so the
-    // reply claims nothing it was not granted: restart-required, while the
-    // holder it does not claim has in fact moved. Under-claiming is the honest
-    // direction, and the observable below is the point of the row.
-    if (swap.res.ok) expect(swap.res.applied).toBe("restart-required");
+    // The element spelling HAS a row now ("userGate.allow[]", which the
+    // lookup's index normalization produces), and the row is honest: the
+    // gate's root-granular apply hook ran on this swap, and the holder the
+    // observable below moves proves it. The reply used to understate this as
+    // restart-required while the very next call already obeyed the new rule.
+    if (swap.res.ok) {
+      expect(swap.res.applied).toBe("live");
+      expect(swap.res.needsRestart).toBe(false);
+    }
 
     // The same call, decided again with no restart in between: `git` fell out
     // of the allow list, so it falls to `default: "ask"`, and a headless call
@@ -303,6 +306,10 @@ describe("user-gate live: the swap reaches the rules the next call is decided by
     const swap = await write("userGate.ask[0]", { value: "bash.cmd=git" }, "panel-gate-ask");
     expect(swap.res.ok, swap.res.ok ? "" : swap.res.error).toBe(true);
     expect(file()).toContain("bash.cmd=git");
+    // The ask list's element row claims the swap too: the third list joined the
+    // table when the element spellings became the rows (the array spellings
+    // never match a write -- the file gate refuses them as chrome).
+    if (swap.res.ok) expect(swap.res.applied).toBe("live");
 
     // ask outranks allow: the call the boot allow rule let through now prompts,
     // and a headless prompt is a block that says why.
@@ -322,6 +329,26 @@ describe("user-gate live: the swap reaches the rules the next call is decided by
     const back = await write("userGate.ask[0]", { value: "bash.cmd=make" });
     expect(back.res.ok, back.res.ok ? "" : back.res.error).toBe(true);
     expect((await verdict(gitStatus())).blocked).toBe(false);
+  });
+
+  it("a deny element write claims the swap too: the third list's row", async () => {
+    // The deny list's element row is the last of the three. The verdict
+    // movement is the allow and ask rows' subject; this one is the reply, and
+    // the array spelling next to it carries no row at all (a whole-field write
+    // to a primitive array is refused as chrome, so such a row could never
+    // match a write that reaches the table).
+    const swap = await write("userGate.deny[0]", { value: "bash.cmd=mv" }, "panel-gate-deny");
+    expect(swap.res.ok, swap.res.ok ? "" : swap.res.error).toBe(true);
+    expect(file()).toContain("bash.cmd=mv");
+    if (swap.res.ok) {
+      expect(swap.res.applied).toBe("live");
+      expect(swap.res.needsRestart).toBe(false);
+    }
+    expect(userGateLines(swap.notices)[0]).toContain("userGate: approval rules recompiled");
+
+    const back = await write("userGate.deny[0]", { value: "bash.cmd=rm" });
+    expect(back.res.ok, back.res.ok ? "" : back.res.error).toBe(true);
+    expect(file()).toContain("bash.cmd=rm");
   });
 
   it("an accessRules write re-resolves the rule set: the apply hook reads the selected set", async () => {

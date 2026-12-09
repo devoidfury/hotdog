@@ -469,8 +469,13 @@ function ruleCoversTool(rule: ApprovalRule, call: ApprovalCall): boolean {
  * the lever that lifts a builtin ask -- user config always beats builtins.
  *
  * Shell-family aliasing rides the tool-match (see ruleCoversTool): a
- * bash-anchored PARAM rule over shell vocab decides EVERY shell call -- user
- * rules and the builtin DANGEROUS tier alike.
+ * bash-anchored PARAM rule over shell vocab decides EVERY shell call. The
+ * builtin DANGEROUS tier is deliberately WIDER and does not ride that alias:
+ * decide() matches it with targetMatches over the call's targets and never
+ * consults the tool, so any call carrying a shell-vocab param (`cmd`, ...)
+ * draws the builtin ask whatever its tool, and the verdict journals it under
+ * the bash rule it matched (`bash.cmd=rm`). Routing it through forTool() would
+ * LOOSEN the tier for non-shell tools; the width is the point.
  *
  * - a tool-level deny (`deny: ["bash"]`) blocks the whole call, no parse needed;
  * - a param deny/ask that matches ANY target decides, whatever else matches;
@@ -622,7 +627,8 @@ export function decide(call: ApprovalCall, rules: ApprovalRules): ApprovalDecisi
   // Inert in ask mode, where the mode default already prompts. This also
   // matches the carried argv0 names of BAILED calls: the carry is what makes
   // `sudo reboot` prompt instead of sailing past an analyzer that refused to
-  // read it.
+  // read it. No tool check on purpose (matrix docblock): the param NAMES are
+  // the net, so a non-shell tool carrying `cmd` draws the same ask.
   if (rules.default !== "ask") {
     const dangerHits = BUILT_IN_DANGEROUS_RULES.flatMap((rule) =>
       call.targets.filter((t) => targetMatches(rule, t)).map((t) => ({ rule, t })),

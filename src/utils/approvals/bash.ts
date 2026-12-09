@@ -12,6 +12,11 @@
 import { resolve as resolveAbs } from "node:path";
 import type { Workspace } from "@utils/workspace.ts";
 import type { ApprovalTarget } from "./rules.ts";
+// `find` can execute, delete, and write files on its own, so both parsers bail
+// on its write/exec flag words. One set, owned by safe.ts: the argv door's SAFE
+// vouch rides the parse bail alone, so a second copy here could only drift into
+// an auto-allow. No import cycle -- safe.ts imports nothing.
+import { EXEC_WORDS } from "./safe.ts";
 
 /**
  * A failed parse carries what it learned: the analyzed segments plus the
@@ -62,15 +67,6 @@ const ALWAYS_INLINE_INTERPRETERS = new Set(["awk", "gawk", "mawk"]);
 function inlineCodeFlags(cmd: string): string[] | undefined {
   return Object.hasOwn(INLINE_CODE_FLAGS, cmd) ? INLINE_CODE_FLAGS[cmd] : undefined;
 }
-
-/** `find` can execute, delete, and write files on its own: the -fprint*
- *  family writes its target directly, so a bail is the only honest read
- *  (the argv door vouches on this set alone -- safe.ts's EXEC_WORDS covers
- *  the shell-text door separately). */
-const FIND_BAIL_FLAGS = new Set([
-  "-exec", "-execdir", "-ok", "-okdir", "-delete",
-  "-fprint", "-fprint0", "-fprintf", "-fls",
-]);
 
 /**
  * `NAME=value` sitting in command position sets the environment of the program
@@ -638,7 +634,7 @@ export function parseCommandline(
     if (inlineFlags && words.slice(wi + 1).some((w) => runsInlineCode(cmd, inlineFlags, w.word.text))) {
       return bailWithCmd(`'${cmd}' is running inline code`);
     }
-    if (cmd === "find" && words.some((w) => FIND_BAIL_FLAGS.has(w.word.text))) {
+    if (cmd === "find" && words.some((w) => EXEC_WORDS.has(w.word.text))) {
       return bailWithCmd("find is executing or deleting");
     }
 
@@ -799,7 +795,7 @@ export function parseArgvCall(
   if (inlineFlags && words.some((text) => runsInlineCode(cmd, inlineFlags, text))) {
     return bail(`'${cmd}' is running inline code`);
   }
-  if (cmd === "find" && words.some((text) => FIND_BAIL_FLAGS.has(text))) {
+  if (cmd === "find" && words.some((text) => EXEC_WORDS.has(text))) {
     return bail("find is executing or deleting");
   }
 

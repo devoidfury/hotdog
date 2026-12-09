@@ -330,11 +330,43 @@ describe("resolveAccessRules: profile list overrides", () => {
       accessDir: FIXTURES,
       profileOverrides: { allow: ["bash.cmd=make"] },
     });
-    expect(res.source).toBe("inline");
+    // The label names what replaced what: "inline" alone would claim the block
+    // decided a list the profile swapped (the same understatement pureInline
+    // below already refuses to make).
+    expect(res.source).toBe("profile accessAllow over inline");
     expect(res.rules.allow.map((r) => r.raw)).toEqual(["bash.cmd=make"]);
     // A profile override replaces the inline list, so the save path (which
     // writes the inline list) is no longer faithful either.
     expect(res.pureInline).toBe(false);
+  });
+
+  it("an override that displaces a non-empty list warns, and the source names it", () => {
+    // The design's rule for this surface is that a replaced list is never
+    // dropped quietly; the set-replacement warning is the beat. An override
+    // that swaps a curated list gets the same warning and the same log
+    // surface (the gate logs findings at boot), and the source stops claiming
+    // "inline" for rules the profile decided.
+    const res = resolveAccessRules({
+      block: { default: "ask", allow: ["bash.cmd=git"], deny: ["bash.cmd=rm"] },
+      accessDir: FIXTURES,
+      profileOverrides: { allow: ["bash.cmd=make"], deny: [] },
+    });
+    const w = res.findings.find((f) => f.severity === "warning");
+    expect(w?.message).toContain("accessAllow/accessDeny");
+    expect(w?.message).toContain("userGate.allow/deny");
+    expect(w?.message).toContain("allow: 1, deny: 1");
+    expect(res.source).toBe("profile accessAllow/accessDeny over inline");
+
+    // Control: displacing an EMPTY list drops nothing, so there is no warning
+    // to give -- but the source still names the override, because the rules
+    // are no longer the inline block's.
+    const quiet = resolveAccessRules({
+      block: { default: "ask" },
+      accessDir: FIXTURES,
+      profileOverrides: { allow: ["bash.cmd=make"] },
+    });
+    expect(quiet.findings.find((f) => f.severity === "warning")).toBeUndefined();
+    expect(quiet.source).toBe("profile accessAllow over inline");
   });
 
   it("a non-array override is ignored loudly; the effective list stands", () => {

@@ -82,6 +82,15 @@ const SET_FIELDS: ReadonlySet<string> = new Set(["mode", "allow", "ask", "deny"]
 const MODES: readonly string[] = ["ask", "allow", "deny"];
 const LIST_FIELDS = ["allow", "ask", "deny"] as const;
 
+/** The profile field carrying each list override (ProfileDef, core/config/
+ *  profiles.ts). Named in the findings so the log says the key an operator
+ *  actually edits, not the effective list it lands on. */
+const PROFILE_LIST_KEYS: Record<(typeof LIST_FIELDS)[number], string> = {
+  allow: "accessAllow",
+  ask: "accessAsk",
+  deny: "accessDeny",
+};
+
 /**
  * Read + strictly validate one rule-set file. Never throws: every fault is a
  * finding, and any problem refuses the whole set (a partially loaded set is a
@@ -229,7 +238,9 @@ export interface AccessResolution {
    *  where locatable. Empty on a clean inline resolution. */
   findings: AccessFinding[];
   /** What decided the rules, for the boot log and the swap audit:
-   *  "inline", "ruleset <name>", or "fallback (ruleset <name> refused)". */
+   *  "inline", "ruleset <name>", or "fallback (ruleset <name> refused)" --
+   *  with a profile list override on top, "profile <accessAllow/...> over
+   *  <that base>", so the label never claims a list the profile replaced. */
   source: string;
   /** True when the effective rules are EXACTLY compileApprovalRules(block):
    *  no set selected and no profile override applied. The gate's
@@ -346,8 +357,13 @@ export function resolveAccessRules(input: {
 
   // Profile overrides: each readable list replaces the effective list. The
   // grammar is validated by the compile below, so a malformed entry fails
-  // closed exactly like a malformed inline rule.
+  // closed exactly like a malformed inline rule. A replacement is never quiet:
+  // displacing a NON-EMPTY list pushes the warning the set replacement above
+  // pushes, on the same surface (the gate logs findings at boot and at every
+  // swap), and the source stops calling the result "inline".
   let overrideApplied = false;
+  const overriddenKeys: string[] = [];
+  const displaced: Array<{ field: string; count: number }> = [];
   for (const field of LIST_FIELDS) {
     const override = profileOverrides?.[field];
     if (override === undefined) continue;
@@ -360,10 +376,20 @@ export function resolveAccessRules(input: {
       continue;
     }
     overrideApplied = true;
+    overriddenKeys.push(PROFILE_LIST_KEYS[field]);
+    const effective = field === "allow" ? allow : field === "ask" ? ask : deny;
+    if (effective.length > 0) displaced.push({ field, count: effective.length });
     if (field === "allow") allow = override;
     else if (field === "ask") ask = override;
     else deny = override;
   }
+  if (displaced.length > 0) {
+    findings.push({
+      severity: "warning",
+      message: `the profile's ${overriddenKeys.join("/")} replaces the effective userGate.${displaced.map((d) => d.field).join("/")} ${displaced.length === 1 ? "list" : "lists"} (${displaced.map((d) => `${d.field}: ${d.count}`).join(", ")})`,
+    });
+  }
+  if (overrideApplied) source = `profile ${overriddenKeys.join("/")} over ${source}`;
 
   const rules = compileApprovalRules({
     ...block,

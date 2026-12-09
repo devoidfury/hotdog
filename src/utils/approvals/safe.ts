@@ -47,8 +47,13 @@ export const BUILT_IN_SAFE_COMMANDS: ReadonlySet<string> = new Set([
 
 /** Words that make even a safe command execute, delete, or write a file:
  *  find's family. The `-fprint*`/`-fls` flags write their target file
- *  directly, so the line is not side-effect free with no redirection in sight. */
-const EXEC_WORDS: ReadonlySet<string> = new Set([
+ *  directly, so the line is not side-effect free with no redirection in sight.
+ *
+ *  ONE SOURCE OF TRUTH for both doors: bash.ts's triage bails on this same
+ *  set, and the argv door's SAFE claim rides that bail alone -- a word present
+ *  in one copy and missing from the other turns a prompt into an auto-allow,
+ *  silently. bash.ts imports this set; nothing re-declares it. */
+export const EXEC_WORDS: ReadonlySet<string> = new Set([
   "-exec", "-execdir", "-ok", "-okdir", "-delete",
   "-fprint", "-fprint0", "-fprintf", "-fls",
 ]);

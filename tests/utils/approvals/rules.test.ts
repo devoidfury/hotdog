@@ -397,13 +397,21 @@ describe("the mode matrix (stage 1: mode-relative rulesets, builtins never deny)
     expect(decide(bailed, tool).verdict).toBe("allow");
   });
 
-  it("the builtin DANGEROUS tier rides shell-family aliasing (every shell door)", () => {
+  it("the builtin DANGEROUS tier matches the shell-vocab params on ANY call, tool included", () => {
     const exec = call("exec", [{ param: "cmd", value: "curl" }], { shell: true });
     const d = decide(exec, compileApprovalRules({ default: "allow" }));
     expect(d.verdict).toBe("ask");
     expect(d.builtin).toBe("dangerous");
     expect(d.matched).toEqual(["bash.cmd=curl"]);
     expect(d.matchedRules?.[0]?.source).toBe("builtin-dangerous");
+    // The width the matrix docblock names, and the reason the old name was
+    // wrong: the tier never consults the tool, so a NON-shell call carrying a
+    // `cmd` target draws the same builtin ask, attributed to the bash rule it
+    // matched. Route the tier through forTool() and this half goes red.
+    const o = decide(call("mcp__some__run", [{ param: "cmd", value: "rm" }]), compileApprovalRules({ default: "allow" }));
+    expect(o.verdict).toBe("ask");
+    expect(o.builtin).toBe("dangerous");
+    expect(o.matched).toEqual(["bash.cmd=rm"]);
   });
 
   it("every builtin verdict carries a reason, and asks keep the prompt triad shape", () => {

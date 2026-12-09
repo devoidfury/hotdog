@@ -1108,17 +1108,22 @@ const LIVE_APPLIED_KEYS: Readonly<Record<string, LiveAppliedRow>> = {
   "webui.apiKey": { hook: "webui" },
   "webui.sessionTokenTtlMin": { hook: "webui" },
   "webui.trustedProxy": { hook: "webui" },
-  "userGate.allow": { hook: "userGate" },
+  // The three rule LISTS are array-list chrome: the file gate refuses a
+  // whole-field write to a primitive array, and append/remove are list ops that
+  // run no live transaction at all. So the ARRAY spellings carry no row -- one
+  // could never match a write that reaches here. What the panel actually sends
+  // for a list is an ELEMENT write, and those do swap live (the gate's hook is
+  // root-granular and recompiles on the swap), so the `[]`-normalized spelling
+  // the lookup produces is the row that claims it.
+  "userGate.allow[]": { hook: "userGate" },
+  "userGate.ask[]": { hook: "userGate" },
+  "userGate.deny[]": { hook: "userGate" },
   // accessRules is the rule-set selection, and it moves the compiled rules the
   // gate's root-granular hook recompiles on the swap, so a field write claiming
   // restart-required would understate what the transaction just did (the
-  // panel's badge follows this class). It is the one NEW gate field a field
-  // write can actually reach: `ask` is array-list chrome, which the file gate
-  // refuses as a whole-field target (the elements are their own rows), so a row
-  // for it would be unreachable -- the same reason no array element spelling is
-  // in this table.
+  // panel's badge follows this class). It is the one gate field that is not a
+  // list, so its row is the field spelling itself.
   "userGate.accessRules": { hook: "userGate" },
-  "userGate.deny": { hook: "userGate" },
   "userGate.default": { hook: "userGate" },
   "userGate.tools": { hook: "userGate" },
   providers: { hook: "providers" },

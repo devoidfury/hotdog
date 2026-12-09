@@ -2056,10 +2056,14 @@ body.logs-resizing .sidebar-header-resize {
     padding: 8px 12px;
 }
 
-/* Long user prompts fold to ~4 lines (message-list USER_PROMPT_FOLD_LINES).
-   A clamp, not a truncation: the full text stays in the DOM (the search scan
-   reads it) and revealMatch opens the fold on a hit inside. max-height is
-   the no-line-clamp fallback, matching the bubble's 1.55 line-height. */
+/* Long user prompts fold to ~4 rendered lines. USER_PROMPT_FOLD_LINES
+   (user-prompt.tsx) is the SOURCE-line creation rule; a post-paint
+   measurement hides the toggle and this clamp when the rendered content
+   fits inside them. A clamp, not a truncation: the text stays in the DOM
+   and revealMatch opens the fold on a hit inside. The search scan reads the
+   RENDERED text, so a needle spanning a source newline no longer matches.
+   max-height is the no-line-clamp fallback, matching the bubble's 1.55
+   line-height. */
 .message.user .content.prompt-folded {
     display: -webkit-box;
     -webkit-line-clamp: 4;

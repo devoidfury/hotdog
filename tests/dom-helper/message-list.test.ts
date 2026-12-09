@@ -3,12 +3,12 @@
 // tests/dom-helper (installed as a preload via bunfig.toml).
 // Spreading querySelectorAll()/children results needs dom.iterable.
 
-import { describe, it, expect, beforeEach, spyOn } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach, spyOn } from "bun:test";
 import { createMessageList, type MessageListManager, type UiImage } from "@extensions/webui/ui/chat/message-list.ts";
 import { createRowMounts } from "@extensions/webui/ui/chat/row-mount.ts";
 import { mountQuestionRow, questionRowFor } from "@extensions/webui/ui/chat/rows/question-form.tsx";
 import { mountAssistantRow } from "@extensions/webui/ui/chat/rows/assistant-row.tsx";
-import { userPromptRowFor } from "@extensions/webui/ui/chat/rows/user-prompt.tsx";
+import { userPromptRowFor, setPromptFoldMeasure } from "@extensions/webui/ui/chat/rows/user-prompt.tsx";
 import { createNode, type DomNode } from "@utils/jsx";
 
 let container: HTMLElement;
@@ -38,7 +38,7 @@ function openResult(block: Element): void {
 }
 
 describe("user / assistant messages", () => {
-  it("renders a user bubble with escaped-by-textContent content", () => {
+  it("renders a user bubble with engine-escaped content", () => {
     ml.handleUserMessage({ content: "hi <script>alert(1)</script>" });
     const el = container.querySelector(".message.user")!;
     expect(el.querySelector(".content")!.textContent).toContain("<script>");
@@ -3595,6 +3595,142 @@ describe("long user prompt fold (owner ruling 2026-11-18)", () => {
     expect(container.querySelector(".prompt-folded")).toBeNull();
     expect(container.querySelector(".user-fold-toggle")).toBeNull();
   });
+
+  // The owner ruling (measure-then-hide): the source-line rule decides at
+  // creation whether a row MAY fold; a post-paint measurement of the
+  // RENDERED height decides whether the toggle has anything to expand. The
+  // seam (setPromptFoldMeasure) swaps the layout reading so the decision
+  // runs deterministically in the fake DOM; undefined/0 is "no layout" and
+  // falls back to the source rule, which is what every test above pins.
+  describe("the fold measurement seam (measure-then-hide)", () => {
+    afterEach(() => setPromptFoldMeasure(null));
+
+    it("an unavailable reading keeps today's source-line posture", () => {
+      setPromptFoldMeasure(() => undefined);
+      ml.handleUserMessage({ content: fourLines });
+      ml.handleUserMessage({ content: longPrompt });
+      const rows = container.querySelectorAll(".message.user");
+      // The short prompt stays alone; the long one keeps clamp + toggle.
+      expect(rows[0]!.querySelector(".content.prompt-folded")).toBeNull();
+      expect(rows[0]!.querySelector(".user-fold-toggle")).toBeNull();
+      expect(rows[1]!.querySelector(".content")!.classList.contains("prompt-folded")).toBe(true);
+      expect(rows[1]!.querySelector(".user-fold-toggle")).not.toBeNull();
+    });
+
+    it("a 0 reading is 'no layout', not 'fits': the toggle survives", () => {
+      setPromptFoldMeasure(() => 0);
+      ml.handleUserMessage({ content: longPrompt });
+      const row = container.querySelector(".message.user")!;
+      expect(row.querySelector(".content")!.classList.contains("prompt-folded")).toBe(true);
+      expect(row.querySelector(".user-fold-toggle")).not.toBeNull();
+    });
+
+    it("rendered content that fits the clamp drops the toggle and the clamp", () => {
+      // 1em of rendered height: one line, well inside the 6.2em clamp.
+      setPromptFoldMeasure(() => 1);
+      ml.handleUserMessage({ content: longPrompt });
+      const row = container.querySelector(".message.user") as HTMLElement;
+      expect(row.querySelector(".user-fold-toggle")).toBeNull();
+      expect(row.querySelector(".content")!.classList.contains("prompt-folded")).toBe(false);
+      // Nothing to expand, and nothing hidden: the row reports unfolded and
+      // every source word is still rendered (the fold was a clamp, not a cut).
+      expect(userPromptRowFor(row)!.isFolded()).toBe(false);
+      expect(row.querySelector(".content")!.textContent).toBe("TASK header line body b c d e the tail needle");
+    });
+
+    it("rendered content that overflows the clamp keeps today's posture", () => {
+      // 50em of rendered height: far past the clamp; the toggle must stay and
+      // keep working.
+      setPromptFoldMeasure(() => 50);
+      ml.handleUserMessage({ content: longPrompt });
+      const row = container.querySelector(".message.user")!;
+      expect(row.querySelector(".content")!.classList.contains("prompt-folded")).toBe(true);
+      const toggle = row.querySelector(".user-fold-toggle") as HTMLElement;
+      expect(toggle).not.toBeNull();
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      toggle.click();
+      expect(row.querySelector(".content")!.classList.contains("prompt-folded")).toBe(false);
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    });
+
+    it("a settled edit re-measures: content that now fits loses its toggle", () => {
+      setPromptFoldMeasure((host) => ((host.textContent ?? "").includes("short now") ? 1 : 50));
+      ml.handleUserMessage({ content: longPrompt });
+      const row = container.querySelector(".message.user") as HTMLElement;
+      expect(row.querySelector(".user-fold-toggle")).not.toBeNull();
+      userPromptRowFor(row)!.applyEdit("a short replacement\nthat fits short now");
+      expect(row.querySelector(".user-fold-toggle")).toBeNull();
+      expect(row.querySelector(".content")!.classList.contains("prompt-folded")).toBe(false);
+      expect(userPromptRowFor(row)!.isFolded()).toBe(false);
+    });
+
+    it("a settled edit that overflows again brings the toggle back", () => {
+      setPromptFoldMeasure((host) => ((host.textContent ?? "").includes("grows") ? 50 : 1));
+      ml.handleUserMessage({ content: longPrompt });
+      const row = container.querySelector(".message.user") as HTMLElement;
+      expect(row.querySelector(".user-fold-toggle")).toBeNull(); // fits at mount
+      userPromptRowFor(row)!.applyEdit("now it\ngrows past the clamp");
+      // The verdict flips with the fresh reading: the toggle returns (the row
+      // was created long, so the pinned toggle exists), and the clamp follows
+      // the source rule -- two source lines stay unfolded until opened.
+      expect(row.querySelector(".user-fold-toggle")).not.toBeNull();
+      expect(row.querySelector(".content")!.classList.contains("prompt-folded")).toBe(false);
+      expect(userPromptRowFor(row)!.isFolded()).toBe(false);
+    });
+
+    it("revealMatch lands on a hidden-toggle row: nothing to expand, no stale aria", () => {
+      setPromptFoldMeasure(() => 1);
+      ml.handleUserMessage({ content: "unrelated row" });
+      ml.handleUserMessage({ content: longPrompt });
+      expect(ml.revealMatch("tail needle")).toBe(true);
+      const row = container.querySelectorAll(".message.user")[1] as HTMLElement;
+      expect(row.classList.contains("search-flash")).toBe(true);
+      // The scan found text that was never hidden: no toggle to open, no
+      // clamp to lift, and the row reports unfolded (no stale aria pair).
+      expect(row.querySelector(".user-fold-toggle")).toBeNull();
+      expect(row.querySelector(".content")!.classList.contains("prompt-folded")).toBe(false);
+      expect(userPromptRowFor(row)!.isFolded()).toBe(false);
+    });
+
+    it("an edit that cannot be measured falls back to the visible toggle", () => {
+      setPromptFoldMeasure(() => 1);
+      ml.handleUserMessage({ content: longPrompt });
+      const row = container.querySelector(".message.user") as HTMLElement;
+      expect(row.querySelector(".user-fold-toggle")).toBeNull(); // hidden: it fits
+      // Layout goes silent mid-session: the edit must not strand a clamped
+      // row without its toggle (applyEdit resets the hidden verdict, so the
+      // unavailable reading falls back to the source rule, toggle visible).
+      setPromptFoldMeasure(() => undefined);
+      userPromptRowFor(row)!.applyEdit("a different\nlong prompt\nthat\nstill\nfolds\nby source");
+      expect(row.querySelector(".user-fold-toggle")).not.toBeNull();
+      expect(row.querySelector(".content")!.classList.contains("prompt-folded")).toBe(true);
+    });
+
+    it("the frame-later re-check corrects a row that mounted detached (the mirror path)", () => {
+      // A counter stub: the mount's tail reading (detached, like a mirror's
+      // scratch) cannot answer; the raf re-check after the splice can.
+      let reads = 0;
+      setPromptFoldMeasure(() => (++reads === 1 ? undefined : 1));
+      const frames: Array<() => void> = [];
+      (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = (cb: () => void) => {
+        frames.push(cb);
+        return frames.length;
+      };
+      try {
+        ml.handleUserMessage({ content: longPrompt });
+        const row = container.querySelector(".message.user")!;
+        // The tail could not answer: the source-rule posture stands.
+        expect(row.querySelector(".user-fold-toggle")).not.toBeNull();
+        expect(row.querySelector(".content")!.classList.contains("prompt-folded")).toBe(true);
+        for (const frame of frames) frame();
+        // After the frame: the content fits, the toggle is gone.
+        expect(row.querySelector(".user-fold-toggle")).toBeNull();
+        expect(row.querySelector(".content")!.classList.contains("prompt-folded")).toBe(false);
+      } finally {
+        delete (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
+      }
+    });
+  });
 });
 
 // ── settleEdit addressing (accepted-edit resend) ───────────────────────────
@@ -4670,8 +4806,11 @@ describe("user prompt markdown (the steer lane renders)", () => {
     expect(content.querySelector("img")).toBeNull();
     expect(content.querySelectorAll("a")).toHaveLength(0);
     expect(content.querySelector("[onerror]")).toBeNull();
-    // The hostile bytes still DISPLAY (escaped, as text) -- rendering must
-    // not swallow them the way a naive sanitizer would.
+    // Pinned exactly, per the judge's read of the fixture: the <script> line
+    // DISPLAYS escaped as text (the assertion below); an unsafe-scheme link
+    // renders as its TEXT with no anchor (the zero-anchor check above); an
+    // unsafe-scheme image is DROPPED by the sanitizer -- a known markdown
+    // fidelity trade the owner accepted, not a display the bytes survive.
     expect(content.textContent).toContain("<script>alert(1)</script>");
     expect(container.innerHTML).not.toContain("<script>alert");
   });

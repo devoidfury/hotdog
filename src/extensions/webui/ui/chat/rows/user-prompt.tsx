@@ -72,14 +72,57 @@ import { mountImageStripInto } from "./images.tsx";
 /**
  * Long user prompts (workflow task descriptions, pasted docs) render folded
  * to this many SOURCE lines with a chevron toggle (one message ate a
- * viewport). Source lines: no layout math, and a replayed log folds
- * identically to a live row. Folding is a CSS clamp: nothing is cut for
- * length, so the text stays in the DOM and revealMatch opens the fold before
- * flashing (expand-on-hit). What the scan reads is the RENDERED text, so a
- * needle spanning a source newline no longer matches. User messages only -- assistant
- * prose is structured markdown, and attachments already ride details boxes.
+ * viewport). Source lines are the CREATION rule: no layout math, and a
+ * replayed log folds identically to a live row. But the clamp is RENDERED
+ * height, and markdown folds many source lines into one short paragraph --
+ * the source rule alone would show a toggle with nothing to expand. So after
+ * every paint a measurement asks layout whether the rendered content fits
+ * inside the clamp height: a row that fits drops the toggle and the clamp,
+ * a row that overflows keeps the source-rule posture. Layout that cannot
+ * answer (the fake DOM, a host not yet in the document) falls back to the
+ * source rule. Folding is a CSS clamp: nothing is cut for length, so the
+ * text stays in the DOM and revealMatch opens the fold before flashing
+ * (expand-on-hit). What the scan reads is the RENDERED text, so a needle
+ * spanning a source newline no longer matches. User messages only --
+ * assistant prose is structured markdown, and attachments already ride
+ * details boxes.
  */
 export const USER_PROMPT_FOLD_LINES = 4;
+
+/** The clamp's height in the units the fold measure reports (em): styles.css
+ *  caps the folded box at USER_PROMPT_FOLD_LINES * 1.55em, matching the
+ *  bubble's 1.55 line-height. */
+const PROMPT_CLAMP_HEIGHT_EM = USER_PROMPT_FOLD_LINES * 1.55;
+
+/** The fold measurement: the md host's rendered height in em (its own
+ *  font-size is 1em), or undefined when layout cannot answer. The real
+ *  default lifts the clamp class, reads offsetHeight (the border box, the
+ *  same box max-height caps) and divides by the computed font-size. */
+type PromptFoldMeasure = (host: HTMLElement) => number | undefined;
+
+function realPromptFoldMeasure(host: HTMLElement): number | undefined {
+  // Lift the clamp so the reading is the content's true height; the restore
+  // lands in the same task, so no paint sees the intermediate.
+  const clamped = host.classList.contains("prompt-folded");
+  if (clamped) host.classList.remove("prompt-folded");
+  const px = (host as { offsetHeight?: number }).offsetHeight;
+  if (clamped) host.classList.add("prompt-folded");
+  // The fake DOM carries no offsetHeight; a detached host measures 0.
+  // Both are "layout cannot answer" -- never "empty content fits".
+  if (typeof px !== "number" || px <= 0) return undefined;
+  const fontPx = parseFloat(getComputedStyle(host).fontSize);
+  if (!Number.isFinite(fontPx) || fontPx <= 0) return undefined;
+  return px / fontPx;
+}
+
+let promptFoldMeasure: PromptFoldMeasure = realPromptFoldMeasure;
+
+/** Swap the fold measurement (the test seam); null restores the real DOM
+ *  measurement. A stubbed height drives the fit decision deterministically
+ *  where offsetHeight carries no layout. */
+export function setPromptFoldMeasure(measure: PromptFoldMeasure | null): void {
+  promptFoldMeasure = measure ?? realPromptFoldMeasure;
+}
 
 // Glyphs as JSX (footer-row precedent): client.ts keeps attribute case, so
 // the SVGs land byte-identical to HEAD's innerHTML constants -- no innerHTML
@@ -221,6 +264,12 @@ export function mountUserPromptRow(
   // ever created it there): a settleEdit that LENGTHENS a short prompt
   // re-derives the clamp but grows no toggle, exactly like HEAD.
   const hasFoldToggle = folded;
+  // Measure-then-hide (owner ruling): set when a post-paint measurement
+  // says the RENDERED content fits inside the clamp -- the toggle has
+  // nothing to expand, so it and the clamp drop. Layout that cannot
+  // answer (the fake DOM, a host not yet in the document) leaves the
+  // source-rule posture: toggle as today, clamp as today.
+  let foldHidden = false;
   // Wire `queued`: the outbox persisted this message, not yet acknowledged;
   // the ack echo settles it (settleQueued).
   let queued = wire.queued === true;
@@ -243,11 +292,43 @@ export function mountUserPromptRow(
 
   /** Paint the row's markdown through the assistant lane's own route. The
    *  SOURCE (`content`) is the only input: the rendered DOM is never read
-   *  back, so the editor prefill, the retry resend and the fold count keep
-   *  seeing the bytes the human (or the steer) actually sent. */
+   *  back for BYTES, so the editor prefill, the retry resend and the fold
+   *  count keep seeing what the human (or the steer) actually sent. The fold
+   *  measurement is the one reader of the rendered GEOMETRY (see
+   *  syncFoldPosture), and it never feeds back into `content`. */
   function paintMd(): void {
     if (mdHost === null) return;
     mdHost.innerHTML = renderSessionLinkedMd(parseMarkdown(content));
+  }
+
+  /** The measure-then-hide pass, re-run after EVERY paint of a live row:
+   *  the rendered content fits the clamp -> the toggle has nothing to
+   *  expand, so hide it and drop the clamp (folded=false); it overflows ->
+   *  today's posture, untouched. An unavailable reading (undefined, or 0 --
+   *  no layout) leaves the source-line rule standing, the documented
+   *  fallback. Rows that never had a toggle (source lines within the fold
+   *  count) are not the ruling's subject and stay untouched. */
+  function syncFoldPosture(): void {
+    if (!alive || mdHost === null || !hasFoldToggle) return;
+    const height = promptFoldMeasure(mdHost);
+    if (height === undefined || height === 0) return;
+    const fits = height <= PROMPT_CLAMP_HEIGHT_EM;
+    if (fits === foldHidden) return;
+    foldHidden = fits;
+    // A hiding toggle leaves nothing to fold; a toggle coming back (edited
+    // bytes that overflow again) re-clamps by the source rule.
+    folded = fits ? false : content.split("\n").length > USER_PROMPT_FOLD_LINES;
+    row.render(view());
+  }
+
+  /** Every live-row repaint: the engine write, then the fold measurement.
+   *  paintMd stays the pure write -- the FIRST bind paints detached (the ref
+   *  fires before the element enters its parent), so the sync belongs to the
+   *  callers that paint a row already in the document (applyEdit, a
+   *  lang-chunk repaint) and to the mount's tail. */
+  function repaintAndMeasure(): void {
+    paintMd();
+    syncFoldPosture();
   }
 
   // ── Stable identities, created once per row: an inline arrow re-fires
@@ -286,7 +367,9 @@ export function mountUserPromptRow(
     if (el === null || mdHost !== null) return;
     mdHost = el as unknown as HTMLElement;
     paintMd();
-    kickLangs(mdFenceLangs(parseMarkdown(content)), paintMd);
+    // A lang chunk landing repaints the row: the fold measurement re-runs on
+    // the new geometry (repaintAndMeasure), not on the stale one.
+    kickLangs(mdFenceLangs(parseMarkdown(content)), repaintAndMeasure);
   };
   const areaRef: Ref = (el) => {
     areaEl = el as unknown as { value: string } | null;
@@ -319,8 +402,10 @@ export function mountUserPromptRow(
           />
           {/* The toggle rides directly under the clamped text, above the
               images and attachment boxes: it owns the prompt, not the
-              boxes below it. */}
-          {hasFoldToggle ? (
+              boxes below it. The measurement may hide it (and the clamp
+              with it): a row whose rendered content fits has nothing to
+              expand. */}
+          {hasFoldToggle && !foldHidden ? (
             <button
               type="button"
               className="user-fold-toggle"
@@ -448,10 +533,15 @@ export function mountUserPromptRow(
     if (!alive) return;
     content = next;
     folded = next.split("\n").length > USER_PROMPT_FOLD_LINES;
+    // New bytes, new fit question: a hidden posture was a verdict on the OLD
+    // render. Reset it so an unavailable measurement below cannot strand a
+    // freshly-clamped row without its toggle; repaintAndMeasure re-asks
+    // after the paint.
+    foldHidden = false;
     edited = true;
     // The engine's bytes follow the SOURCE; the host is childless to the diff,
     // so this is the only route by which new content reaches the DOM.
-    paintMd();
+    repaintAndMeasure();
     if (editing) {
       editing = false;
       row.host.classList.remove("editing");
@@ -489,5 +579,16 @@ export function mountUserPromptRow(
   // any caller (or click) can reach the host: revealMatch and the toggle
   // find the row through the module table, not through this manager.
   promptControllers.set(row.host, ctl);
+  // The bind ref fired detached (a ref runs before the element enters its
+  // parent), so the first reading that can see layout is the mount's tail:
+  // the host is in the document now, and this still runs before the
+  // browser's next paint -- a hiding verdict costs no flash.
+  syncFoldPosture();
+  // A mirror-mounted row (lazy history) renders into a detached scratch and
+  // is spliced into the live container AFTER this returns, so its first
+  // real answer can only come after the task: the frame-later re-check
+  // (message-list's streaming idiom). Absent raf -- the fake DOM -- the
+  // source-rule posture stands.
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(syncFoldPosture);
   return ctl;
 }

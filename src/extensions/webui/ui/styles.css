@@ -2434,11 +2434,12 @@ body.logs-resizing .sidebar-header-resize {
 /* ── User bubble: md-content rides the accent card ───────────────────────────
    The user prompt runs through this same engine, but its bubble is an
    accent-gradient card (.message.user .bubble), not the assistant lane's dark
-   surface: --accent-ink is the card's body ink. Every assistant-lane token
-   that assumes a dark surface (text-primary/secondary/muted, --accent,
-   --border, --bg-*) re-rides the ink here. The washes mix over --accent-ink,
-   so they flip with ink polarity (purple and solarized-light carry light
-   ink). Scoped to the bubble; the assistant lane keeps the rules above. */
+   surface: --accent-ink is the card's body ink. The text and washes below ride
+   it, so they flip with ink polarity (purple and solarized-light carry light
+   ink). Fenced code is the deliberate exception: it stays on the
+   --bg-canvas slab, where the tok-* syntax hues are tuned, so it does not
+   re-ride the ink. Scoped to the bubble; the assistant lane keeps the rules
+   above. */
 
 .message.user .bubble .md-content h1,
 .message.user .bubble .md-content h2,
@@ -2449,28 +2450,24 @@ body.logs-resizing .sidebar-header-resize {
     color: var(--accent-ink);
 }
 
-.message.user .bubble .md-content h6 {
-    color: color-mix(in srgb, var(--accent-ink) 70%, transparent);
-}
-
+/* A tinted panel moves toward the ink and drops the text below the card's body
+   baseline, so the chip stays clear and its text rides full ink. */
 .message.user .bubble .md-content code.inline-code {
-    background: color-mix(in srgb, var(--accent-ink) 12%, transparent);
+    background: transparent;
     border-color: color-mix(in srgb, var(--accent-ink) 25%, transparent);
     color: var(--accent-ink);
 }
 
+/* --border matches the assistant-lane slab, so the code reads as the same chip
+   deliberately parked on the accent card. */
 .message.user .bubble .md-content pre.code-block {
-    background: color-mix(in srgb, var(--accent-ink) 10%, transparent);
-    border-color: color-mix(in srgb, var(--accent-ink) 22%, transparent);
-}
-
-.message.user .bubble .md-content pre.code-block code {
-    color: var(--accent-ink);
+    background: var(--bg-canvas);
+    border-color: var(--border);
 }
 
 .message.user .bubble .md-content blockquote {
     border-left-color: var(--accent-ink);
-    color: color-mix(in srgb, var(--accent-ink) 80%, transparent);
+    color: var(--accent-ink);
 }
 
 .message.user .bubble .md-content hr {
@@ -2490,7 +2487,7 @@ body.logs-resizing .sidebar-header-resize {
 }
 
 .message.user .bubble .md-content del {
-    color: color-mix(in srgb, var(--accent-ink) 65%, transparent);
+    color: var(--accent-ink);
 }
 
 .message.user .bubble .md-content table.md-table {
@@ -2498,7 +2495,7 @@ body.logs-resizing .sidebar-header-resize {
 }
 
 .message.user .bubble .md-content table.md-table thead {
-    background: color-mix(in srgb, var(--accent-ink) 12%, transparent);
+    background: transparent;
 }
 
 .message.user .bubble .md-content table.md-table th {

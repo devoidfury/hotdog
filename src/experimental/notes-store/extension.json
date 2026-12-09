@@ -1,0 +1,6 @@
+{
+  "name": "notes-store",
+  "provides": [],
+  "loadOrder": 10,
+  "description": "Experimental in-session key-value notes store: note/recall/notes tools plus a /notes command. Values are stored verbatim in a per-session snapshot sidecar under the data dir (harness-side state, usable by read-only-profile workers), capped at 64 KiB/value, 200 entries, 1 MiB total; entries survive session resume/restart and are never visible across sessions."
+}

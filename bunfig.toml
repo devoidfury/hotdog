@@ -1,4 +1,5 @@
 telemetry = false
+env = false
 
 [test]
 preload = ["./tests/setup.ts", "./tests/dom-helper/index.ts", "./src/utils/syntax/all.ts"]
@@ -20,3 +21,6 @@ coveragePathIgnorePatterns = [
 ]
 coverageThreshold = 0.80
 coverageSkipTestFiles = true
+
+[install]
+auto = "disable"

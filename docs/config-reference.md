@@ -1405,7 +1405,7 @@ Env gate for the codemode `exec` tool (the argv-only program spawn; see the exte
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `enabled` | `boolean` | `true` | Whether the extension is active: the tools, the `/notes` command, and the lever together. `false` turns the whole extension off (nothing registers). Owner-added toggle (2026-12-10): the `@experimental` tier stays the outer opt-in; this is an opt-out. |
-| `expansionEnabled` | `boolean` | `true` | The expansion lever and its `note`/`recall` tool-description guidance. `false` leaves markers literal in model output -- no expansion, no warning -- and the descriptions never teach the lever. Owner-added (2026-12-10), opt-out like `enabled`. |
+| `expansionEnabled` | `boolean` | `true` | The expansion lever and its `note`/`recall` tool-description guidance. `false` leaves markers literal in model output -- no expansion, no missing-key notice -- and the descriptions never teach the lever. Owner-added (2026-12-10), opt-out like `enabled`. |
 
 ```json
 { "notesStore": { "expansionEnabled": false } }

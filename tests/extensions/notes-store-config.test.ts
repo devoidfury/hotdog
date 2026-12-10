@@ -138,6 +138,18 @@ describe("notesStore.expansionEnabled -- the lever flag (default on)", () => {
     expect(description(core, "recall")).toContain("[-unpack-[key]-unpack-]");
   });
 
+  it("the guidance splices into the description without eating its separator", async () => {
+    // The lever text is concatenated with the caps sentence, so a dropped
+    // space renders as "inert text.Caps:" on the wire -- every sentence
+    // boundary in a description is a real space, under either flag.
+    for (const config of [{}, { notesStore: { expansionEnabled: false } }]) {
+      const { core } = await boot(config);
+      for (const name of SURFACE) {
+        expect(description(core, name)).not.toMatch(/[a-z]\.[A-Z]/);
+      }
+    }
+  });
+
   it("expansionEnabled=false keeps the tools but drops every hint of the lever from their descriptions", async () => {
     const { core } = await boot({ notesStore: { expansionEnabled: false } });
     expect(registeredTools(core)).toEqual(SURFACE);

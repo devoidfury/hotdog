@@ -17,6 +17,7 @@
 
 import { HOOKS } from "@core/hooks.ts";
 import { ACTIONS } from "@core/commands.ts";
+import { Message } from "@core/context/message.ts";
 import { formatError } from "@core/error.ts";
 import { logger } from "@utils/logger.ts";
 import { getExtensionConfig, type CoreContext, type ExtensionInstance } from "@core/extensions/types.ts";
@@ -52,10 +53,29 @@ function expansionEnabled(core: CoreContext): boolean {
   return getExtensionConfig<NotesConfig>(core, NOTES_CONFIG_KEY).expansionEnabled !== false;
 }
 
+/**
+ * The missing-key notice. Phrased as a report on ONE response, not a standing
+ * claim: the notice is persisted (the loop-detect / file-watch idiom), and the
+ * key may well be stored by the time a later round reads it.
+ */
+function missingKeyNotice(keys: string[]): string {
+  return (
+    `notes-store: your last response wrote expansion marker(s) for key(s) ` +
+    `${keys.map((k) => JSON.stringify(k)).join(", ")}, and no value was stored under ` +
+    `them at the time -- the marker text was left verbatim in that message instead of ` +
+    `expanding. Store a value with note(key, value) before referencing that key again, ` +
+    `or list the stored keys with notes().`
+  );
+}
+
 export function create(core: CoreContext): ExtensionInstance {
   // One registry per loaded extension == per process: the cache is keyed by
   // session id, so a webui host serves every session from one instance.
   const stores = new NotesStoreRegistry();
+  // Missing keys parked for the CONTEXT hook (the loop-detect deferral): a
+  // harness message appended at PROVIDER_RESPONSE time would land between an
+  // assistant tool_calls block and its results, which 400s strict backends.
+  const pendingMissing = new Map<string, string[]>();
 
   return {
     hooks: {
@@ -85,8 +105,9 @@ export function create(core: CoreContext): ExtensionInstance {
        * expanded body; tool-call arguments expand in place (the tool
        * receives the value, and the expanded arguments ride the message as
        * usual).
-       * A grammar-valid key with no note WARNS and passes the span through
-       * verbatim -- no refusal, the response proceeds.
+       * A grammar-valid key with no note passes the span through verbatim
+       * (no refusal) and parks the key for a system-notice on the model's
+       * next request -- the CONTEXT hook below is the delivery path.
        * Gated on both flags, re-read per fire (the codemode posture):
        * `notesStore.enabled` off or `notesStore.expansionEnabled` off, the
        * handler is inert -- markers pass through literally, no expansion
@@ -150,14 +171,49 @@ export function create(core: CoreContext): ExtensionInstance {
           collectMissing(result.missingKeys);
         }
         if (missingKeys.length > 0) {
-          // Warn, never refuse: the span stays verbatim and the response
-          // proceeds. The model sees its own marker text in later rounds
-          // (the log keeps it) -- that is the failure signal; this line is
-          // for the harness log.
-          logger.warn(
-            `[notes-store] marker(s) reference unstored key(s) ${missingKeys.join(", ")}; left verbatim, response proceeds (session ${sessionId})`,
-          );
+          // Park the keys: the model hears about them through a system-notice
+          // on its next request (the CONTEXT hook below), not through a log
+          // line nobody reads. The span itself stays verbatim -- no refusal.
+          pendingMissing.set(sessionId, missingKeys);
         }
+      },
+
+      /**
+       * The missing-key notice's only delivery path. The keys are parked by
+       * PROVIDER_RESPONSE and spent here, on the next request's context pass
+       * -- after that response's tool results, the only place a harness
+       * message may legally land. One shot: the entry is dropped when it
+       * fires, so a later response missing again parks a fresh one.
+       */
+      [HOOKS.CONTEXT]: ({ messages, agent }) => {
+        if (!agent) return;
+        const sessionId = typeof agent.sessionId === "string" ? agent.sessionId : "";
+        if (sessionId === "") return;
+        const keys = pendingMissing.get(sessionId);
+        if (keys === undefined) return;
+        // Spend BEFORE the gate check: both flags are re-read per fire, so a
+        // lever pulled between park and delivery would otherwise leave the
+        // entry parked to fire as a stale notice whenever it comes back on.
+        pendingMissing.delete(sessionId);
+        if (!notesEnabled(core) || !expansionEnabled(core)) return;
+        const notice = new Message({
+          role: "harness",
+          source: "harness",
+          content: [{ type: "system-notice", text: missingKeyNotice(keys) }],
+        });
+        // Persisted (the loop-detect / file-watch idiom) so it rides later
+        // requests and reaches the session log; the array return puts it in
+        // the request that is about to go out.
+        agent.addMessage(notice);
+        return { messages: [...messages, notice] };
+      },
+
+      // Compaction, rewind and /clear replace the context: the response the
+      // parked keys came from is gone, and a notice about it would describe a
+      // message the model can no longer see.
+      [HOOKS.CONTEXT_REPLACED]: ({ agent }) => {
+        const sessionId = typeof agent?.sessionId === "string" ? agent.sessionId : "";
+        if (sessionId !== "") pendingMissing.delete(sessionId);
       },
 
       /**
@@ -170,6 +226,7 @@ export function create(core: CoreContext): ExtensionInstance {
       [HOOKS.SESSION_END]: ({ sessionId }: { sessionId?: string }) => {
         if (typeof sessionId === "string" && sessionId !== "") {
           stores.forget(sessionId);
+          pendingMissing.delete(sessionId);
         }
       },
 

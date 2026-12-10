@@ -54,9 +54,10 @@
 //
 // UNDEFINED KEYS. A grammar-valid key with no note is reported in
 // `missingKeys` (order of first use, deduplicated) and its span is emitted
-// verbatim; the caller (the PROVIDER_RESPONSE hook) WARNS about them --
-// no refusal, the response proceeds. This module stays pure: no store, no
-// I/O.
+// verbatim -- no refusal, the response proceeds. The caller (the
+// PROVIDER_RESPONSE hook) parks those keys and the CONTEXT hook turns them
+// into one harness system-notice on the model's next request. This module
+// stays pure: no store, no I/O.
 
 import { validateNoteKey } from "./store.ts";
 

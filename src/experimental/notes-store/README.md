@@ -19,7 +19,7 @@ both default **on** -- opt-outs under the tier, not additional opt-ins):
 - `notesStore.enabled` -- the whole extension: the tools, the `/notes`
   command, and the expansion lever together. Off, nothing registers.
 - `notesStore.expansionEnabled` -- the expansion lever only: off, markers
-  pass through literally (no expansion, no warning) and the `note`/`recall`
+  pass through literally (no expansion, no notice) and the `note`/`recall`
   descriptions never teach the marker.
 
 The caps below stay constants either way: tuning a cap needs a documented
@@ -169,10 +169,16 @@ instead of pasting the value.
   only the argument strings change. (The expanded arguments ride the
   persisted message as usual -- unlike the assistant text, which keeps its
   marker.)
-- **Undefined keys.** A grammar-valid key with no note **warns** (harness
-  log) and the span passes through verbatim: no refusal, the response
-  proceeds. The model sees its own marker text in later rounds -- that is
-  the failure signal.
+- **Undefined keys.** A grammar-valid key with no note is not a refusal: the
+  span passes through verbatim and the response proceeds. The model is told
+  instead -- the hook parks the keys and the `context` hook appends one
+  harness system-notice to the next request naming them (the loop-detect
+  deferral: a harness message appended at response time would land between
+  an assistant tool_calls block and its results, which 400s strict backends).
+  The notice is persisted like any harness notice, and its text reports on
+  that one response rather than claiming a standing fact, since the key may
+  be stored by the time a later round reads it. One shot per parked set;
+  dropped on context replacement and on session end.
 - **Escape hatch.** A backslash immediately before the opening defuses the
   marker: `\[-unpack-[key]-unpack-]` outputs the literal
   `[-unpack-[key]-unpack-]`, and the backslash is consumed. Only the

@@ -56,11 +56,10 @@ export class NoteTool {
   toToolDef() {
     return toolDef(
       NoteTool.TOOL_NAME,
-      "Store a string value under a key in this session's key-value notes store. Re-noting a key overwrites its value. " +
+      "Store a string value under a key in this session's key-value notes store. Re-noting a key overwrites its value. Values are stored and returned verbatim. " +
         (this.#leverGuidance
-          ? "Values are stored and returned verbatim -- a stored value is never interpreted, so markers inside a value are inert text. " +
-            "To reuse a stored value in your output, write the marker [-unpack-[key]-unpack-] instead of pasting it: the harness expands it in your text and tool-call arguments (best for values you would repeat, ~40+ tokens). The conversation log keeps the marker in your prose -- later rounds see the marker, not the value -- so call recall if you need the value again; a marker whose key has no note is left verbatim. "
-          : "Values are stored and returned verbatim -- no template expansion or interpretation. ") +
+          ? "To reuse a stored value in your output, write the marker [-unpack-[key]-unpack-] instead of typing it again: the harness expands it in your text output and tool-call arguments (best for values you would repeat, ~40+ tokens). The conversation log keeps the marker in your prose -- later rounds see the marker, not the value -- call recall if you need the value; a marker whose key has no note is left verbatim, and a notice names the missing key(s) on your next request. A stored value is never interpreted, so markers inside a value are inert text. "
+          : "") +
         "Caps: value <= 65536 bytes, <= 200 entries and <= 1 MiB total per session. " +
         "The store is per-session: entries survive a session resume/restart and are never visible to other sessions. " +
         "recall reads one value back; notes lists keys and sizes.",

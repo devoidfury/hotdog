@@ -1,11 +1,12 @@
 // Tests for skills extension — create(), hooks, and SkillsLoader.
 
-import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach, mock, spyOn } from "bun:test";
 import { create } from "@extensions/skills/index.ts";
 import { SkillsLoader, patternMatches } from "@extensions/skills/loader.ts";
 import { HOOKS } from "@core/hooks.ts";
 import { ACTIONS } from "@core/commands.ts";
 import { createCompletionService } from "@core/completion.ts";
+import { logger } from "@utils/logger.ts";
 import { createFixture, simpleTool } from "../helpers.ts";
 import fs from "node:fs/promises";
 import { join } from "node:path";
@@ -556,6 +557,84 @@ This is the skill content.
       await loader.loadSkills();
       const preamble = await loader.buildSkillsPreamble();
       expect(preamble).toContain("Test Skill");
+    });
+  });
+
+  describe("description length cap", () => {
+    // The cap is enforced at parse: the stored manifest holds exactly what
+    // the preamble (and every other description consumer) renders, and the
+    // loader's "truncating" warning says what actually happened.
+    it("truncates an over-length description: preamble bounded, log claim true", async () => {
+      const long = "x".repeat(1025);
+      await createTempSkill("long-desc", `---
+name: Long Desc
+description: ${long}
+---
+
+Content.
+`);
+
+      const warnSpy = spyOn(logger, "warn").mockImplementation(() => {});
+      const loader = new SkillsLoader(tempDir);
+      await loader.loadSkills();
+      const preamble = await loader.buildSkillsPreamble();
+      const warns = warnSpy.mock.calls.map((c) => String(c[0]));
+      warnSpy.mockRestore();
+
+      // The stored manifest holds the truncated text ...
+      expect(loader.getSkill("Long Desc")!.description).toHaveLength(1024);
+      // ... and the rendered preamble ships the truncated text, never the full one.
+      expect(preamble).toContain(long.slice(0, 1024));
+      expect(preamble).not.toContain(long);
+      // The warning's "truncating" claim is now true.
+      expect(
+        warns.some(
+          (w) => w.includes("Long Desc") && w.includes("truncating") && w.includes("(1025 chars)"),
+        ),
+      ).toBe(true);
+    });
+
+    it("leaves a 1024-character description unchanged", async () => {
+      const exact = "y".repeat(1024);
+      await createTempSkill("exact-desc", `---
+name: Exact Desc
+description: ${exact}
+---
+
+Content.
+`);
+
+      const warnSpy = spyOn(logger, "warn").mockImplementation(() => {});
+      const loader = new SkillsLoader(tempDir);
+      await loader.loadSkills();
+      const preamble = await loader.buildSkillsPreamble();
+      const warns = warnSpy.mock.calls.map((c) => String(c[0]));
+      warnSpy.mockRestore();
+
+      expect(loader.getSkill("Exact Desc")!.description).toBe(exact);
+      expect(preamble).toContain(exact);
+      // No length-cap warning fires at exactly the cap. (Name-shape warnings
+      // for the mixed-case name are unrelated and may fire.)
+      expect(warns.some((w) => w.includes("exceeds 1024"))).toBe(false);
+    });
+
+    it("leaves an under-length description unchanged", async () => {
+      await createTempSkill("short-desc", `---
+name: Short Desc
+description: short
+---
+
+Content.
+`);
+
+      const warnSpy = spyOn(logger, "warn").mockImplementation(() => {});
+      const loader = new SkillsLoader(tempDir);
+      await loader.loadSkills();
+      const preamble = await loader.buildSkillsPreamble();
+      warnSpy.mockRestore();
+
+      expect(loader.getSkill("Short Desc")!.description).toBe("short");
+      expect(preamble).toContain("short");
     });
   });
 });

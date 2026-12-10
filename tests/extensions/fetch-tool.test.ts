@@ -197,6 +197,31 @@ function startTestServer(): void {
       if (url.pathname === "/redirect/keep307") {
         return new Response(null, { status: 307, headers: { Location: "/echo" } });
       }
+      // Cross-origin hop: localhost -> 127.0.0.1 is a different origin to
+      // WHATWG fetch even though it lands on the same test server.
+      if (url.pathname === "/redirect/crosshost") {
+        return new Response(null, {
+          status: 302,
+          headers: { Location: `http://127.0.0.1:${TEST_PORT}/echo` },
+        });
+      }
+      if (url.pathname === "/redirect/samehost") {
+        return new Response(null, { status: 302, headers: { Location: "/echo" } });
+      }
+
+      // /slowhop — 150ms delay, then a self-redirect: a chain of slow hops
+      // for the shared-deadline test.
+      if (url.pathname === "/slowhop") {
+        return new Promise<Response>((resolve) =>
+          setTimeout(
+            () =>
+              resolve(
+                new Response(null, { status: 302, headers: { Location: "/slowhop" } }),
+              ),
+            150,
+          ),
+        );
+      }
 
       // Default: 404
       return new Response("Not Found", {
@@ -869,11 +894,13 @@ describe("FetchTool integration", () => {
   describe("redirect SSRF protection", () => {
     const allowAll = async () => null;
 
-    function args(overrides: { method?: string; body?: string | null } = {}) {
+    function args(
+      overrides: { method?: string; body?: string | null; headers?: Record<string, string> } = {},
+    ) {
       return {
         url: "",
         method: (overrides.method || "GET") as "GET",
-        headers: {},
+        headers: overrides.headers ?? {},
         body: overrides.body ?? null,
         showOriginal: false,
         host: null,
@@ -963,6 +990,57 @@ describe("FetchTool integration", () => {
       expect(resp.status).toBe(302);
       expect(resp.headers.get("location")).toBeNull();
       expect(await resp.text()).toBe("Status 302");
+    });
+
+    it("drops authorization and cookie when a redirect hop crosses origins", async () => {
+      const resp = await fetchWithSafeRedirects(
+        `${BASE_URL}/redirect/crosshost`,
+        args({
+          headers: {
+            Authorization: "Bearer secret-token",
+            cookie: "session=abc",
+            "X-Keep": "yes",
+          },
+        }),
+        5000,
+        opts(allowAll),
+      );
+      // What the NEXT hop actually receives, per its own echo:
+      const echoed = (await resp.json()) as { headers: Record<string, string> };
+      expect(echoed.headers.authorization).toBeUndefined();
+      expect(echoed.headers.cookie).toBeUndefined();
+      expect(echoed.headers["x-keep"]).toBe("yes");
+    });
+
+    it("keeps authorization and cookie on a same-origin redirect hop", async () => {
+      const resp = await fetchWithSafeRedirects(
+        `${BASE_URL}/redirect/samehost`,
+        args({ headers: { Authorization: "Bearer secret-token", cookie: "session=abc" } }),
+        5000,
+        opts(allowAll),
+      );
+      const echoed = (await resp.json()) as { headers: Record<string, string> };
+      expect(echoed.headers.authorization).toBe("Bearer secret-token");
+      expect(echoed.headers.cookie).toBe("session=abc");
+    });
+
+    it("shares one deadline across the whole redirect chain", async () => {
+      // 150ms per hop, deadline 400ms, limit 3: the shared deadline must
+      // abort mid-hop-3 (~400ms). Per-hop timeouts would let the chain run
+      // to the hop limit (~600ms) and throw "Too many redirects" instead.
+      const t0 = Date.now();
+      const err = await fetchWithSafeRedirects(
+        `${BASE_URL}/slowhop`,
+        args(),
+        400,
+        { ...opts(allowAll), maxRedirects: 3 },
+      ).then(() => null, (e: unknown) => e as Error);
+      const elapsed = Date.now() - t0;
+
+      expect(err).not.toBeNull();
+      expect(err!.name).toBe("TimeoutError");
+      expect(err!.message).not.toMatch(/Too many redirects/);
+      expect(elapsed).toBeLessThan(550);
     });
 
     it("tool description advertises redirect checking when protection is on", () => {

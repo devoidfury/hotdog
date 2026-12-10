@@ -338,13 +338,33 @@ export async function fetchWithSafeRedirects(
   let current = url;
   let method = args.method;
   let body = args.body;
+  // ONE deadline for the whole chain: a fresh per-hop timeout would let an
+  // N-hop redirect run N * timeoutMs.
+  const deadline = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
+  // Credentials belong to the origin the caller aimed at; a hop to a
+  // different origin must not carry them over (WHATWG fetch and curl both
+  // strip authorization cross-host). Origin of the previous hop; null until
+  // the first hop runs.
+  let prevOrigin: string | null = null;
 
   for (let hop = 0; ; hop++) {
-    const resp = await hotdogFetch(
-      current,
-      { ...args, method, body, redirect: "manual" },
-      timeoutMs,
-    );
+    let headers = args.headers;
+    const origin = new URL(current).origin;
+    if (prevOrigin !== null && origin !== prevOrigin) {
+      headers = withoutCredentialHeaders(headers);
+    }
+    prevOrigin = origin;
+
+    // The shared deadline owns the timeout; a per-hop timeoutMs here would
+    // multiply it across the chain.
+    const resp = await hotdogFetch(current, {
+      ...args,
+      method,
+      body,
+      redirect: "manual",
+      headers,
+      signal: deadline,
+    });
 
     if (!REDIRECT_STATUSES.has(resp.status)) return resp;
 
@@ -391,6 +411,18 @@ export async function fetchWithSafeRedirects(
 
     current = next.href;
   }
+}
+
+/** Header names that must not cross an origin boundary on a redirect hop. */
+const CREDENTIAL_HEADERS = new Set(["authorization", "cookie"]);
+
+/** Drop credential headers (matched case-insensitively) from a hop's bag. */
+function withoutCredentialHeaders(headers: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (!CREDENTIAL_HEADERS.has(name.toLowerCase())) out[name] = value;
+  }
+  return out;
 }
 
 /** Release a redirect response's body so the connection can be recycled. */

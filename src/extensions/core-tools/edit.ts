@@ -224,9 +224,9 @@ function findAndReplace(content: string, old: string, newStr: string, all: boole
   const oldTrimmed = oldLines.map((l: string) => l.trim());
   const contentLines = content.split("\n");
 
-  // Collect non-overlapping trimmed-line matches. Without replace_all, a
-  // second match is as ambiguous as on the exact path; replace_all keeps the
-  // historical fallback behavior of editing only the first window.
+  // Collect every non-overlapping trimmed-line match. Without replace_all, a
+  // second match is as ambiguous as on the exact path; with replace_all all
+  // windows get spliced (reverse-walked below).
   const matchStarts: number[] = [];
   for (let i = 0; i + oldTrimmed.length <= contentLines.length; i++) {
     let matches = true;
@@ -238,8 +238,7 @@ function findAndReplace(content: string, old: string, newStr: string, all: boole
     }
     if (matches) {
       matchStarts.push(i);
-      if (all) break;
-      i += oldTrimmed.length - 1;
+      i += oldTrimmed.length - 1; // skip past this window: matches never overlap
     }
   }
 
@@ -290,6 +289,39 @@ function findAndReplace(content: string, old: string, newStr: string, all: boole
       `text not found in file.\n\nSearched for: ${JSON.stringify(old)}\n\n${detail}`,
       "Use the exact text from the file, including correct indentation. You can use the read tool to get the current file contents if needed.",
     );
+  }
+
+  if (all) {
+    // Splice every window walking back-to-front, so a window's replacement
+    // never shifts the indices of the windows before it. Each window's
+    // replacement takes its OWN window's first-line indent (the same rule
+    // the single-window path applies); deletion (empty newLines) rides the
+    // same splice.
+    let resultLines = contentLines;
+    for (let k = matchStarts.length - 1; k >= 0; k--) {
+      const start = matchStarts[k]!;
+      const origFirstIndent = resultLines[start]!.match(/^\s*/)?.[0] ?? "";
+      const adjustedNewLines = [...newLines];
+      if (adjustedNewLines.length > 0 && adjustedNewLines[0]!.trim().length > 0) {
+        adjustedNewLines[0] = origFirstIndent + adjustedNewLines[0]!.trimStart();
+      }
+      resultLines = [
+        ...resultLines.slice(0, start),
+        ...adjustedNewLines,
+        ...resultLines.slice(start + oldTrimmed.length),
+      ];
+    }
+    const startLine = matchStarts[0]! + 1;
+    return {
+      newContent: resultLines.join("\n"),
+      // Reporting convention matches the exact-match path: the first match's
+      // start line plus the window it spans; matchCount is the window count.
+      matchInfo: {
+        startLine,
+        endLine: startLine + oldTrimmed.length - 1,
+        matchCount: matchStarts.length,
+      },
+    };
   }
 
   // Fix only the first line's indentation to match the file; the rest is

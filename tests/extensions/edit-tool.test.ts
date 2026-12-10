@@ -915,3 +915,81 @@ describe('EditTool.execute — multi-match guard', () => {
     expect(resultStr(result)).toContain('found 1 match');
   });
 });
+
+// ── replace_all through the line-trimmed fallback ───────────────────────────
+// The fallback used to splice only the FIRST window under replace_all and
+// report matchCount: 1. It now collects every non-overlapping window and
+// reverse-splices them, so the wire count matches reality.
+
+describe('EditTool.execute — replace_all via line-trimmed fallback', () => {
+  it('splices all three windows at three indents, each keeping its own', async () => {
+    const filePath = path.join(dir, 'ra-fallback.txt');
+    fsSync.writeFileSync(
+      filePath,
+      ['head', '    aaa', '    bbb', 'mid', '  aaa', '  bbb', 'tail', '        aaa', '        bbb', 'end'].join('\n'),
+    );
+
+    const tool = new EditTool({ maxEditInputSize: 16000 });
+    const result = await tool.execute(
+      { path: 'ra-fallback.txt', oldString: 'aaa\nbbb', newString: 'XXX\nYYY', replace_all: true },
+      toolCtx({ workspaceRoots: [dir] }),
+    );
+
+    // Every window spliced; each replacement's first line keeps ITS window's
+    // indent (the rest of the replacement is inserted as-is).
+    expect(fsSync.readFileSync(filePath, 'utf-8')).toBe(
+      ['head', '    XXX', 'YYY', 'mid', '  XXX', 'YYY', 'tail', '        XXX', 'YYY', 'end'].join('\n'),
+    );
+    expect(resultStr(result)).toContain('found 3 matches');
+    const meta = (result as any).metadata;
+    expect(meta.get('match_count')).toBe('3');
+    // First match's start plus the window span -- the exact path's convention.
+    expect(meta.get('start_line')).toBe('2');
+    expect(meta.get('end_line')).toBe('3');
+  });
+
+  it('deletes two windows through the same reverse splice', async () => {
+    const filePath = path.join(dir, 'ra-del.txt');
+    fsSync.writeFileSync(
+      filePath,
+      ['keep', '    aaa', '    bbb', 'mid', '  aaa', '  bbb', 'keep2'].join('\n'),
+    );
+
+    const tool = new EditTool({ maxEditInputSize: 16000 });
+    const result = await tool.execute(
+      { path: 'ra-del.txt', oldString: 'aaa\nbbb', newString: '', replace_all: true },
+      toolCtx({ workspaceRoots: [dir] }),
+    );
+
+    expect(fsSync.readFileSync(filePath, 'utf-8')).toBe(['keep', 'mid', 'keep2'].join('\n'));
+    expect(resultStr(result)).toContain('found 2 matches');
+    const meta = (result as any).metadata;
+    expect(meta.get('match_count')).toBe('2');
+    expect(Number(meta.get('start_line'))).toBeLessThanOrEqual(Number(meta.get('end_line')));
+  });
+
+  it('splices windows whose replacement changes the line count (reverse-walk correctness)', async () => {
+    const filePath = path.join(dir, 'ra-grow.txt');
+    fsSync.writeFileSync(
+      filePath,
+      ['top', '    aaa', '    bbb', '    ccc', 'mid', '  aaa', '  bbb', '  ccc', 'bottom'].join('\n'),
+    );
+
+    const tool = new EditTool({ maxEditInputSize: 16000 });
+    const result = await tool.execute(
+      { path: 'ra-grow.txt', oldString: 'aaa\nbbb\nccc', newString: 'X\nY\nZ\nW\nV', replace_all: true },
+      toolCtx({ workspaceRoots: [dir] }),
+    );
+
+    // A 3-line window replaced by 5 lines, twice: a forward walk would have
+    // mis-aimed the second splice after the first window grew.
+    expect(fsSync.readFileSync(filePath, 'utf-8')).toBe(
+      ['top', '    X', 'Y', 'Z', 'W', 'V', 'mid', '  X', 'Y', 'Z', 'W', 'V', 'bottom'].join('\n'),
+    );
+    expect(resultStr(result)).toContain('found 2 matches');
+    const meta = (result as any).metadata;
+    expect(meta.get('match_count')).toBe('2');
+    expect(meta.get('start_line')).toBe('2');
+    expect(meta.get('end_line')).toBe('4'); // first window: 2 + 3 - 1
+  });
+});

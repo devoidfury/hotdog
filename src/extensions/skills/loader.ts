@@ -84,17 +84,23 @@ function parseSkillFromMd(
   const fm = parsed.frontMatter ?? {};
   const body = parsed.body ?? "";
 
-  const description = fm?.description as string | null;
+  let description = fm?.description as string | null;
   if (!description || !description.trim()) {
     throw ParseError.MissingDescription("Skill");
   }
 
-  const descLen =
-    typeof fm.description === "string" ? fm.description.length : 0;
+  // The cap is enforced HERE, at parse: the description renders verbatim into
+  // the skills preamble (every system prompt), the /skills listing, and the
+  // info panel, so truncating at any single render seam would leave the
+  // others -- and the stored manifest -- carrying the full text. Truncating
+  // at parse keeps the manifest honest about what ships and makes the
+  // warning below true.
+  const descLen = description.length;
   if (descLen > 1024) {
     logger.warn(
       `Skill '${fm.name || dirName}' description exceeds 1024 characters (${descLen} chars), truncating`,
     );
+    description = description.slice(0, 1024);
   }
 
   const name = (fm.name as string) || dirName;

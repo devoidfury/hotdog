@@ -60,6 +60,9 @@ Both render identically for the model: the WireFormat seam emits the hint as a s
 | `project_info` | `core-tools` | Gathers project information | `path` |
 | `explore` *(disabled)* | `core-tools` | Runs the agent in explorer mode against a project directory | `path`, `outline` |
 | `bash` | `bash-tool` | Executes shell commands via system shell | `command`, `timeoutMs` |
+| `run_terminal` | `background-terminals` | Starts a long-lived process in the background; returns a `shell_id` immediately and a completion notice arrives when it exits | `command` |
+| `terminal_output` | `background-terminals` | Reads a background terminal's captured output tail plus status (`running` / `exited` + `exit_code` + `duration_ms`) | `shell_id`, `tail` |
+| `stop_terminal` | `background-terminals` | Stops a background terminal (process-group kill ladder: SIGTERM, then SIGKILL after a 2s grace) | `shell_id` |
 | `fetch` | `fetch-tool` | Fetches URLs via HTTP; image responses (PNG/JPEG/WebP/GIF) attach as images on vision models | `url`, `method`, `headers`, `body`, `showOriginal` |
 | `question` | `question-tool` | Asks interactive questions to the user | `questions` array with `key`, `prompt`, `options`, `required`, `default`, `allow_other` |
 | `model` | `model-switch` | Switches to a different model mid-conversation | `name` |
@@ -68,6 +71,63 @@ Both render identically for the model: the WireFormat seam emits the hint as a s
 | `review` | `ui-session-review-cli` | Lists recent sessions, gets a session summary (user input + final responses), reads an index range of entries, or gets tool call index. | `operation`, `session_id`, `limit`, `message_start`, `message_end` |
 | `handoff` | `handoff-tool` | Clears context and restarts the agent with a prepared plan for a new phase | `content`, `failedAttempts`, `files` |
 | `exec` *(Experimental)* | `codemode` (`src/experimental/codemode`) | Runs one program directly (argv, no shell) from the codemode extension; model-invisible through the shadow, callable from scripts and any dispatcher. Env names outside `execModelEnv.allow` refuse the spawn | `command`, `args`, `env` |
+
+### Background Terminals (`src/extensions/background-terminals/`)
+
+Long-lived processes (dev servers, watchers, builds) leave the synchronous
+`bash` tool and get their own lifecycle. Design rationale:
+`background-terminals-design.md` in the repo root.
+
+Three tools, one registry (inline plane; the registry is process state the
+three tools share across calls):
+
+- `run_terminal { command }` — spawns under bash with an OWNED process group
+  (`OWN_PROCESS_GROUP`, same spawn posture as `bash`: scrubbed env via
+  `agentSpawnEnv`, workspace-root cwd, stdin ignored) and returns
+  `{ shell_id, pid, status: "running" }` IMMEDIATELY. No timeout: a background
+  terminal is stopped only by `stop_terminal` or session end. Output is
+  captured to a per-terminal ring buffer capped at 256 KiB
+  (`MAX_RING_BUFFER_CHARS`); on overflow the OLDEST content drops and a
+  `[... N earlier chars dropped]` marker rides reads. Cap of 16 terminals per
+  session (`MAX_TERMINALS_PER_SESSION`, live + exited-unreclaimed).
+- `terminal_output { shell_id, tail? }` — the captured tail (default 200
+  lines, clamped to 600) plus status: `running`, or `exited` with `exit_code`
+  and `duration_ms`. Exited terminals keep answering until session end. An
+  unknown `shell_id` refuses with a hint naming the live ids.
+- `stop_terminal { shell_id }` — the kill ladder: SIGTERM to the whole
+  process group, SIGKILL after a 2s grace (bash's ladder, verbatim), awaiting
+  the close up to grace + 500ms; returns the final status. Stopping an
+  exited terminal is a no-op that returns its recorded outcome.
+
+**The wake pattern, not polling.** When the child exits, the registry fires
+exactly one completion notice (settle-once) through the task-completion path
+(`TaskManager.deliverTaskCompletion` -> the owner session's MessageBus,
+`{ source: "harness", steering: true, system: true }`). The notice names the
+`shell_id`, exit code, and duration, and carries the output tail. So WAITING
+MEANS ENDING THE TURN: the turn ends, the notice arrives, a new turn begins.
+Repeated `terminal_output` polls of a quiet terminal trip loop-detect's repeat
+signature on purpose -- its nudge now teaches this pattern (end the turn; the
+notice arrives; poll only when you expect output to have changed) instead of
+the generic "change your arguments" advice. Stop-initiated exits suppress the
+notice (the `stop_terminal` caller already has the outcome).
+
+Approvals parity with `bash` is structural: `run_terminal` declares bash's
+exact `shellCall` descriptor (`{ shape: "text", commandParam: "command" }`),
+so the user-gate tokenizes `command` with the same bash vocabulary and
+bash-anchored param rules (`bash.cmd=...`) alias onto these calls via the
+shell-family flag. The tool never calls `decide()` -- neither does bash.
+
+Session end: `SESSION_END` kills every owned process group for the session
+(ladder fired, not awaited), suppresses pending wakes, and reclaims the
+registry wholesale. Ceiling, stated honestly: a hotdog crash (SIGKILL) leaves
+detached groups behind -- the same trade-off as bash-tool's detached children
+(`src/utils/process-group.ts`); no orphan scan covers bare children.
+
+Non-scope: no pty emulation (pipe capture only, stdout+stderr interleaved by
+arrival), no shell-state persistence, no interactive stdin, no pager, and no
+config knobs beyond the core-injected `enabled` switch. Known ceiling: the
+exec-plane filesystem fence (bwrap/seatbelt) is a pooled-broker feature;
+inline-spawned terminals ride the approvals + env-scrub posture without it.
 
 ### Question Tool Answer Flow
 

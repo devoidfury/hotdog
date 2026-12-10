@@ -61,6 +61,27 @@ interface SessionState {
 
 function noticeText(p: PendingNotice): string {
   const desc = describeLoop(p.kind, p.streak, p.toolName);
+  // The terminal_output polling signature: the arguments are right, the
+  // waiting strategy is not -- the wake pattern is to END THE TURN, because
+  // the child's exit arrives as a completion notice on its own. Generic
+  // "change your arguments" advice would be wrong here (background-terminals
+  // design doc).
+  if (p.toolName === "terminal_output") {
+    if (p.level === 1) {
+      return (
+        `Loop detected: ${desc}. ` +
+        `This is polling a quiet terminal: identical output means the child has produced nothing new, and polling again cannot change that. ` +
+        `End the turn and wait for the wake notice -- when the terminal's child exits, a completion message arrives on its own naming the shell_id, exit code, and duration. ` +
+        `Poll again only when you expect the output to have changed (e.g. after editing a file the server reads); use stop_terminal for a terminal you no longer need.`
+      );
+    }
+    return (
+      `Loop warning: ${desc}, despite an earlier warning. ` +
+      `Polling a quiet terminal again is not progress. End the turn and let the wake notice end it for you: ` +
+      `the child's exit arrives as a completion message naming the shell_id and outcome. ` +
+      `If you do not need the terminal, stop_terminal it instead of polling.`
+    );
+  }
   if (p.level === 1) {
     return (
       `Loop detected: ${desc}. ` +

@@ -1,0 +1,17 @@
+{
+  "name": "background-terminals",
+  "provides": ["tools"],
+  "loadOrder": 2,
+  "description": "Background terminals — run_terminal / terminal_output / stop_terminal: long-lived processes with an owned process group, a bounded output ring, and a completion notice on exit so waiting ends the turn instead of polling",
+  "configSchema": {
+    "backgroundTerminals": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false,
+      "layers": [
+        { "source": "config", "key": "backgroundTerminals" },
+        { "default": {} }
+      ]
+    }
+  }
+}

@@ -20,12 +20,16 @@ interface FindArgs {
   pattern: string;
   file_type: string | null;
   max_results: number;
+  /** The walk's depth bound (levels below the search path), undefined = the
+   *  default walk. sauce's find/glob builtins carry it as `depth:`; the
+   *  wire schema does not advertise it (sauce reaches execute() directly). */
+  depth: number | undefined;
   path: string | undefined;
 }
 
 function parseArgs(input: string | Record<string, unknown> | null, defaultMaxResults: number): FindArgs | null {
   if (!input || (typeof input === "string" && input.trim().length === 0)) {
-    return { pattern: "*", file_type: null, max_results: defaultMaxResults, path: undefined };
+    return { pattern: "*", file_type: null, max_results: defaultMaxResults, depth: undefined, path: undefined };
   }
 
   const json = parseToolInput(input);
@@ -37,9 +41,13 @@ function parseArgs(input: string | Record<string, unknown> | null, defaultMaxRes
   const file_type = typeof json.file_type === "string" ? json.file_type : null;
   // require >= 1; 0 would silently return "No files found" even when matches exist.
   const max_results = typeof json.max_results === "number" && json.max_results >= 1 ? json.max_results : defaultMaxResults;
+  // depth: an integer >= 1 (levels below the search path). Invalid values
+  // fall back to the default walk, the same posture as max_results -- the
+  // sauce broker refuses a non-integer depth before it ever gets here.
+  const depth = typeof json.depth === "number" && Number.isInteger(json.depth) && json.depth >= 1 ? json.depth : undefined;
   let path = typeof json.path === "string" ? json.path : undefined;
   [pattern, path] = correctCommonPathMistakes(pattern, path);
-  return { pattern, file_type, max_results, path };
+  return { pattern, file_type, max_results, depth, path };
 }
 
 function buildFdArgs(args: FindArgs): string[] {
@@ -66,6 +74,11 @@ function buildFdArgs(args: FindArgs): string[] {
   fdArgs.push("--hidden");
   fdArgs.push("--no-require-git");
 
+  // The walk's depth bound (levels below the search path).
+  if (args.depth !== undefined) {
+    fdArgs.push("--max-depth", String(args.depth));
+  }
+
   let pattern = args.pattern;
   if (pattern.includes("*")) {
     if (pattern.includes("/")) {
@@ -87,7 +100,7 @@ function buildFdArgs(args: FindArgs): string[] {
   return fdArgs;
 }
 
-async function runFindFallback(pattern: string, fileType: string | null, cwd: string): Promise<string> {
+async function runFindFallback(pattern: string, fileType: string | null, cwd: string, depth: number | undefined): Promise<string> {
   // glob change ** -> * for find compatibility
   let namePattern = pattern;
   if (namePattern.includes("**")) {
@@ -98,7 +111,8 @@ async function runFindFallback(pattern: string, fileType: string | null, cwd: st
   // against the full relative path).
   const usePath = namePattern.includes("/") && namePattern !== pattern;
 
-  let findArgs = [cwd, "-maxdepth", "5"];
+  // The caller's depth bound when given, else the fallback's own cap.
+  let findArgs = [cwd, "-maxdepth", String(depth ?? 5)];
   if (usePath) {
     findArgs.push("-path", namePattern);
   } else {
@@ -182,11 +196,11 @@ export class FindTool {
     const args = parseArgs(input, this.maxResults);
     if (!args) {
       return ToolResult.err(
-        "Error parsing arguments: expected a JSON object with a required 'pattern' string (optional: path, file_type, max_results)",
+        "Error parsing arguments: expected a JSON object with a required 'pattern' string (optional: path, file_type, max_results, depth)",
       );
     }
 
-    const { pattern, file_type, max_results, path: searchPath } = args;
+    const { pattern, file_type, max_results, depth, path: searchPath } = args;
     let cwd = searchPath || ".";
 
     const workspace = ctx.get("workspace") as Workspace | null || null;
@@ -205,7 +219,7 @@ export class FindTool {
       // the pattern would be parsed as flags ("--exec=rm" runs rm on every
       // file found). The find fallback is safe: -name/-path consume the
       // pattern unconditionally, so it stays a literal.
-      output = await runFindFallback(pattern, file_type, cwd);
+      output = await runFindFallback(pattern, file_type, cwd, depth);
     } else {
       try {
         const { stdout } = await execFileAsync("fd", fdArgs, {
@@ -214,7 +228,7 @@ export class FindTool {
         });
         output = stdout;
       } catch {
-        output = await runFindFallback(pattern, file_type, cwd);
+        output = await runFindFallback(pattern, file_type, cwd, depth);
       }
     }
 

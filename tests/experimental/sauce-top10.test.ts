@@ -271,6 +271,66 @@ describe("the prompt chunk (7.1/7.2)", () => {
     expect(chunk).not.toContain('"exit " + r.exit_code`');
   });
 
+  // Flight-3: the chunk's new guidance -- the pipeline boundary (defect 4),
+  // the no-redirect sentence (owner's addition), the glob recursion and
+  // mediated-find semantics (defects 2/3). Each sentence is pinned so a
+  // rewrite cannot quietly drop the doctrine.
+  it("flight-3: the chunk carries the pipeline boundary, no-redirect, glob and find guidance", () => {
+    const chunk = buildSauceChunk();
+    // Defect 4: the pipeline boundary, stated plainly.
+    expect(chunk).toContain("A pipeline stage is a builtin that declares a stage form");
+    expect(chunk).toContain("external commands are not stages (argv in, record out -- no stdin)");
+    expect(chunk).toContain("sequence external work with `;` or bind the record");
+    // Owner's addition: no shell redirection of any kind, with the intent's
+    // three homes named (stderr field / write builtin / the record).
+    expect(chunk).toContain("sauce has no shell redirection of any kind");
+    expect(chunk).toContain("no `>`, `>>`, `<`, `2>&1`, no redirect shape");
+    expect(chunk).toContain("`stderr` field");
+    expect(chunk).toContain("`write` builtin");
+    expect(chunk).toContain("`r.stdout` / `r.stderr`");
+    // Defect 2: glob recursion discoverability.
+    expect(chunk).toContain("glob patterns are not shell globs");
+    expect(chunk).toContain("recursion needs `**`");
+    expect(chunk).toContain("depth: N");
+    // Defect 3: the mediated find signature, next to the glob/grep rows.
+    expect(chunk).toContain("find is the mediated find");
+    expect(chunk).toContain("not GNU find");
+    expect(chunk).toContain('exec(["find", ...])');
+    expect(chunk).toContain('find "pat" "dir"');
+  });
+
+  // Flight-3 defect 6: the shell-token audit. The top-pattern table's bash
+  // column is dropped (not fenced): a model reading the chunk as its sole
+  // door could copy a bash line (`2>&1`, `&&`, flagged pipes) as if it were
+  // sauce. The audit scans the BUILT chunk: none of the mined pairs' bash
+  // side is rendered, and outside backticked prose (where the chunk names
+  // the forbidden shapes only to say sauce does not have them) no shell
+  // operator survives.
+  it("flight-3 defect 6: no shell syntax that reads as teachable sauce", () => {
+    const chunk = buildSauceChunk();
+    const bashSide = [
+      "grep -rn PAT DIR",
+      "sed -n 'A,Bp' FILE",
+      "cd DIR && git status",
+      "cd DIR && bun run test",
+      "cd DIR && bun x tsc",
+      "cat FILE",
+      "head -N FILE",
+      "ls DIR",
+      "git add/commit/checkout/push",
+      "ssh -i KEY user@host",
+    ];
+    for (const s of bashSide) {
+      expect(chunk, `bash side rendered: ${s}`).not.toContain(s);
+    }
+    // Strip the backticked prose mentions, then scan what is left: no shell
+    // operator, no bash pattern, nothing copyable as sauce.
+    const stripped = chunk.replace(/`[^`]*`/g, "");
+    for (const tok of ["&&", "2>&1", ">>", "<<", "$VAR", "> ", "< "]) {
+      expect(stripped, `teachable shell token: ${tok}`).not.toContain(tok);
+    }
+  });
+
   // The chunk's nesting guidance names two forms that REFUSE (a sugar word
   // with a quoted string inside a call's argument list; a pipe into a call).
   // They are pinned here with their current errors, so the guidance stays
@@ -285,11 +345,12 @@ describe("the prompt chunk (7.1/7.2)", () => {
     } catch (e) {
       expect((e as SauceParseError).info.message).toContain("expected ')' to close the call, got a quoted string");
     }
-    // Pipe to a call: a pipe feeds declared stages, not calls.
+    // Pipe to a call: a pipe feeds declared stages, not calls (flight-3
+    // defect 1: the refusal now names the stage rule, not the arity).
     const res = await runAsync(parse('read_lines "f" | len'), { commands: CHUNK_STUBS });
     expect(res.ok).toBe(false);
-    expect(res.error?.message).toBe("len takes one argument");
-    expect(res.error?.hint).toBe("len(string|list|record)");
+    expect(res.error?.message).toContain("no stage form");
+    expect(res.error?.hint).toContain("stage form");
   });
 
   it("the chunk name and priority are fixed", () => {

@@ -433,12 +433,43 @@ export interface SugarScan {
   end: number;
 }
 
+/** Redirect-shaped bare words (test-flight-3 defect 5): `2>&1`, `2>&-`,
+ *  `>f`, `>>f`, `<f`, `&>f`, `>&N` and any `N>&M` permutation are shell
+ *  redirects. Sauce has no redirects by design; passed through as argv they
+ *  would run the program with stray arguments and LOOK like it worked --
+ *  the silent-wrong-answer class. The refusal fires at the sugar word (the
+ *  rule-2.6.5 `$` refusal's shape), at parse time, so no program is ever
+ *  started with a redirect argument. Quoted words are data and never reach
+ *  this check: `echo "a > b"` passes `a > b` through untouched. */
+const REDIRECT_SHAPES: readonly RegExp[] = [
+  /^>/, // >f, >>f, >>>f, >
+  /^</, // <f, <<f (a heredoc shape), <
+  /^&>/, // &>f, &>
+  /^[0-9]*>&[0-9-]*$/, // 2>&1, 2>&-, >&1, >&-, 1>&2 (any N>&M permutation)
+  /^[0-9]+[<>]/, // 2>f, 2>>f, 2<f (an fd straight at a target)
+];
+
+/** True when a bare word is redirect-shaped (the shapes above). */
+function isRedirectShapedWord(word: string): boolean {
+  return REDIRECT_SHAPES.some((re) => re.test(word));
+}
+
+/** The refusal's hint names the three places the redirect's intent belongs
+ *  (owner's flight-3 addition): the exec record's stderr field (merging),
+ *  the write builtin (output files), the record itself (capture). */
+const REDIRECT_HINT =
+  "sauce has no shell redirection of any kind: stderr is always in the exec record's stderr field " +
+  "(exec([\"prog\"], merge: true) folds it into stdout); output files are written with the write builtin; " +
+  "capture means binding the record (r = exec([\"prog\"]), then r.stdout / r.stderr)";
+
 /** True when `c` continues a BARE word. Everything except: C0 controls, the
  *  statement delimiters (| ; LF), the rule-2.6.4 brackets and comma, `$`
  *  (rule 2.6.5), `#` (comment start), and quotes. `=`, `.`, `:`, `>`, `<`,
  *  `+`, `*`, `?`, `@`, `%`, `!`, `&`, `^`, `~`, `-`, `/`, `\` and all
  *  non-ASCII are ordinary word characters -- a bare `*.ts` is the literal
- *  argument `*.ts` (rule 2.6.3), `--short` and `FOO=bar` are single words. */
+ *  argument `*.ts` (rule 2.6.3), `--short` and `FOO=bar` are single words.
+ *  A word that happens to be redirect-SHAPED is refused by lexSugarWords
+ *  (the shapes above), not by this predicate. */
 function isSugarWordChar(c: string): boolean {
   const u = c.charCodeAt(0);
   if (u <= 0x20) return false; // C0 controls AND space (whitespace delimits words)
@@ -458,8 +489,9 @@ function isSugarWordChar(c: string): boolean {
  *  Stops at the first statement delimiter (| ; LF } ) ] EOF -- rule 2.6.2)
  *  or at an unquoted bracket/comma, which is a rule-2.6.4 error: brackets are
  *  syntax, so they can never be part of a command's arguments. Throws
- *  SauceParseError for `$` in a bare word (rule 2.6.5), control characters,
- *  and unterminated/invalid quoted words. */
+ *  SauceParseError for `$` in a bare word (rule 2.6.5), for a redirect-shaped
+ *  bare word (test-flight-3 defect 5: sauce has no redirects), for control
+ *  characters, and for unterminated/invalid quoted words. */
 export function lexSugarWords(src: string, start: number, line0: number, col0: number): SugarScan {
   const len = src.length;
   let i = start;
@@ -510,12 +542,21 @@ export function lexSugarWords(src: string, start: number, line0: number, col0: n
     }
     // Bare word.
     const wordStart = i;
+    const wordLine = line;
+    const wordCol = col;
     while (i < len && isSugarWordChar(src[i]!)) {
       i++;
       col++;
     }
-    argv.push(src.slice(wordStart, i));
-    words.push(src.slice(wordStart, i));
+    const word = src.slice(wordStart, i);
+    if (isRedirectShapedWord(word)) {
+      // A redirect-shaped bare word: refuse at the word, before any spawn
+      // (test-flight-3 defect 5). The shapes are shell redirects; sauce has
+      // none, and the hint names where the intent belongs.
+      fail(`'${word}' is a shell redirect shape, and sauce has no redirects`, wordLine, wordCol, REDIRECT_HINT);
+    }
+    argv.push(word);
+    words.push(word);
   }
 
   return { argv, words, end: i };

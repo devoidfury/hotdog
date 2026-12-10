@@ -70,6 +70,15 @@ const DEFAULT_MAX_IMAGE_SIZE = 10_485_760;
 const DEFAULT_GREP_MAX_RESULTS = 100;
 const DEFAULT_FIND_MAX_RESULTS = 200;
 
+/** The glob recursion recovery hint (test-flight-3 defect 2): appended to
+ *  an EMPTY glob result whose pattern carries no `**` and no depth kwarg --
+ *  the undiscoverable-recursion class. `*` never crosses `/` in a pattern
+ *  containing one; a pattern without `/` matches file names at any depth
+ *  (the shipped fd's basename rule), so the hint teaches the recursion form
+ *  rather than claiming the flat result was wrong. */
+const GLOB_RECURSION_HINT =
+  "hint: the pattern has no `**` -- `*` does not cross `/` in a pattern containing `/`, so `src/*.ts` stays one level under src; add `**` for recursion (glob \"src/**/*.ts\") or pass depth: N to bound the walk";
+
 /** The result of one mediated operation. `value` is what the sauce program
  *  sees; `output` is the text rendering for the digest, the journal and the
  *  result assembly; a failure carries `kind` (the sauce error the command
@@ -247,6 +256,8 @@ export class SauceBroker {
         return this.#opGrep(args);
       case "glob":
         return this.#opGlob(args);
+      case "find":
+        return this.#opFind(args);
       case "read":
         return this.#opReadFile(args, "read");
       case "read_lines":
@@ -263,7 +274,7 @@ export class SauceBroker {
         return this.#refuse(
           "denied",
           `sauce: unknown operation '${op}'`,
-          "the operation vocabulary is frozen (2.4): grep, glob, read, read_lines, write, list_dir, cd, exec",
+          "the operation vocabulary is frozen (2.4): grep, glob, find, read, read_lines, write, list_dir, cd, exec",
           {},
         );
     }
@@ -325,13 +336,47 @@ export class SauceBroker {
   }
 
   async #opGlob(args: unknown): Promise<BrokerResult> {
-    const v = stringParams(args, ["pattern"], ["path", "max_results"]);
+    return this.#opFileSearch(args, "glob", true);
+  }
+
+  async #opFind(args: unknown): Promise<BrokerResult> {
+    return this.#opFileSearch(args, "find", false);
+  }
+
+  /** glob / find: one mediated operation over the core find tool (3.1).
+   *  sauce's find IS the mediated find -- pattern, path, depth: -- not GNU
+   *  find (test-flight-3 defect 3); glob is its pattern sibling. `depth`
+   *  bounds the walk (levels below the search path; fd's --max-depth /
+   *  find's -maxdepth). The glob op adds the recursion recovery hint (flight
+   *  -3 defect 2): an EMPTY result whose pattern carries no `**` and no
+   *  depth gets the hint appended to the value -- the way the read page's
+   *  truncation marker is -- because an undiscoverable `**` is how a glob
+   *  silently under-reports. */
+  async #opFileSearch(args: unknown, name: "glob" | "find", globHint: boolean): Promise<BrokerResult> {
+    const v = stringParams(args, ["pattern"], ["path", "max_results", "depth"]);
     if (!v.ok) return this.#refuse("denied", v.error, v.hint, {});
-    return this.#fsOp("sauce.glob", "glob", { ...v.req, ...v.opt }, async (resolved) => {
-      const input: Record<string, unknown> = { pattern: v.req.pattern };
+    const depth = depthParam(v.opt.depth);
+    if (depth === null) {
+      return this.#refuse(
+        "denied",
+        `sauce: \`depth\` must be an integer >= 1 (the walk's depth bound; got ${JSON.stringify(v.opt.depth)})`,
+        `depth is a keyword of the call form: ${name}("pat", "dir", depth: 2)`,
+        {},
+      );
+    }
+    return this.#fsOp(`sauce.${name}`, name, { ...v.req, ...v.opt }, async (resolved) => {
+      const pattern = v.req.pattern!; // required + string-validated by stringParams
+      const input: Record<string, unknown> = { pattern };
       if (resolved !== undefined) input.path = resolved;
       if (v.opt.max_results !== undefined) input.max_results = v.opt.max_results;
-      return textResult(await this.#tools.find.execute(input, this.#toolCtx));
+      if (depth !== undefined) input.depth = depth;
+      const r = await this.#tools.find.execute(input, this.#toolCtx);
+      if (!r.success) return failure(r);
+      if (globHint && isEmptyResult(r) && !pattern.includes("**") && depth === undefined) {
+        const output = `${r.output}\n${GLOB_RECURSION_HINT}`;
+        return { ok: true, value: output, output, error: null, hint: null, kind: null, meta: {} };
+      }
+      return textResult(r);
     });
   }
 
@@ -760,6 +805,22 @@ export class SauceBroker {
 function textResult(r: ToolResult): BrokerResult {
   if (!r.success) return failure(r);
   return { ok: true, value: r.output, output: r.output, error: null, hint: null, kind: null, meta: {} };
+}
+
+/** The find tool's own count is the truth: an empty result carries
+ *  total_count "0" (the "No files found" output ships with it). */
+function isEmptyResult(r: ToolResult): boolean {
+  return r.metadata?.get("total_count") === "0";
+}
+
+/** The depth kwarg: an integer >= 1 (a number, or an integer string -- a
+ *  sugar word is a string; the parser does not coerce). undefined = absent;
+ *  null = invalid (the caller refuses it). */
+function depthParam(v: string | number | undefined): number | undefined | null {
+  if (v === undefined) return undefined;
+  const n = typeof v === "string" && /^\d+$/.test(v) ? Number(v) : v;
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 1) return null;
+  return n;
 }
 
 function failure(r: ToolResult): BrokerResult {

@@ -202,6 +202,70 @@ describe("2.6.5 -- $ is illegal in a bare word, literal in quotes", () => {
   });
 });
 
+// Flight-3 defect 5: redirect-shaped bare words. `2>&1`, `2>&-`, `>f`,
+// `>>f`, `<f`, `&>f`, `>&N` and any `N>&M` permutation are shell redirects;
+// sauce has no redirects, and a redirect passed through as argv would run
+// the program with stray arguments and LOOK like it worked. The refusal
+// fires at the sugar word (the `$` refusal's shape), at parse time, so no
+// program is ever started with a redirect argument; quoted words are data
+// and pass through untouched.
+
+describe("no redirects -- redirect-shaped bare words refuse (flight-3 defect 5)", () => {
+  it("each redirect shape refuses in command position, with the redirect hint", () => {
+    const shapes = [
+      "bun run test 2>&1",
+      "bun run test 2>&-",
+      "cat f >out.txt",
+      "cat f >>out.txt",
+      "cat f <in.txt",
+      "cat f &>out.txt",
+      "cat f >&2",
+      "cat f 1>&2",
+      "cat f 2>err.log",
+      "cat f > f",
+    ];
+    for (const src of shapes) {
+      expectParseError(src, /sauce has no shell redirection of any kind/);
+    }
+  });
+
+  it("the refusal's hint names the three places the intent belongs", () => {
+    try {
+      parse("bun run test 2>&1");
+      throw new Error("expected a SauceParseError");
+    } catch (e) {
+      expect(e).toBeInstanceOf(SauceParseError);
+      const hint = (e as SauceParseError).info.hint ?? "";
+      // Merging: the exec record's stderr field.
+      expect(hint).toContain("stderr field");
+      // Output files: the write builtin.
+      expect(hint).toContain("write builtin");
+      // Capture: the record itself.
+      expect(hint).toContain("r.stdout");
+    }
+  });
+
+  it("a redirect at term start refuses too", () => {
+    expectParseError(">out.txt", /sauce has no shell redirection of any kind/);
+    expectParseError("<in.txt", /sauce has no shell redirection of any kind/);
+  });
+
+  it("a quoted word containing > or < is data, untouched", () => {
+    expect(argv('echo "a > b"')).toEqual(["echo", "a > b"]);
+    expect(argv("echo 'a < b'")).toEqual(["echo", "a < b"]);
+    expect(argv('echo "a > b" "c >> d" "e &> f"')).toEqual(["echo", "a > b", "c >> d", "e &> f"]);
+    // The end-to-end form: the words survive quoting into the argv.
+    expect(argv('write "d.txt" "a > b"')).toEqual(["write", "d.txt", "a > b"]);
+  });
+
+  it("an ordinary word that merely contains > or < inside quotes is unaffected", () => {
+    // No false positive on the common shapes: comparisons in expression
+    // position, and words with neither operator.
+    expect(argv("git status --short")).toEqual(["git", "status", "--short"]);
+    expect(argv("head 20")).toEqual(["head", "20"]);
+  });
+});
+
 describe("2.6.6 -- the command word is argv[0]", () => {
   it("argv[0] is the first word, quoted or bare", () => {
     expect(argv("git status")[0]).toBe("git");

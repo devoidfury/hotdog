@@ -641,6 +641,16 @@ class Interpreter {
   #evalTerm(term: Term, env: Env, carried: SauceValue | null): MaybeValue {
     switch (term.kind) {
       case "bind": {
+        // A binding mid-pipeline cannot consume the carried stream, and
+        // dropping it silently is the loss this language refuses everywhere
+        // (test-flight-3 defect 1): refuse, naming the restructure.
+        if (carried !== null) {
+          throw sauceError(
+            "type_error",
+            "a binding is not a pipeline stage -- it cannot consume the carried stream",
+            "a binding ends a pipeline, it does not continue one: bind the producer in its own statement (xs = read_lines \"f\"), or drop the '|' and bind the whole pipeline's result",
+          );
+        }
         // Rule 2.6.7: the RHS is a full pipeline and binds its result; the
         // bound value is also the term's value (it flows to the next stage
         // or becomes the program result). The RHS pipeline starts fresh --
@@ -740,9 +750,24 @@ class Interpreter {
       // element (2.6 rule 2). The door is injected (the P3 table wires it to
       // the broker's exec op, so the result is the { exit_code, stdout,
       // stderr } record, 2.6.7); without one, the word is a name_error (P1's
-      // contract, unchanged). The carried stream is not consumed -- exec
-      // takes no stdin.
+      // contract, unchanged).
       if (this.#external !== undefined) {
+        // Test-flight-3 defect 1: an external program AFTER '|' is a stage
+        // that cannot consume the carried stream -- external commands have
+        // no stdin plumbing (the exec plane spawns argv-only). The old
+        // behavior dropped the stream and spawned the program with empty
+        // stdin: four "independent invocations" that looked like a pipeline
+        // and answered []. A silent wrong answer is the worst class; the
+        // stage refuses, naming the restructure. (stdin plumbing for
+        // external stages is a recorded recommendation, not built --
+        // docs/agents/sauce.md Known limits.)
+        if (carried !== null) {
+          throw sauceError(
+            "type_error",
+            `'${name}' is an external program, and an external program is not a pipeline stage -- it has no stdin to consume the carried stream`,
+            "sequence external work with ';' (prog a; prog b), bind the record and read its fields (r = prog; r.stdout), or pipe into a builtin that declares a stage form (head, tail, slice, sort, uniq, count_by, trim, sub, suball, fields, find_line, to_text, to_bytes)",
+          );
+        }
         this.#tick(); // a command dispatch is a step (5.1)
         const result = this.#external(term.argv, this.#makeCtx(null));
         if (result instanceof Promise) {
@@ -767,6 +792,12 @@ class Interpreter {
     // 2.6 rule 2: each remaining lexeme is exactly one argv element, quotes
     // stripped, content literal -- argv[1..] are plain strings.
     const args: SauceValue[] = term.argv.slice(1);
+    // A builtin with no declared stage form used as a non-first stage cannot
+    // consume the carried stream; the old behavior dropped it in silence
+    // (test-flight-3 defect 1). Refuse, naming the stage forms.
+    if (carried !== null && def.input === undefined && def.stage === undefined) {
+      throw noStageFormError(name);
+    }
     return this.#invoke(def, args, new Map(), carried);
   }
 
@@ -790,6 +821,11 @@ class Interpreter {
     }
     const def = this.#commands[call.name];
     if (def !== undefined) {
+      // A call with no declared stage form cannot consume the carried stream
+      // (test-flight-3 defect 1): refuse before evaluating the arguments.
+      if (carried !== null && def.input === undefined && def.stage === undefined) {
+        throw noStageFormError(call.name);
+      }
       const argValues: MaybeValue[] = [];
       for (const arg of call.args) argValues.push(this.#evalExpr(arg, env));
       const kwValues: MaybeValue[] = [];
@@ -1209,4 +1245,16 @@ function errorRecord(e: SauceError): Map<string, SauceValue> {
   ]);
   if (e.hint !== undefined) rec.set("hint", e.hint);
   return rec;
+}
+
+/** Test-flight-3 defect 1: a builtin with no declared stage form used as a
+ *  non-first pipeline stage cannot consume the carried stream -- the old
+ *  behavior dropped it in silence (the stage ran "as if" the pipe were not
+ *  there). Refuse, naming the stage forms and the bound restructure. */
+function noStageFormError(name: string): SauceError {
+  return sauceError(
+    "type_error",
+    `'${name}' declares no stage form, so it is a call, not a pipeline stage -- it cannot consume the carried stream`,
+    "pipe into a builtin that declares a stage form (head, tail, slice, sort, uniq, count_by, trim, sub, suball, fields, find_line, to_text, to_bytes), or bind the stream and call: xs = read_lines \"f\"; len(xs)",
+  );
 }

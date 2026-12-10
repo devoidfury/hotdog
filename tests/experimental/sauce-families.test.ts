@@ -363,6 +363,121 @@ describe("grep kwargs end to end (test-flight-2)", () => {
   });
 });
 
+// ── test-flight-3: the friction report's exact programs, end to end ────────
+//
+// The flight wrote shell-shaped sauce (`find ... | xargs wc -l | sort -rn |
+// head -20`), a top-level-only glob, GNU find flags, and a `2>&1`. Each now
+// refuses with a hint that names the restructure -- no detached stages, no
+// silent wrong answers.
+
+describe("test-flight-3 (end to end)", () => {
+  const deepWs = () =>
+    tmpWs({
+      "src/a.ts": "export const a = 1;\n",
+      "src/b.ts": "export const b = 2;\n",
+      "src/deep/c.ts": "export const c = 3;\n",
+      "note.txt": "line one\nline two\nline three\n",
+    });
+
+  it("the flight's exact program refuses -- no detached stages, no empty answer", async () => {
+    const r = await sauce(deepWs(), `find src -name "*.ts" -o -name "*.tsx" | xargs wc -l | sort -rn | head -20`);
+    expect(r.ok).toBe(false);
+    // The find stage refuses first: sauce's find is the mediated find, not
+    // GNU find; the hint names the mediated signature and the exec door.
+    expect(r.hint).toContain(`exec(["find"`);
+    expect(r.hint).toContain("pattern, path, depth:");
+    // Nothing detached ran: the failure tail (which lists the ops that ran)
+    // is absent entirely -- there are no tool calls to list.
+    expect(r.result).not.toContain("xargs");
+    expect(r.result).not.toContain("Tool calls");
+  });
+
+  it("a pipeline whose later stage is an external program refuses with the stage hint", async () => {
+    const r = await sauce(seededWs(), `read_lines "note.txt" | wc -l`);
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain("not a pipeline stage");
+    expect(r.hint).toContain("stage form");
+    expect(r.hint).toContain(";");
+  });
+
+  it("an external program as the first stage still runs, and its stdout flows to a declared stage", async () => {
+    const r = await sauce(seededWs(), `echo one | sort`);
+    expect(r.ok).toBe(true);
+    expect(outputBlock(r.result)).toBe(`["one"]`);
+  });
+
+  it("a bound-record sequence still works: bind, then read the record", async () => {
+    const r = await sauce(seededWs(), `r = exec(["echo", "hi"]); r.stdout | head 1`);
+    expect(r.ok).toBe(true);
+    expect(outputBlock(r.result)).toBe(`["hi"]`);
+  });
+
+  it("glob recurses with ** and the depth kwarg bounds the walk (flight-3 defect 2)", async () => {
+    const r = await sauce(deepWs(), `glob "src/**/*.ts"`);
+    expect(r.ok).toBe(true);
+    expect(outputBlock(r.result)).toContain("deep/c.ts");
+    const d1 = await sauce(deepWs(), `glob("*.ts", "src", depth: 1)`);
+    expect(outputBlock(d1.result)).toBe("a.ts\nb.ts"); // the bound stops at the top level
+    const d2 = await sauce(deepWs(), `glob("*.ts", "src", depth: 2)`);
+    expect(outputBlock(d2.result)).toContain("deep/c.ts");
+  });
+
+  it("an empty glob with no ** and no depth carries the recursion hint", async () => {
+    const r = await sauce(deepWs(), `glob "*.zzz" "src"`);
+    expect(r.ok).toBe(true);
+    expect(r.result).toContain("the pattern has no `**`");
+    expect(r.result).toContain("depth: N");
+    // A pattern that already carries ** gets no hint...
+    const withStars = await sauce(deepWs(), `glob "src/**/*.zzz"`);
+    expect(withStars.result).not.toContain("the pattern has no `**`");
+    // ...nor does a depth-bounded walk.
+    const bounded = await sauce(deepWs(), `glob("*.zzz", "src", depth: 2)`);
+    expect(bounded.result).not.toContain("the pattern has no `**`");
+  });
+
+  it("a non-integer depth refuses at the envelope (the doctrine: tighten, never loosen)", async () => {
+    const r = await sauce(deepWs(), `glob("*.ts", "src", depth: 0)`);
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain("depth");
+  });
+
+  it("sauce's find is the mediated find, not GNU find (flight-3 defect 3)", async () => {
+    const r = await sauce(deepWs(), `find "*.ts" "src"`);
+    expect(r.ok).toBe(true);
+    // The mediated find matches the glob pattern under the search path --
+    // including nested files, the way the core find tool does.
+    expect(outputBlock(r.result)).toContain("deep/c.ts");
+    // GNU find flags refuse, with the hint naming the mediated signature.
+    const gnu = await sauce(deepWs(), `find "src" -name "*.ts"`);
+    expect(gnu.ok).toBe(false);
+    expect(gnu.hint).toContain(`exec(["find"`);
+  });
+
+  it('exec(["find", ...]) still passes GNU flags through as data', async () => {
+    const r = await sauce(deepWs(), `exec(["find", "src", "-name", "*.ts"])`);
+    expect(r.ok).toBe(true);
+    const block = outputBlock(r.result);
+    expect(block).toContain("exit_code");
+    expect(block).toContain("a.ts");
+    expect(block).toContain("deep/c.ts"); // GNU find -name matches at any depth
+  });
+
+  it("a redirect-shaped word refuses end to end, before any spawn (flight-3 defect 5)", async () => {
+    const r = await sauce(seededWs(), `echo x 2>&1`);
+    expect(r.ok).toBe(false);
+    expect(r.hint).toContain("sauce has no shell redirection of any kind");
+    expect(r.hint).toContain("stderr field");
+    // The program never ran: the refusal is at the sugar word.
+    expect(r.result).not.toContain("exit_code");
+  });
+
+  it("a quoted word containing > passes through untouched", async () => {
+    const r = await sauce(seededWs(), `write "d.txt" "a > b"\nread "d.txt"`);
+    expect(r.ok).toBe(true);
+    expect(r.result).toContain("a > b");
+  });
+});
+
 // ── the result flow (open item 4) ───────────────────────────────────────────
 
 describe("result flow: the assembled one-tool-result", () => {

@@ -371,11 +371,17 @@ describe("pipelines and seams (2.3, 2.6.7)", () => {
     expect(plain(R(`fakeexec | upper`, cmds).value)).toEqual(["ONE", "TWO"]);
   });
 
-  it("a stage that declares no input ignores the carried value; an expression stage after | errors", () => {
-    expect(plain(R(`mklines | id("z")`).value)).toBe("z");
-    const res = R(`mklines | 1 + 2`);
+  it("a stage that declares no input refuses the carried stream; an expression stage after | errors", () => {
+    // Flight-3 defect 1: "ignores the carried value" was the silent wrong
+    // answer -- the pipe dropped and the call ran as if there were no pipe.
+    // A stage that cannot consume the stream now refuses, naming the rule.
+    const res = R(`mklines | id("z")`);
     expect(res.ok).toBe(false);
     expect(res.error?.kind).toBe("type_error");
+    expect(String(res.error?.message)).toContain("no stage form");
+    const expr = R(`mklines | 1 + 2`);
+    expect(expr.ok).toBe(false);
+    expect(expr.error?.kind).toBe("type_error");
   });
 
   it("a group stage threads the carried stream into its inner pipeline", () => {
@@ -390,6 +396,66 @@ describe("pipelines and seams (2.3, 2.6.7)", () => {
 
   it("bindings take the pipeline result and flow it on (2.6.7)", () => {
     expect(plain(R(`r = mklines | upper\nid(r)`).value)).toEqual(["X", "Y"]);
+  });
+});
+
+// ── flight-3 defect 1: a pipeline stage that cannot consume the carried
+// stream REFUSES. The old behavior ran such a stage detached -- the carried
+// stream dropped, the program spawned with empty stdin -- and answered with
+// a silent wrong answer (the flight's `find ... | xargs wc -l | sort -rn |
+// head -20` ran as independent invocations and returned []).
+
+describe("flight-3 defect 1: stages that cannot consume the stream refuse", () => {
+  it("an external program after '|' refuses, naming the restructure, and never spawns", () => {
+    const seen: string[][] = [];
+    const res = withDoor(`mktext | wc -l`, seen);
+    expect(res.ok).toBe(false);
+    expect(res.error?.kind).toBe("type_error");
+    expect(String(res.error?.message)).toContain("not a pipeline stage");
+    expect(String(res.error?.hint)).toContain(";");
+    expect(String(res.error?.hint)).toContain("stage form");
+    expect(seen).toEqual([]); // the stage refused BEFORE any spawn
+  });
+
+  it("a builtin with no declared stage form refuses after '|'", () => {
+    const res = R(`mktext | id`);
+    expect(res.ok).toBe(false);
+    expect(res.error?.kind).toBe("type_error");
+    expect(String(res.error?.message)).toContain("no stage form");
+  });
+
+  it("a call-form stage with no declared input refuses after '|'", () => {
+    const res = R(`mktext | id("z")`);
+    expect(res.ok).toBe(false);
+    expect(res.error?.kind).toBe("type_error");
+    expect(String(res.error?.message)).toContain("no stage form");
+  });
+
+  it("a binding mid-pipeline refuses (it cannot consume the stream)", () => {
+    const res = R(`mktext | y = 5`);
+    expect(res.ok).toBe(false);
+    expect(res.error?.kind).toBe("type_error");
+    expect(String(res.error?.message)).toContain("binding is not a pipeline stage");
+  });
+
+  it("an external program as the FIRST stage still runs; its stdout flows to a declared stage", () => {
+    const seen: string[][] = [];
+    const res = withDoor(`git status --short | upper`, seen);
+    expect(res.ok).toBe(true);
+    expect(plain(res.value)).toEqual(["OUT"]); // the record's stdout is the stream (2.6.7)
+    expect(seen).toEqual([["git", "status", "--short"]]);
+  });
+
+  it("a valid declared-stage pipeline still works", () => {
+    expect(plain(R(`mktext | upper | joinl`).value)).toBe("ALPHA|BETA");
+  });
+
+  it("a bound-record sequence still works: bind, then read the record", () => {
+    const seen: string[][] = [];
+    const res = withDoor(`r = git status --short\nr.stdout | upper`, seen);
+    expect(res.ok).toBe(true);
+    expect(plain(res.value)).toEqual(["OUT"]);
+    expect(seen).toEqual([["git", "status", "--short"]]);
   });
 });
 

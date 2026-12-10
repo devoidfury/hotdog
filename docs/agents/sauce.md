@@ -25,7 +25,7 @@ sauce is a designed shell language whose program plane is not a runtime: the mod
 
 Seven values (null, bool, number, string, bytes, list, record), no prototype chain, one truthiness rule (only `false` and `null` are falsy). Pipelines move values, not byte soup; the only conversions are the four documented seams (text<->lines, bytes<->text). Sugar: a statement whose first word is not a keyword is a command call -- each word exactly one argv element, no word splitting, no globbing, no `$VAR`. A word naming a builtin is that builtin; any other word runs the external program (PATH-resolved, argv only, no shell). Quoting: `'...'` literal, `"..."` with `\n \t \\ \" \uXXXX`, `"""..."""` multi-line. No interpolation, no heredocs, no redirects, no `&&`. A bound name shadows a program of the same name -- a variable read is an expression, so reaching the program takes `exec` (rule 2.6.8 below).
 
-The frozen vocabulary (2.4): files `read`/`read_lines`/`write`/`list_dir`/`glob`/`grep`; lines `head`/`tail`/`slice`/`fields`/`sort`/`uniq`/`count_by`/`trim`/`sub`/`suball`/`find_line`; data `lines`/`count`/`split`/`join`/`field`/`json`/`len`/`keys`/`has`/`range`/`str`/`to_text`/`to_bytes`; process `exec`/`sleep`; plus `cd`. Promotion candidates (line_count, hash, which, diff, each) are deliberately NOT in v1. Deferred (they need host surface): `append`, `exists`, `size`, `rm` (rides `exec`), `http`.
+The frozen vocabulary (2.4): files `read`/`read_lines`/`write`/`list_dir`/`glob`/`grep`/`find`; lines `head`/`tail`/`slice`/`fields`/`sort`/`uniq`/`count_by`/`trim`/`sub`/`suball`/`find_line`; data `lines`/`count`/`split`/`join`/`field`/`json`/`len`/`keys`/`has`/`range`/`str`/`to_text`/`to_bytes`; process `exec`/`sleep`; plus `cd`. Promotion candidates (line_count, hash, which, diff, each) are deliberately NOT in v1. Deferred (they need host surface): `append`, `exists`, `size`, `rm` (rides `exec`), `http`.
 
 ## The seams that matter
 
@@ -135,6 +135,56 @@ Sauce's grep was strictly weaker than the core GrepTool it delegates to: `grepPa
 - The two refusal forms the chunk names -- `len(read_lines "f")` (a sugar word carrying a quoted string does not fit a call's argument list) and `read_lines "f" | len` (a pipe feeds declared stages, not calls) -- are pinned by the suite to refuse with their current errors. The grammar is frozen post-P0, so the chunk teaches the bound form instead of changing the parser; a possible expression-position rule is recorded in the flight report, not implemented.
 - Chunk size: 4041 chars before, 5187 after (the cap in the suite is 6000).
 
+## Test-flight-3 fixes (2026-12-10)
+
+A third test flight ran the exact program `find src -name "*.ts" -o -name "*.tsx" | xargs wc -l | sort -rn | head -20` and hit six friction defects; all landed in the same tree (unstaged, for owner review). The through-line is the house doctrine: a silent wrong answer is the worst class, so every stage that cannot consume the carried stream now REFUSES with a hint naming the restructure.
+
+### A pipeline stage that cannot consume the stream refuses (defect 1)
+
+The flight's program ran as four INDEPENDENT INVOCATIONS, not a pipeline: each external stage after `|` ran detached. The evaluator's external door (`#evalCmdCall`) ignored the carried stream -- external commands have no stdin plumbing (the exec plane spawns argv-only) -- and the lines stages that followed (`sort`, `head`) consumed the leftover exec record as junk. The result was an empty array with `ok: true` and confusing tool-call records: a silent wrong answer.
+
+The fix is three refusals, all in `evaluator.ts`, all before any spawn:
+
+- **An external program after `|` refuses** (`'wc' is an external program, and an external program is not a pipeline stage -- it has no stdin...`). The hint names the restructure: sequence external work with `;`, bind the record and read its fields (`r = prog; r.stdout`), or pipe into a builtin that declares a stage form. An external program as the FIRST stage still runs (argv in, record out); the record's stdout flows to a declared stage through the 2.6.7 seam.
+- **A builtin with no declared stage form refuses after `|`** (`'len' declares no stage form, so it is a call, not a pipeline stage`). Both the cmdcall form (`| len`) and the call form (`| id("z")`) refuse; the old behavior dropped the stream and ran the call as if the pipe were not there.
+- **A binding mid-pipeline refuses** (`a binding is not a pipeline stage -- it cannot consume the carried stream`); a binding ends a pipeline, it does not continue one.
+
+A valid declared-stage pipeline (`read_lines "f" | head 20 | to_text`) and a bound-record sequence (`r = exec([...]); r.stdout | head 1`) still work, pinned by the suite.
+
+**Recommendation (recorded, not built).** External commands COULD consume the stream via stdin plumbing -- feed the converted stream to the child's stdin. Not built, per the parser-recommendation precedent. Cost estimate: ~100-150 lines across the exec plane (a stdin pipe + write/close on settle), the evaluator's external door (carry the stream through `#makeCtx`), and the broker's exec op (a new envelope field + validation), plus tests. The deeper cost is semantic: stdin turns every external stage into an effect surface the approvals gate's target extraction does not see, and the journal would carry program-controlled bytes into op records. The refusal is the fix; the plumbing is an owner's call.
+
+### Glob recursion is discoverable (defect 2)
+
+`glob "*.ts" "src"` returned the top level and the flight fell back to `project_info` -- they never found `**`. The capability existed but was undiscoverable, and the `depth:` kwarg did not actually work (the glob envelope dropped kwargs silently).
+
+- **Recovery hint:** an EMPTY glob result whose pattern carries no `**` and no depth kwarg gets a hint appended to the value (the way the read page's truncation marker is): the pattern has no `**`, `*` does not cross `/` in a pattern containing one, add `**` for recursion (`glob "src/**/*.ts"`) or pass `depth: N`. A pattern that already has `**`, or a depth-bounded walk, gets no hint.
+- **Chunk + docs sentence:** glob patterns are not shell globs -- `*` does not cross `/`, so `glob "src/*.ts"` stays one level under src; recursion needs `**` (`glob "src/**/*.ts"`) or `depth: N`; a pattern without `/` matches file names at any depth.
+- **`depth:` works end to end:** the glob envelope now crosses kwargs to the broker's validate (the envelope doctrine: tighten, never loosen -- they were dropped here in silence before), the broker validates `depth` as an integer >= 1, and the core FindTool carries it (fd `--max-depth` / find `-maxdepth`). Both `glob "src/**/*.ts"` and `glob("*.ts", "src", depth: N)` are pinned end to end. The two-positional form is NOT refused; its semantics are documented above. The wire tool's schema does not advertise `depth` (sauce reaches `execute()` directly); that is a deliberate scope cut, recorded here.
+
+### sauce's find is the mediated find, not GNU find (defect 3)
+
+The flight's `-o -name ...` hit the surplus-argument refusal and misread it as quoting trouble. sauce's find is the mediated core FindTool (pattern, path, `depth:`) -- a glob-pattern matcher -- not GNU find. The find-shaped surplus refusal now carries a hint: `sauce's find takes pattern, path, depth:; for GNU find flags use exec(["find", ...])`. The chunk and this doc state the mediated find signature next to the glob/grep rows (`find "pat" "dir"` in the vocabulary; the find sentence in argument discipline). `exec(["find", ...])` still passes GNU flags through as data, pinned by the suite.
+
+### The chunk states the pipeline boundary (defect 4) and the no-redirect guidance (owner)
+
+One sentence each, both pinned:
+
+- Pipeline boundary: "A pipeline stage is a builtin that declares a stage form; external commands are not stages (argv in, record out -- no stdin); sequence external work with `;` or bind the record."
+- No redirects (owner's addition, up-front guidance that agrees with the runtime refusal): "sauce has no shell redirection of any kind -- no `>`, `>>`, `<`, `2>&1`, no redirect shape: merging streams means reading the exec record's `stderr` field (`merge: true` folds it into stdout), capturing means binding the record (`r.stdout` / `r.stderr`), and writing files means the `write` builtin." The tool's description mirrors both.
+
+### Redirect-shaped words refuse (defect 5)
+
+`2>&1`, `2>&-`, `>f`, `>>f`, `<f`, `&>f`, `>&N` and any `N>&M` permutation as bare words silently became literal argv elements -- sauce has no redirects by design, and a program started with a stray redirect argument LOOKED like it worked. The refusal fires at the sugar word (`lexer.ts`, the `$`-in-bare-word refusal's shape), at parse time, so no program is ever started with a redirect argument. The hint names the three places the redirect's intent belongs: the exec record's `stderr` field (merging; `merge: true` folds it into stdout), the `write` builtin (output files), and the record itself (capture: `r = exec([...])`, then `r.stdout` / `r.stderr`). A `>` / `<` at term start (an expression token, not a sugar word) gets the same doctrine from the parser. A QUOTED word containing `>` is data and passes through untouched (`echo "a > b"` -> argv `a > b`), pinned by the suite.
+
+### The chunk's shell-token audit: the bash column is dropped (defect 6)
+
+The top-pattern table rendered bash -> sauce pairs whose bash side carried `2>&1`, `&&` and other shell syntax; a model reading the chunk as its sole door could copy the left column. The fix DROPS the bash column rather than fencing it: a fence still renders copyable bash, and the audit test would then have to carve out the fenced region -- dropping removes the question entirely. The rendered chunk now carries shell syntax only where it names what sauce does NOT have (prose: "no `&&`", "no `2>&1` folklore", the no-redirect sentence), never as something to copy. The audit test scans the BUILT chunk: none of the mined pairs' bash side is rendered, and outside backticked prose no shell operator survives (`&&`, `2>&1`, `>>`, `<<`, `$VAR`, `> `, `< `).
+
+### Chunk facts
+
+- New guidance lines (each pinned): the pipeline boundary, the no-redirect sentence, the glob recursion sentence, the mediated-find sentence. The top-pattern table now renders sauce forms only.
+- Chunk size: 5187 chars before, 5530 after (the cap in the suite is 6000).
+
 ## Loading and wiring
 
 Opt-in via `extensionPaths` (the `@experimental` tier). `create()` registers the `sauce` tool (`HOOKS.TOOLS_REGISTER`), the wire shadow handler (`HOOKS.PROVIDER_REQUEST`, see Shadow below) and the system-prompt chunk (`HOOKS.SYSTEM_PROMPT_BUILD`, constant-size, no per-agent state). The tool's inner-op rules resolve the way the user-gate resolves them at boot (the same `resolveAccessRules` utility, the same inputs); a run has no prompt surface, so an ask verdict fails closed. Run journals land under `<data-dir>/sauce/<runId>/run.jsonl`.
@@ -146,6 +196,8 @@ While sauce is loaded, the settled set {`bash`, `head`, `tail`, `grep`, `find`} 
 **Exemptions.** The keep-direct table (the conversation-contract + file-mutation list codemode's shadow uses; mirrored locally in sauce and drift-pinned against `src/experimental/codemode/catalog.ts` by `tests/experimental/sauce-shadow.test.ts`) and registry-`pinned` tools survive. The pinned exemption covers the hook leg only -- a def already dropped upstream by filterByMetadata never reaches the handler.
 
 **Enablement.** The handler is registered iff the sauce extension is loaded (the `@experimental` tier gate; there is no per-agent knob yet), so it is active for every agent of a loaded session and is INDEPENDENT of `codeMode.enabled` -- "sauce on, codemode off" still shadows. This intentionally diverges from DESIGN.md section 8's migration kill-switch sentence ("`codemode: { enabled: false }` flips sauce's surface (including shadow) off"), which is stale pending the P5 config migration; DESIGN.md is the owner's doc outside the repo and is not edited -- the divergence is recorded in `shadow.ts`'s header comment.
+
+Codemode is deprecated in favor of sauce: while sauce is enabled, codemode is hard-off for every agent in every configuration -- `src/experimental/codemode/enablement.ts` gates on sauce being loaded (the `sauce` tool in the registry) and `sauce.enabled` not false, ABOVE codemode's profile bool and `codeMode.enabled`; no override re-enables both, because codemode's full-tilt shadow would subtract sauce's tools off the wire. With sauce not enabled, codemode's chain applies unchanged.
 
 **Wire-only doctrine.** A shadowed door is gone from the model wire only. Host-side reachability is untouched: sauce's builtins call the existing tool implementations directly (the broker constructs the core read/grep/find/overwrite tools at their shipped postures), and codemode scripts keep their own pre-shadow view. A shadowed direct call bounces as "not available" (dispatch availability inherits the request's adopted names, post-shadow).
 
@@ -161,3 +213,7 @@ While sauce is loaded, the settled set {`bash`, `head`, `tail`, `grep`, `find`} 
 - The assembled result's elision marker says "full bytes: <journalPath>", but past the output budget the journal no longer holds the full bytes (see the journal output cap above), so that sentence over-promises. Either raise the journal cap to something honest (the exec plane's 1,000,000 chars is the obvious candidate) or reword the marker; owner's call.
 - The broker constructs the core read tool at the SHIPPED default page (500 lines, `DEFAULT_READ_LIMIT`); the live `coreTools.readToolLimit` config knob moves the standalone core tool's page but not sauce's. Paging around the page is `limit`/`offset` (see Test-flight-2 above), not config.
 - The shadow's settled-set slice ships (Shadow above); its P5 expansion (read/fetch/web_search/agent_browser/show_me/MCP), the prompt-chunk shadow inventory, and the `tool` op + discovery builtins are not started.
+- External commands are NOT pipeline stages (test-flight-3 defect 1): a stage after `|` that cannot consume the carried stream refuses rather than running detached. This holds because external commands have no stdin plumbing -- the exec plane spawns argv-only. Feeding the carried stream to an external stage's stdin would make it a stage, but that is recorded as a recommendation (with a cost estimate in the flight-3 section), not built; until it is, `prog a | prog b` is a refusal, not a pipe.
+- sauce's `find` is the mediated core FindTool (pattern, path, `depth:`), not GNU find; GNU find flags belong to `exec(["find", ...])`. The wire `find` tool's schema does not advertise `depth` (sauce reaches `execute()` directly), so a wire-only caller cannot pass it -- a deliberate scope cut, recorded in the flight-3 section.
+- The glob recursion hint fires on an EMPTY result whose pattern carries no `**` and no depth. A NON-empty but shallow result (the flight's `glob "*.ts" "src"` returning the top level) gets no hint -- the hint is a recovery aid for the empty case, not a shape-correctness checker.
+- Redirect refusal is at the sugar word and at a term-start `>`/`<`. A redirect shape that lexes as an EXPRESSION (e.g. a stray `&>1` after a number) still refuses, but with the generic expression error rather than the redirect hint -- the doctrine is the same (no redirects), only the message differs.

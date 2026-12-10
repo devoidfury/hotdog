@@ -377,6 +377,15 @@ class Parser {
       return this.#parseExpr();
     }
 
+    // A redirect at term start (test-flight-3 defect 5): `>f` / `<f` as a
+    // whole statement. The sugar scanner refuses redirect-shaped words in
+    // command position; a bare `>` / `<` at term start is the same intent
+    // wearing an expression token, and it gets the same doctrine back.
+    if (t1.kind === "gt" || t1.kind === "lt") {
+      return this.#error(t1, `unexpected ${describe(t1)} at the start of a statement`,
+        "sauce has no shell redirection of any kind: stderr is always in the exec record's stderr field and output files are written with the write builtin");
+    }
+
     return this.#error(t1, `unexpected ${describe(t1)} at the start of a statement`,
       "a statement starts with a keyword, a binding (name = ...), a command word, or an expression");
   }

@@ -285,11 +285,14 @@ describe("stdlib: the stage-vs-call form rule", () => {
     expect(r.error?.hint).toContain("pipe");
   });
 
-  it("a call used after '|' loses the stream and says so", () => {
+  it("a call used after '|' refuses -- it declares no stage form (flight-3 defect 1)", () => {
+    // The old behavior dropped the stream and ran the call as if the pipe
+    // were not there; a stage that cannot consume the stream now refuses.
     const r = R(`lines("a") | count`);
     expect(r.ok).toBe(false);
     expect(r.error?.kind).toBe("type_error");
-    expect(r.error?.hint).toContain("list");
+    expect(r.error?.message).toContain("no stage form");
+    expect(r.error?.hint).toContain("bind");
   });
 
   it("an unknown command names the frozen vocabulary back", () => {

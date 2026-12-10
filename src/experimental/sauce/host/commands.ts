@@ -17,6 +17,13 @@ import type { SauceValue } from "../value.ts";
 import { isList, isRecord } from "../value.ts";
 import type { SauceBroker } from "./broker.ts";
 
+/** The find surplus refusal's extra line (test-flight-3 defect 3): the model
+ *  reaching for GNU find flags inside sauce's mediated find. sauce's find is
+ *  the core FindTool (pattern, path, depth:) -- a glob-pattern matcher --
+ *  not GNU find; the GNU flags belong to exec(["find", ...]), as data. */
+const FIND_SURPLUS_HINT =
+  "sauce's find takes pattern, path, depth:; for GNU find flags use exec([\"find\", ...])";
+
 /** The command table the P3 prototype runs: the mediated operations (the
  *  broker's seam -- grep/glob search, read/read_lines, write, list_dir,
  *  exec argv, cd) plus the frozen pure stdlib (2.4's pure vocabulary: the
@@ -29,9 +36,20 @@ export function brokerCommands(broker: SauceBroker): Record<string, BuiltinDef> 
       call: (args, kwargs, ctx) =>
         mediated(broker, "grep", envelopeWithKwargs(args, ["pattern", "path"], "grep", kwargs), ctx),
     },
+    // glob's kwargs cross to the broker's validate (the envelope doctrine:
+    // tighten, never loosen) -- they used to be dropped here in silence, so
+    // `glob("*.ts", "src", depth: 2)` walked the whole tree as if depth were
+    // not written (test-flight-3 defect 2).
     glob: {
-      call: (args, _kw, ctx) =>
-        mediated(broker, "glob", objectFromArgs(args, ["pattern", "path", "max_results"], "glob"), ctx),
+      call: (args, kwargs, ctx) =>
+        mediated(broker, "glob", envelopeWithKwargs(args, ["pattern", "path", "max_results"], "glob", kwargs), ctx),
+    },
+    // sauce's find is the mediated find -- the core FindTool over pattern,
+    // path and depth: -- not GNU find (test-flight-3 defect 3). GNU find
+    // flags reach a program through exec(["find", ...]), as data.
+    find: {
+      call: (args, kwargs, ctx) =>
+        mediated(broker, "find", envelopeWithKwargs(args, ["pattern", "path"], "find", kwargs, FIND_SURPLUS_HINT), ctx),
     },
     read: {
       call: (args, kwargs, ctx) =>
@@ -136,11 +154,15 @@ async function mediated(broker: SauceBroker, op: string, args: unknown, ctx: Bui
 /** Positional args -> the op's envelope object (only present params).
  *  M1: an op whose positional count EXCEEDS its envelope's arity refuses,
  *  naming the keys and the extra words. Silently dropping them turned
- *  `grep "PAT" "a" "b"` into a one-path search that looked complete. */
+ *  `grep "PAT" "a" "b"` into a one-path search that looked complete.
+ *  `extraHint` appends an op-specific recovery line to the refusal's hint
+ *  (test-flight-3 defect 3: find's surplus names the mediated signature and
+ *  the exec door for GNU find flags). */
 function objectFromArgs(
   args: readonly SauceValue[],
   keys: readonly string[],
   name: string,
+  extraHint?: string,
 ): Record<string, unknown> {
   if (args.length > keys.length) {
     // A flag-shaped word is the real misdiagnosis: `grep -n PAT FILE` used
@@ -152,14 +174,14 @@ function objectFromArgs(
       throw sauceError(
         "type_error",
         `${name} takes ${keys.length} argument(s) (${keys.map((k) => `\`${k}\``).join(", ")}), got ${args.length} -- extra: ${JSON.stringify(flag)} -- builtins take positional arguments only; there are no flags`,
-        `drop the flag-shaped word: builtins take positional arguments only (one argument per envelope field, in order: ${keys.join(", ")})`,
+        `drop the flag-shaped word: builtins take positional arguments only (one argument per envelope field, in order: ${keys.join(", ")})${extraHint ? ` -- ${extraHint}` : ""}`,
       );
     }
     const extra = args.slice(keys.length).map((v) => JSON.stringify(v) ?? String(v));
     throw sauceError(
       "type_error",
       `${name} takes ${keys.length} argument(s) (${keys.map((k) => `\`${k}\``).join(", ")}), got ${args.length} -- extra: ${extra.join(", ")}`,
-      `one positional argument per envelope field, in order (${keys.join(", ")}); pass several paths as a LIST, or run the op once per path`,
+      `one positional argument per envelope field, in order (${keys.join(", ")}); pass several paths as a LIST, or run the op once per path${extraHint ? ` -- ${extraHint}` : ""}`,
     );
   }
   const out: Record<string, unknown> = {};
@@ -180,8 +202,9 @@ function envelopeWithKwargs(
   keys: readonly string[],
   name: string,
   kwargs: Map<string, SauceValue>,
+  extraHint?: string,
 ): Record<string, unknown> {
-  const env = objectFromArgs(args, keys, name);
+  const env = objectFromArgs(args, keys, name, extraHint);
   for (const [k, v] of kwargs) env[k] = v;
   return env;
 }

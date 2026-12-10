@@ -39,12 +39,16 @@ export const SAUCE_TOOL_DESCRIPTION =
   "One call replaces a sequence of model<->tool round trips: search, bounded reads, " +
   "bounded transforms, test/typecheck runs, git inspection. Programs are parsed to an " +
   "AST and interpreted; no JavaScript is ever evaluated from your text, so there is no " +
-  "shell string, no word splitting, no globbing, no $VAR expansion. Sugar: a statement " +
+  "shell string, no word splitting, no globbing, no $VAR expansion, and no redirection " +
+  "of any kind (>, >>, <, 2>&1): stderr stays in the exec record and output files are " +
+  "written with write. Sugar: a statement " +
   "starting with a bare word or quoted string is a command call, each word exactly one " +
   "argument (`git status --short` runs git with argv [\"git\",\"status\",\"--short\"]). " +
-  "Pipelines move values: `read_lines \"f\" | head 20`. Doors: `exec` is the only program " +
-  "door (argv only, no shell); read/read_lines/write/list_dir/glob/grep/cd are the file " +
-  "doors; every operation is mediated (gate, caps, journal) and errors carry hints. " +
+  "Pipelines move values: `read_lines \"f\" | head 20`; a stage is a builtin that " +
+  "declares a stage form -- external commands are not stages (argv in, record out), so " +
+  "sequence external work with `;` or bind the record. Doors: `exec` is the only program " +
+  "door (argv only, no shell); read/read_lines/write/list_dir/glob/grep/find/cd are the " +
+  "file doors; every operation is mediated (gate, caps, journal) and errors carry hints. " +
   "Options `timeout_ms` and `max_output_chars` tighten the host defaults; values above " +
   "the host ceilings are clamped down, never loosened.";
 

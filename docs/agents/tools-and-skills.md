@@ -74,6 +74,11 @@ Both render identically for the model: the WireFormat seam emits the hint as a s
 
 ### Background Terminals (`src/extensions/background-terminals/`)
 
+Ships OFF by default: set `backgroundTerminals.enabled: true` to load it. The
+tools are only for processes that outlive the call (dev servers, watchers,
+builds that keep running); a command you run to completion belongs in `bash`,
+which returns its full output synchronously.
+
 Long-lived processes (dev servers, watchers, builds) leave the synchronous
 `bash` tool and get their own lifecycle.
 

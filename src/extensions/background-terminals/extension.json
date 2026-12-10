@@ -6,7 +6,13 @@
   "configSchema": {
     "backgroundTerminals": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether background terminals load. Ships OFF by default: run_terminal is only for processes that outlive the call (dev server, watcher, build that keeps running); a command you run to completion belongs in bash, which returns its full output synchronously. Set true to put the terminal tools on the wire."
+        }
+      },
       "additionalProperties": false,
       "layers": [
         { "source": "config", "key": "backgroundTerminals" },

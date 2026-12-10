@@ -104,7 +104,8 @@ export class RunTerminalTool {
   toToolDef() {
     return toolDef(
       RunTerminalTool.TOOL_NAME,
-      `Start a long-lived process (dev server, watcher, build) in the background and return immediately with its shell_id. ` +
+      `ONLY for processes that outlive the call (dev server, watcher, build that keeps running) -- a command you run to completion belongs in \`bash\`, which returns its full output synchronously; do NOT use this tool for short commands. ` +
+        `Start a long-lived process in the background and return immediately with its shell_id. ` +
         `Runs under bash with an owned process group; combined stdout/stderr is captured to a bounded ring buffer. ` +
         `You will receive a completion notice when the process exits -- do NOT poll in a loop: end the turn and the notice arrives. ` +
         `Use terminal_output to inspect live output, stop_terminal to end it. No timeout: stopped only by stop_terminal or session end.`,

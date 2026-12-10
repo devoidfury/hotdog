@@ -4,7 +4,6 @@ macros:
   llama-cpp-core:
     --port ${PORT}
     --prio 3
-    --cors-origins localhost
     --offline
   llama-cpp-shared-runtime:
     ${llama-cpp-core}
@@ -26,14 +25,9 @@ macros:
     --spec-ngram-mod-n-match 28
     --spec-ngram-mod-n-min 48
     --spec-ngram-mod-n-max 64
-  qwen-server: >
-    ${llama-server}
-    --chat-template-file /storage/templates/qwen-custom.jinja
-  gufo:
-    ${software}/gufo/build/release/gufo serve --port ${PORT}
-  whisper-server:
-    ${software}/whisper.cpp/build/bin/whisper-server
-    --port ${PORT}
+  qwen-custom-template: --chat-template-file /storage/templates/qwen-custom.jinja
+  gufo: ${software}/gufo/build/release/gufo serve --port ${PORT}
+  whisper-server: ${software}/whisper.cpp/build/bin/whisper-server --port ${PORT}
 
 apiKeys:
   - "${env.LLAMA_SWAP_KEY}"
@@ -54,10 +48,8 @@ models:
       --context 262144
     useModelName: deepseek-v4
     capabilities:
-      in:
-        - text
-      out:
-        - text
+      in: [text]
+      out: [text]
       tools: true
       context: 262144
   flint-40b-a2b:
@@ -67,10 +59,8 @@ models:
       -np 1
       --kv-unified-per-slot 262144
     capabilities:
-      in:
-        - text
-      out:
-        - text
+      in: [text]
+      out: [text]
       tools: true
       context: 262144
     metadata:
@@ -96,10 +86,8 @@ models:
       --min-p 0.01
       --no-mmproj
     capabilities:
-      in:
-        - text
-      out:
-        - text
+      in: [text]
+      out: [text]
       tools: true
       context: 131072
     metadata:
@@ -118,11 +106,8 @@ models:
       --ctx-checkpoints 40
       --checkpoint-min-step 2048
     capabilities:
-      in:
-        - text
-        - image
-      out:
-        - text
+      in: [text, image]
+      out: [text]
       tools: true
       context: 262144
     metadata:
@@ -150,10 +135,8 @@ models:
       --checkpoint-min-step 4096
       --cache-ram 16384
     capabilities:
-      in:
-        - text
-      out:
-        - text
+      in: [text, image]
+      out: [text]
       tools: true
       context: 262144
     filters:
@@ -176,11 +159,8 @@ models:
       --ctx-size 262144
       --chat-template-file ${models}/gemma-4-26b-a4b/chat_template.jinja
     capabilities:
-      in:
-        - text
-        - image
-      out:
-        - text
+      in: [text, image]
+      out: [text]
       tools: true
       context: 262144
     metadata:
@@ -192,10 +172,8 @@ models:
       --ctx-size 262144
       -np 1
     capabilities:
-      in:
-        - text
-      out:
-        - text
+      in: [text]
+      out: [text]
       tools: true
       context: 262144
     filters:
@@ -220,10 +198,8 @@ models:
       --yarn-orig-ctx 8192
       -np 1
     capabilities:
-      in:
-        - text
-      out:
-        - text
+      in: [text]
+      out: [text]
       tools: true
       context: 393216
     filters:
@@ -246,10 +222,8 @@ models:
       -np 1
       --warmup
     capabilities:
-      in:
-        - text
-      out:
-        - text
+      in: [text]
+      out: [text]
       tools: true
       context: 131072
     metadata:
@@ -272,10 +246,8 @@ models:
       -np 1
       --warmup
     capabilities:
-      in:
-        - text
-      out:
-        - text
+      in: [text]
+      out: [text]
       tools: true
       context: 131072
     metadata:
@@ -296,10 +268,8 @@ models:
       --no-mmproj
       --ctx-size 120000
     capabilities:
-      in:
-        - text
-      out:
-        - text
+      in: [text]
+      out: [text]
       tools: true
       context: 120000
     filters:
@@ -318,11 +288,8 @@ models:
       --mmproj ${models}/muse-glimmer-30b/mmproj-Muse-Glimmer-30B-BF16.gguf
       --ctx-size 131072
     capabilities:
-      in:
-        - text
-        - image
-      out:
-        - text
+      in: [text, image]
+      out: [text]
       tools: true
       context: 131072
     filters:
@@ -331,9 +298,6 @@ models:
         top_p: 0.95
         top_k: 64
       setParamsByID:
-        "${MODEL_ID}":
-          chat_template_kwargs:
-            reasoning_strength: "xhigh"
         "${MODEL_ID}:low":
           chat_template_kwargs:
             reasoning_strength: "low"
@@ -343,6 +307,9 @@ models:
         "${MODEL_ID}:high":
           chat_template_kwargs:
             reasoning_strength: "high"
+        "${MODEL_ID}:xhigh":
+          chat_template_kwargs:
+            reasoning_strength: "xhigh"
   nanbeige4.3-33b:
     cmd: |
       ${llama-server}
@@ -353,10 +320,8 @@ models:
       --kv-unified-per-slot 393216
     # --kv-unified-per-slot 524288
     capabilities:
-      in:
-        - text
-      out:
-        - text
+      in: [text]
+      out: [text]
       tools: true
       context: 393216
     metadata:
@@ -376,10 +341,8 @@ models:
       ${spec-ngram}
     # --ctx-size 1048576
     capabilities:
-      in:
-        - text
-      out:
-        - text
+      in: [text]
+      out: [text]
       tools: true
       context: 1048576
     metadata:
@@ -404,10 +367,8 @@ models:
       --checkpoint-min-step 512
       --ctx-checkpoints 20
     capabilities:
-      in:
-        - text
-      out:
-        - text
+      in: [text]
+      out: [text]
       tools: true
       context: 262144
     metadata:
@@ -431,11 +392,8 @@ models:
       --checkpoint-min-step 512
       --ctx-checkpoints 20
     capabilities:
-      in:
-        - text
-        - image
-      out:
-        - text
+      in: [text, image]
+      out: [text]
       tools: true
       context: 262144
     metadata:
@@ -470,11 +428,8 @@ models:
       --mmproj ${models}/Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive/mmproj-Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-f16.gguf
       --image-min-tokens 1024
     capabilities:
-      in:
-        - text
-        - image
-      out:
-        - text
+      in: [text, image]
+      out: [text]
       tools: true
       context: 131072
     metadata:
@@ -502,11 +457,8 @@ models:
       --dflash-model ${models}/qwen3.8-27b/Qwen3.8-27B-DFlash2-Q4_K_M.gguf
     useModelName: qwen3.8-27b
     capabilities:
-      in:
-        - text
-        - image
-      out:
-        - text
+      in: [text, image]
+      out: [text]
       tools: true
       context: 262144
     filters:
@@ -543,21 +495,18 @@ models:
     cmd: |
       ${gufo} llm
       --sessions 2
-      --speculative mtp
       --served-model-name qwen3.8-flash-next
-      --model ${models}/Qwen3.8-Flash-Next/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf
+      --model ${models}/Qwen3.8-Flash-Next/nov4/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf
       --mmproj ${models}/Qwen3.8-Flash-Next/mmproj-BF16.gguf
       --cache-disk /storage/cache
       --log-progress
-      --speculative mtp
-      --mtp-model ${models}/Qwen3.8-Flash-Next/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf
+      --speculative dflash2
+      --dflash-model ${models}/Qwen3.8-Flash-Next/Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf
+      --cache-ram-reserve-bytes 4294967296
     useModelName: qwen3.8-flash-next
     capabilities:
-      in:
-        - text
-        - image
-      out:
-        - text
+      in: [text, image]
+      out: [text]
       tools: true
       context: 262144
     filters:
@@ -572,9 +521,6 @@ models:
           enable_thinking: true
           preserve_thinking: true
       setParamsByID:
-        "${MODEL_ID}":
-          chat_template_kwargs:
-            reasoning_effort: medium
         "${MODEL_ID}:medium":
           chat_template_kwargs:
             reasoning_effort: medium
@@ -604,10 +550,8 @@ models:
       --ctx-checkpoints 32
       --mmproj ${models}/qwen3.5-4b/mmproj-F16.gguf
     capabilities:
-      in:
-        - text
-      out:
-        - text
+      in: [text, image]
+      out: [text]
       tools: true
       context: 262144
     metadata:
@@ -629,6 +573,44 @@ models:
           presence_penalty: 0.0
           chat_template_kwargs:
             enable_thinking: true
+  qwen4-35b-a3b:
+    cmd: |
+      ${gufo} llm
+      --sessions 3
+      --served-model-name qwen4-35b-a3b
+      --mmproj ${models}/qwen4-35b-a3b/mmproj-BF16.gguf
+      --log-progress
+      --speculative dflash2
+      --dflash-model ${models}/qwen4-35b-a3b/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf
+      --model ${models}/qwen4-35b-a3b/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf
+      --cache-ram-reserve-bytes 8589934592
+    evict_cost: 10
+    useModelName: qwen4-35b-a3b
+    capabilities:
+      in: [text, image]
+      out: [text]
+      tools: true
+      context: 1048576
+    metadata:
+      max_tool_difficulty: 5
+    filters:
+      setParams:
+        temperature: 1.0
+        top_p: 0.95
+        top_k: 20
+        min_p: 0.00
+        repetition_penalty: 1.05
+        presence_penalty: 0.0
+        chat_template_kwargs:
+          enable_thinking: true
+          preserve_thinking: true
+      setParamsByID:
+        "${MODEL_ID}:instruct":
+          temperature: 0.7
+          top_p: 0.80
+          presence_penalty: 1.5
+          chat_template_kwargs:
+            enable_thinking: false
   spark-x2.6-4b:
     cmd: |
       ${llama-server}
@@ -640,10 +622,8 @@ models:
       --ctx-checkpoints 10
       --checkpoint-min-step 4096
     capabilities:
-      in:
-        - text
-      out:
-        - text
+      in: [text]
+      out: [text]
       tools: true
       context: 1048576
   supratitle-350M-exp:
@@ -656,10 +636,8 @@ models:
       --ctx-size 64000
       --chat-template-file ${models}/summarizers/350M_exp_template.jinja
     capabilities:
-      in:
-        - text
-      out:
-        - text
+      in: [text]
+      out: [text]
       context: 64000
       tools: false
     metadata:
@@ -680,10 +658,8 @@ models:
       --request-path /v1/audio/transcriptions
       --inference-path ""
     capabilities:
-      in:
-        - audio
-      out:
-        - text
+      in: [audio]
+      out: [text]
       tools: false
 
 

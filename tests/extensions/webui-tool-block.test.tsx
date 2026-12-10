@@ -1069,7 +1069,10 @@ describe("diff part (DOM)", () => {
     over.ctrl.setResult({ output: "ok" });
     expect(over.block.querySelectorAll(".diff-row")).toHaveLength(30);
     const btn = over.block.querySelector<HTMLElement>(".diff-expand")!;
-    expect(btn.textContent).toContain("expand remaining 1 lines");
+    // The affordance is an icon now: the count lives in the label, and the
+    // glyph itself must be present (text-content pins would pass on nothing).
+    expect(btn.querySelector("svg")).not.toBeNull();
+    expect(btn.getAttribute("aria-label")).toContain("expand remaining 1 lines");
     btn.click();
     expect(over.block.querySelectorAll(".diff-row")).toHaveLength(31);
     expect(over.block.querySelector(".diff-expand")).toBeNull();
@@ -1193,7 +1196,7 @@ describe("args-sourced diff (append/overwrite: the written content is all adds)"
     const { block } = mountWrite(overwriteSpec, content);
     expect(block.querySelectorAll(".diff-row")).toHaveLength(MAX_INLINE_DIFF_LINES);
     const btn = block.querySelector<HTMLElement>(".diff-expand")!;
-    expect(btn.textContent).toContain("expand remaining 10 lines");
+    expect(btn.getAttribute("aria-label")).toContain("expand remaining 10 lines");
     btn.click();
     expect(block.querySelectorAll(".diff-row")).toHaveLength(40);
   });
@@ -1414,15 +1417,29 @@ describe("generic posture and fallbacks (DOM)", () => {
     expect(folded.classList.contains("result-folded")).toBe(true);
     expect(folded.textContent!.length).toBeLessThan(RESULT_PREVIEW_CHARS + 100);
     expect(block.innerHTML.length).toBeLessThan(5_000);
-    expect(box.children).toHaveLength(3); // summary, folded pre, foot toggle
+    expect(box.children).toHaveLength(3); // summary, folded pre, foot cluster
+
+    // Folded: the cluster holds the single expand chevron.
+    let foot = block.querySelector(".tool-result-foot")!;
+    expect(foot.querySelectorAll("button")).toHaveLength(1);
 
     click(".tool-result-box .tool-box-fold-toggle");
     const pre = block.querySelector(".tool-result-pre")!;
     expect(pre.classList.contains("result-folded")).toBe(false);
     expect(pre.textContent).toContain(`${huge.length - RESULT_PREVIEW_CHARS} more chars`);
     expect(pre.textContent!.startsWith("zzz")).toBe(true);
-    block.querySelector<HTMLElement>(".tool-result-box .tool-raw-toggle")!.click(); // show full
+    // Unfolded with more left: the cluster splits into [collapse | load].
+    foot = block.querySelector(".tool-result-foot")!;
+    expect(foot.querySelectorAll("button")).toHaveLength(2);
+    const full = block.querySelector<HTMLElement>(".tool-result-box .tool-box-load")!;
+    expect(full.querySelector("svg")).not.toBeNull();
+    expect(full.getAttribute("aria-label")).toBe("expand further: load full result");
+    full.click(); // load
     expect(block.querySelector(".tool-result-pre")!.textContent).toHaveLength(huge.length);
+    // Loaded: a single-line huge result now reads !truncated AND under the
+    // no-fold line cap, so the noFold posture retires the whole cluster --
+    // pre-existing doctrine, not the cluster's doing.
+    expect(block.querySelector(".tool-result-foot")).toBeNull();
   });
 
   it("pending blocks show no result box; an all-unknown array keeps the framed generic", () => {

@@ -383,8 +383,8 @@ describe("tool calls and results", () => {
     const pre = block.querySelector(".tool-result-pre")!;
     expect(pre.textContent).toContain("500 more chars");
 
-    // "show full result" swaps in the full output.
-    block.querySelector<HTMLElement>(".tool-result-box .tool-raw-toggle")!.click();
+    // The expand-further icon button swaps in the full output.
+    block.querySelector<HTMLElement>(".tool-result-box .tool-box-load")!.click();
     expect(block.querySelector(".tool-result-pre")!.textContent).toHaveLength(2500);
   });
 

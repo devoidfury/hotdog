@@ -25,6 +25,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { syntaxDefSourceUrl } from "@utils/syntax/index.ts";
+import { SECURITY_HEADERS } from "./security-headers.ts";
 
 const transpiler = new Bun.Transpiler({ loader: "ts", target: "browser" });
 
@@ -86,6 +87,7 @@ function syntaxChunkResponse(req: Request, sourceFor: (slug: string) => URL | un
   const code = chunkBody(slug, sourceFor);
   if (code === undefined) return notFound();
   const headers: Record<string, string> = {
+    ...SECURITY_HEADERS,
     "Content-Type": "application/javascript; charset=utf-8",
     // Dev-mutable bytes: a short window, never immutable. (The first-line
     // refetch guard is the in-page registry: a loaded tokenizer answers

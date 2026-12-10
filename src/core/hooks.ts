@@ -465,6 +465,10 @@ export const HOOKS = {
 
   LOG: "log",
 
+  // Fired by the webui frontend build (every build: boot + staleness
+  // rebuilds) with a mutable contributions payload; see WebuiBuildPayload.
+  WEBUI_BUILD: "webui:build",
+
   COMPLETION_REQUEST: "completion:request",
 } as const;
 

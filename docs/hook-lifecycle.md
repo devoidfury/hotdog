@@ -312,6 +312,7 @@ The `LlmProtocol` (selected by the `protocol` field on the model or provider ent
 |---------------|------|---------|------|
 | `CLI_SUBCOMMANDS_REGISTER` | `cli:subcommandsRegister` | awaited notify | Register CLI subcommand handlers |
 | `CLI_ARGS_PARSED` | `cli:argsParsed` | awaited notify | After CLI args parsed. Notification only: it runs after the early exit for "no subcommand", so use `cli:flags[].isSubcommand` to select a subcommand |
+| `WEBUI_BUILD` | `webui:build` | awaited notify | Fired by the webui frontend build (every build: boot + staleness rebuilds) with a mutable `WebuiBuildPayload` — extensions add bundle entrypoints and contributed static assets; a contribution whose file is missing is dropped at collection (fail closed for that contribution). See `src/extensions/webui/README.md` |
 | `COMPLETION_REQUEST` | `completion:request` | — | **Unfired** — defined in source but never notified; tab completions go through `CompletionService.register()` instead |
 | `COMMAND_DISPATCH` | `command:dispatch` | pipeline | Dispatch a command — handlers can intercept |
 | `COMMANDS_REGISTER` | `commands:register` | awaited notify | Register slash commands (agent factory awaits it before the agent is returned) |

@@ -456,40 +456,51 @@ describe("applyThemeId / applyStoredTheme", () => {
   });
 });
 
-describe("index.html pre-paint theme script (zero-flash)", () => {
+describe("pre-paint theme bootstrap (zero-flash)", () => {
   const html = readFileSync(
     join(import.meta.dir, "../../src/extensions/webui/ui/index.html"),
     "utf8",
   );
+  // The pre-paint copy moved out of index.html into its own file so the page
+  // can run under a strict `script-src 'self'` CSP with zero inline scripts.
+  // It is served as a hashed static asset and
+  // referenced from <head>, so it still runs before the deferred module.
+  const bootstrap = readFileSync(
+    join(import.meta.dir, "../../src/extensions/webui/ui/theme-bootstrap.js"),
+    "utf8",
+  );
 
-  it("the inline script mirrors the module: keys, default id, data-theme call", () => {
+  it("the bootstrap mirrors the module: keys, default id, data-theme call", () => {
     // The pre-paint copy lives outside the module, so these strings are the
     // ONLY link between the two halves. Drift in either direction -- the
-    // module renames a key, the inline copy stops matching the default --
-    // reads red here (both sides ride the module's exported constants).
-    expect(html).toContain(`"${THEME_STORAGE_KEY}"`);
-    expect(html).toContain(`"${CUSTOM_KEY}"`);
-    expect(html).toContain(`"${DEFAULT_THEME_ID}"`);
-    expect(html).toContain('setAttribute("data-theme"');
+    // module renames a key, the copy stops matching the default -- reads red
+    // here (both sides ride the module's exported constants).
+    expect(bootstrap).toContain(`"${THEME_STORAGE_KEY}"`);
+    expect(bootstrap).toContain(`"${CUSTOM_KEY}"`);
+    expect(bootstrap).toContain(`"${DEFAULT_THEME_ID}"`);
+    expect(bootstrap).toContain('setAttribute("data-theme"');
     // Custom palettes land inline before first paint, names/values re-checked.
-    expect(html).toContain("setProperty");
-    expect(html).toContain("--accent-hover");
+    expect(bootstrap).toContain("setProperty");
+    expect(bootstrap).toContain("--accent-hover");
     // The no-key scheme fallback mirrors schemeThemeId: same query, same id.
-    expect(html).toContain("prefers-color-scheme: light");
-    expect(html).toContain(`"${LIGHT_SCHEME_THEME_ID}"`);
+    expect(bootstrap).toContain("prefers-color-scheme: light");
+    expect(bootstrap).toContain(`"${LIGHT_SCHEME_THEME_ID}"`);
   });
 
-  it("the script sits in the head, before any body content", () => {
+  it("the bootstrap script tag sits in the head, before any body content", () => {
     // The whole point is ZERO FLASH: the stored palette must land on <html>
-    // before the browser has anything to paint -- a script relocated below
-    // <body> must fail these order pins.
+    // before the browser has anything to paint. The bootstrap is external
+    // now, so the pin is the TAG's placement: the <script src> reference in
+    // <head>, above <body> -- a relocation below <body> must fail these.
     const headEnd = html.indexOf("</head>");
     const bodyStart = html.indexOf("<body");
     expect(headEnd).toBeGreaterThan(-1);
     expect(bodyStart).toBeGreaterThan(headEnd);
-    expect(html.indexOf(THEME_STORAGE_KEY)).toBeLessThan(headEnd);
-    expect(html.indexOf(CUSTOM_KEY)).toBeLessThan(headEnd);
-    expect(html.indexOf('setAttribute("data-theme"')).toBeLessThan(headEnd);
+    const tag = html.indexOf('src="theme-bootstrap.js"');
+    expect(tag).toBeGreaterThan(-1);
+    expect(tag).toBeLessThan(headEnd);
+    // And the page carries no inline script at all (the CSP contract).
+    expect(html).not.toMatch(/<script(?![^>]*\bsrc=)/);
   });
 });
 

@@ -90,7 +90,7 @@ describe("preview tab shell projection", () => {
     // The label itself is the styled node (styles.css: .workbench-tab.preview
     // .workbench-tab-label) and keeps its identity chrome.
     const label = wrappers()[1]!.querySelector(".workbench-tab-label") as HTMLElement;
-    expect(label.getAttribute("title")).toBe("a.ts");
+    expect(label.getAttribute("title")).toBe("/a.ts");
     expect(label.textContent).toBe("a.ts");
   });
 

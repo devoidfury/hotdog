@@ -542,7 +542,7 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
                 aria-controls={seated ? `wpanel-${t.id}` : undefined}
                 aria-selected={t.id === p.state.activeId ? "true" : "false"}
                 tabindex={t.id === p.state.activeId || !seated ? "0" : "-1"}
-                title={t.label}
+                title={t.kind === "file" ? t.id : t.label}
                 aria-label={isFiles ? t.label : undefined}
                 draggable={droppable ? true : undefined}
                 onDragstart={

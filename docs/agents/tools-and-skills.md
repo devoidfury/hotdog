@@ -75,8 +75,7 @@ Both render identically for the model: the WireFormat seam emits the hint as a s
 ### Background Terminals (`src/extensions/background-terminals/`)
 
 Long-lived processes (dev servers, watchers, builds) leave the synchronous
-`bash` tool and get their own lifecycle. Design rationale:
-`background-terminals-design.md` in the repo root.
+`bash` tool and get their own lifecycle.
 
 Three tools, one registry (inline plane; the registry is process state the
 three tools share across calls):

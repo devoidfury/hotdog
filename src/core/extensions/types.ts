@@ -277,6 +277,10 @@ export interface HookPayloads {
 
   "log": { level: string; message: string; metadata?: Record<string, unknown> };
 
+  // Mutable contributions to the webui frontend build; fired by the build at
+  // every build (boot + staleness rebuilds). See WebuiBuildPayload.
+  "webui:build": WebuiBuildPayload;
+
   "completion:request": {
     ctx: CompletionContext;
     timeoutMs?: number;
@@ -458,6 +462,24 @@ export interface ExtensionInfoPanel {
 export interface ToolsRegisterPayload {
   register(name: string, tool: Tool): void;
   getAll(): [string, Tool][];
+}
+
+/**
+ * Mutable contributions an extension adds to the webui frontend build.
+ * Fired at every build (boot + staleness rebuilds); handlers fill the arrays
+ * in place, mirroring how TOOLS_REGISTER handlers mutate their registry. A
+ * contribution whose file is missing or unreadable is dropped at collection
+ * with a warn log -- the build proceeds without it, the server is unaffected.
+ */
+export interface WebuiBuildPayload {
+  /** The webui extension's ui directory (absolute). */
+  uiDir: string;
+  /** Extra bundle entrypoints (absolute paths). Each is bundled alongside
+   *  the app and lands as its own /assets/<name>-<hash>.js chunk. */
+  entrypoints: string[];
+  /** Static asset contributions, served verbatim (no bundling) at
+   *  /assets/<path>. `file` is the source file on disk. */
+  assets: Array<{ path: string; file: string }>;
 }
 
 // Fired after all tools are registered.

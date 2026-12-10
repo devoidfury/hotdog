@@ -712,7 +712,7 @@ function onCopySessionId(sessionId: string): void {
 // dialog (theme-view.tsx): the swatch strip applies themes, the color inputs
 // preview live as inline custom properties on <html>, Save persists the
 // draft as a NEW custom theme, and custom swatches delete in two steps.
-// Boot applies the stored pref (init) after the index.html inline mirror
+// Boot applies the stored pref (init) after the theme-bootstrap.js mirror
 // already painted it. Zero wire throughout: themes are view state.
 
 const themeIdAtom = reactiveState<string>("");
@@ -1590,7 +1590,7 @@ async function init(): Promise<void> {
   const root = document.getElementById("app");
   if (!root) return;
   // Boot the stored palette onto <html> before the first render. The
-  // index.html inline script already did this pre-paint; this is the same
+  // theme-bootstrap.js script already did this pre-paint; this is the same
   // value re-applied with the registry's validation behind it.
   themeIdAtom(applyStoredTheme());
   sidebarPanel.restore();

@@ -14,7 +14,7 @@
 //    localStorage. Applying one = the data-theme tag PLUS the palette
 //    written as inline custom properties on <html> (inline always beats the
 //    stylesheet, so a custom look overrides without fighting the CSS).
-//    The index.html pre-paint script mirrors this so the FIRST paint already
+//    The theme-bootstrap.js pre-paint script mirrors this so the FIRST paint already
 //    shows a stored custom palette.
 //
 // A stored id nothing resolves to is garbage and falls back to the default,
@@ -315,7 +315,7 @@ export { LIGHT_SCHEME_THEME_ID };
 
 /** The light-scheme default for a visitor with NO stored key; dark, no
  *  matchMedia (older hosts, test runs), or a throwing query keep the
- *  default. index.html's inline pre-paint script mirrors this rule -- two
+ *  default. theme-bootstrap.js's pre-paint script mirrors this rule -- two
  *  sources of truth by necessity (the script cannot import the module), keep
  *  them in sync. */
 export function schemeThemeId(): string {
@@ -497,8 +497,8 @@ export function applyThemeId(id: string, root: ThemeRoot = document.documentElem
 }
 
 /** The boot line: load the stored preference and put it on documentElement.
- *  index.html carries a tiny inline mirror of this in <head> so the FIRST
- *  paint already shows the stored palette (no hotdog-then-custom flash);
+ *  theme-bootstrap.js carries a tiny mirror of this, referenced from <head> so
+ *  the FIRST paint already shows the stored palette (no hotdog-then-custom flash);
  *  this call is the same value re-applied once the module is up, so the two
  *  never disagree. Returns the applied id for the app's atom. */
 export function applyStoredTheme(storage?: DraftStorage, root?: ThemeRoot): string {

@@ -7723,7 +7723,7 @@ describe("workbench file tree (real app wiring)", () => {
     clearSent();
     el(".ft-file .ft-row-btn").click();
     await tick();
-    expect(tabLabels()).toEqual(["Files", "run.sh"]);
+    expect(tabLabels()).toEqual(["Files", "/rootA/run.sh"]);
     const readReq = sent<{ requestId: number; path: string; offset: number }>("readFile").pop()!;
     expect(readReq.path).toBe("/rootA/run.sh");
     expect(readReq.offset).toBe(0);
@@ -7749,7 +7749,7 @@ describe("workbench file tree (real app wiring)", () => {
     await tick();
     el('.ft-file .ft-row-btn').click();
     await tick();
-    expect(tabLabels()).toEqual(["Files", "run.sh"]);
+    expect(tabLabels()).toEqual(["Files", "/rootA/run.sh"]);
     expect(sent("readFile")).toHaveLength(0);
   });
 
@@ -8085,7 +8085,7 @@ describe("workbench preview tabs (real app wiring)", () => {
     const A = "/rootA/prev1.txt";
     await openTreeWithFiles([{ name: "prev1.txt", path: A }]);
     await clickRow(A);
-    expect(tabTitles()).toEqual(["Files", "prev1.txt"]);
+    expect(tabTitles()).toEqual(["Files", "/rootA/prev1.txt"]);
     expect(previewWrappers()).toHaveLength(1); // the italic state is on the wrapper
     expect(previewWrappers()[0]!.querySelector(`[id="wtab-${A}"]`)).toBeTruthy();
     const read = sent<{ requestId: number; path: string }>("readFile").pop()!;
@@ -8095,7 +8095,7 @@ describe("workbench preview tabs (real app wiring)", () => {
     clearSent();
     await dblClickRow(A); // the clicks re-activate the open preview; the dblclick flips
     expect(previewWrappers()).toHaveLength(0);
-    expect(tabTitles()).toEqual(["Files", "prev1.txt"]); // same seat, same identity
+    expect(tabTitles()).toEqual(["Files", "/rootA/prev1.txt"]); // same seat, same identity
     expect(sent("readFile")).toHaveLength(0); // promotion re-requests nothing
     expect(workbenchStore.get().tabs.find((t) => t.id === A)?.preview).toBe(false);
   });
@@ -8113,11 +8113,11 @@ describe("workbench preview tabs (real app wiring)", () => {
     expect(previewWrappers()).toHaveLength(0);
     await backToTree();
     await clickRow(B);
-    expect(tabTitles()).toEqual(["Files", "prev2a.txt", "prev2b.txt"]);
+    expect(tabTitles()).toEqual(["Files", "/rootA/prev2a.txt", "/rootA/prev2b.txt"]);
     expect(previewWrappers()).toHaveLength(1);
     expect(previewWrappers()[0]!.querySelector(`[id="wtab-${B}"]`)).toBeTruthy();
     // A is untouched: still open, still permanent, still beside the preview.
-    expect(tabTitles()).toContain("prev2a.txt");
+    expect(tabTitles()).toContain("/rootA/prev2a.txt");
   });
 
   it("OWNER sequence 2: click A, click B without promoting -- A is GONE, only B previews", async () => {
@@ -8127,7 +8127,7 @@ describe("workbench preview tabs (real app wiring)", () => {
     await clickRow(A);
     await backToTree();
     await clickRow(B);
-    expect(tabTitles()).toEqual(["Files", "prev3b.txt"]);
+    expect(tabTitles()).toEqual(["Files", "/rootA/prev3b.txt"]);
     expect(previewWrappers()).toHaveLength(1);
     expect(previewWrappers()[0]!.querySelector(`[id="wtab-${B}"]`)).toBeTruthy();
     expect(workbenchStore.get().tabs.some((t) => t.id === A)).toBe(false);
@@ -8153,7 +8153,7 @@ describe("workbench preview tabs (real app wiring)", () => {
     expect((el(".editor-code").textContent ?? "").replace(/\u00a0/g, "")).toBe("abc");
     expect(previewWrappers()).toHaveLength(0); // promoted by the edit itself
     expect(el(".workbench-dirty")).toBeTruthy();
-    expect(tabTitles()).toEqual(["Files", "prev4.txt"]); // same seat throughout
+    expect(tabTitles()).toEqual(["Files", "/rootA/prev4.txt"]); // same seat throughout
 
     // The undo stack rode the flip: Ctrl+Z replays the typing step.
     key(el(".editor-input"), "z", { ctrlKey: true });
@@ -8221,7 +8221,7 @@ describe("file links in the transcript (real app wiring)", () => {
     await tick();
     // Pane opened (it was collapsed), tab landed, read minted VERBATIM.
     expect(el("#workbench-panel")).toBeTruthy();
-    expect(els("#workbench-tabs [role=tab]").map((b) => b.getAttribute("title"))).toContain("app.sh");
+    expect(els("#workbench-tabs [role=tab]").map((b) => b.getAttribute("title"))).toContain("src/app.sh");
     const req = sent<{ path: string }>("readFile").pop()!;
     expect(req.path).toBe("src/app.sh");
   });
@@ -8241,7 +8241,7 @@ describe("file links in the transcript (real app wiring)", () => {
     expect(a.dispatchEvent({ type: "click" } as unknown as Event)).toBe(false);
     await tick();
     expect(el("#workbench-panel")).toBeTruthy();
-    expect(els("#workbench-tabs [role=tab]").map((b) => b.getAttribute("title"))).toContain("run.log");
+    expect(els("#workbench-tabs [role=tab]").map((b) => b.getAttribute("title"))).toContain("/rootA/logs/run.log");
     const req = sent<{ path: string }>("readFile").pop()!;
     expect(req.path).toBe("/rootA/logs/run.log");
   });
@@ -8952,8 +8952,8 @@ describe("workbench tab persistence (real app wiring)", () => {
     await openPane();
     expect(els("#workbench-tabs [role=tab]").map((b) => b.getAttribute("title"))).toEqual([
       "Files",
-      "reloaded.txt",
-      "vanished.txt",
+      "/rootA/reloaded.txt",
+      "/rootA/vanished.txt",
     ]);
     expect(els("#workbench-tabs [role=tab]").map((b) => b.getAttribute("aria-selected"))).toEqual([
       "false",
@@ -10397,7 +10397,7 @@ describe("workbench editor (real app wiring)", () => {
     // strip is open again, query intact, count re-derived against ITS
     // buffer.
     els("#workbench-tabs [role=tab]")
-      .find((b) => b.getAttribute("title") === FIND7_PATH.split("/").pop())!
+      .find((b) => b.getAttribute("title") === FIND7_PATH)!
       .click();
     await tick();
     expect(el(".editor-find")).toBeTruthy();

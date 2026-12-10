@@ -24,7 +24,7 @@ import {
   MAX_DIFF_LINES,
   type DiffLine,
 } from "@utils/diff.ts";
-import { IconChevron, TOOL_ICONS } from "../icons.tsx";
+import { IconChevron, IconExpand, TOOL_ICONS } from "../icons.tsx";
 import { copyText } from "../utils.ts";
 import type { ToolDisplayWire } from "@extensions/websocket/protocol.ts";
 
@@ -720,8 +720,10 @@ function Part({ view, state, index, onToggleBox, onUnfold }: PartProps): JsxChil
               type="button"
               className="tool-raw-toggle diff-expand"
               onClick={() => onUnfold(key)}
+              title={`expand remaining ${view.lines.length - MAX_INLINE_DIFF_LINES} lines`}
+              aria-label={`expand remaining ${view.lines.length - MAX_INLINE_DIFF_LINES} lines`}
             >
-              {`expand remaining ${view.lines.length - MAX_INLINE_DIFF_LINES} lines`}
+              <IconExpand />
             </button>
           ) : null}
           {/* Args-sourced writes: the size envelope rides under the body as
@@ -846,21 +848,31 @@ export function ToolBlock({ state, onShowFull, onToggleBox, onUnfold, onToggleEn
                 `\n\n… ${resultText.length - RESULT_PREVIEW_CHARS} more chars`
               : resultText}
           </pre>
-          {truncated && boxOpen ? (
-            <button type="button" className="tool-raw-toggle" onClick={onShowFull}>
-              show full result
-            </button>
-          ) : null}
-          {noFold ? null : (
-            <button
-              type="button"
-              className="tool-box-fold-toggle"
-              aria-expanded={boxOpen ? "true" : "false"}
-              aria-label={boxOpen ? "Collapse result" : "Expand result"}
-              onClick={() => onToggleBox("g", boxOpen)}
-            >
-              <IconChevron className="fold-chevron" />
-            </button>
+          {noFold && !(truncated && boxOpen) ? null : (
+            <div className="tool-result-foot">
+              {noFold ? null : (
+                <button
+                  type="button"
+                  className="tool-box-fold-toggle"
+                  aria-expanded={boxOpen ? "true" : "false"}
+                  aria-label={boxOpen ? "Collapse result" : "Expand result"}
+                  onClick={() => onToggleBox("g", boxOpen)}
+                >
+                  <IconChevron className="fold-chevron" />
+                </button>
+              )}
+              {truncated && boxOpen ? (
+                <button
+                  type="button"
+                  className="tool-box-load"
+                  title="expand further: load full result"
+                  aria-label="expand further: load full result"
+                  onClick={onShowFull}
+                >
+                  <IconExpand />
+                </button>
+              ) : null}
+            </div>
           )}
         </>
       )}

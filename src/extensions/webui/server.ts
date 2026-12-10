@@ -20,10 +20,13 @@ import { ExtensionError, formatError } from "@core/error.ts";
 import { ProfileManager, type ProfileDef } from "@core/config/index.ts";
 import { BunRequest } from "bun";
 
-// special bun import that transpiles and serves all linked assets,
-// see https://bun.com/docs/bundler/loaders.md
-import webuiFrontend from "./ui/index.html";
 import { syntaxChunkRoutes } from "./syntax-route.ts";
+import {
+  buildFrontend,
+  newestSourceMtime,
+  WEBUI_UI_DIR,
+} from "./frontend-build.ts";
+import { SECURITY_HEADERS } from "./security-headers.ts";
 
 interface WebuiWsData {
   url: string;
@@ -83,6 +86,11 @@ interface WebuiServerResult {
    * refusal is what the caller reports.
    */
   rebind(): Promise<WebuiRebindResult>;
+  /** Rebuild the frontend bundle now. The staleness path calls this when a
+   *  ui source is newer than the served bundle; tests and operators can force
+   *  it. Returns true when the new bundle is in service; false keeps serving
+   *  the last-good bundle and logs the failure. */
+  rebuildFrontend(): Promise<boolean>;
   /** Stop the listener and release everything this host registered process
    *  wide (live-config hooks, the audit surface, the auth sweep). Idempotent. */
   dispose(): void;
@@ -454,11 +462,93 @@ export async function createWebuiServer(
         | undefined)
     : undefined;
 
+  // ── Frontend bundle (Bun.build, not the HTML import) ─────────────────────
+  // Built once here -- fail closed: a broken checkout fails the boot instead
+  // of serving a broken page. Rebuilt on staleness at GET / (the HTML import
+  // this replaces live-served edits; a failed
+  // rebuild keeps the last-good bundle and logs.
+  let currentFrontend = await buildFrontend(core);
+  /** The mtime whose rebuild last failed: skip retries until it moves again
+   *  (a persistently broken tree logs once, not per request). */
+  let lastFailedMtime = 0;
+
+  async function rebuildFrontendBundle(): Promise<boolean> {
+    try {
+      currentFrontend = await buildFrontend(core);
+      lastFailedMtime = 0;
+      return true;
+    } catch (e: unknown) {
+      lastFailedMtime = newestSourceMtime(WEBUI_UI_DIR);
+      logger.error(
+        `[webui] frontend rebuild failed; serving the last-good bundle: ${formatError(e)}`,
+      );
+      return false;
+    }
+  }
+
+  /** GET / entry: rebuild first when a ui source is newer than the bundle. */
+  async function maybeRebuildFrontend(): Promise<void> {
+    const newest = newestSourceMtime(WEBUI_UI_DIR);
+    if (newest <= currentFrontend.builtAt) return;
+    if (newest === lastFailedMtime) return;
+    await rebuildFrontendBundle();
+  }
+
+  /** "nosniff everywhere served" for the webui's own data routes: stamp the
+   *  header onto whatever the route produced. solveService responses belong
+   *  to the web-search extension and are mounted as-is, never rewritten. */
+  async function withNosniff(res: Response | Promise<Response>): Promise<Response | undefined> {
+    const r = await res;
+    if (r === undefined) return undefined;
+    if (r.headers.has("X-Content-Type-Options")) return r;
+    const headers = new Headers(r.headers);
+    headers.set("X-Content-Type-Options", "nosniff");
+    return new Response(r.body, { status: r.status, statusText: r.statusText, headers });
+  }
+
+  const notFound = (): Response => new Response("Not found", { status: 404 });
+
+  /** GET/HEAD /: the built page. no-cache -- it is the entry point that
+   *  points at the content-hashed assets, and a rebuild regenerates it. */
+  const pageRoute = async (req: Request): Promise<Response> => {
+    if (req.method !== "GET" && req.method !== "HEAD") return notFound();
+    await maybeRebuildFrontend();
+    const headers = new Headers(SECURITY_HEADERS);
+    headers.set("Content-Type", "text/html; charset=utf-8");
+    headers.set("Cache-Control", "no-cache");
+    const html = currentFrontend.html;
+    if (req.method === "HEAD") {
+      headers.set("Content-Length", String(new Blob([html]).size));
+      return new Response(null, { status: 200, headers });
+    }
+    return new Response(html, { status: 200, headers });
+  };
+
+  /** GET/HEAD /assets/*: a built chunk or contributed asset. Content-hashed
+   *  names ride immutable caching; an unknown name is the plain 404. */
+  const assetRoute = (req: Request): Response => {
+    if (req.method !== "GET" && req.method !== "HEAD") return notFound();
+    const asset = currentFrontend.assets.get(new URL(req.url).pathname);
+    if (asset === undefined) return notFound();
+    const headers = new Headers(SECURITY_HEADERS);
+    headers.set("Content-Type", asset.contentType);
+    headers.set("Cache-Control", asset.cacheControl);
+    if (req.method === "HEAD") {
+      const size = typeof asset.bytes === "string" ? new Blob([asset.bytes]).size : asset.bytes.byteLength;
+      headers.set("Content-Length", String(size));
+      return new Response(null, { status: 200, headers });
+    }
+    // A Buffer/Uint8Array is a valid runtime body; the TS 5.7 Uint8Array
+    // generic does not line up with BodyInit structurally, hence the cast.
+    return new Response(asset.bytes as BodyInit, { status: 200, headers });
+  };
+
   const serveOn = (servePort: number | undefined, bound: number) => Bun.serve<WebuiWsData>({
     port: servePort,
     hostname: effectiveHost,
     routes: {
-      "/": webuiFrontend,
+      "/": pageRoute,
+      "/assets/*": assetRoute,
       ...(solveService?.routes ?? {}),
 
       // Lazy tokenizer chunks (GET/HEAD /syntax/<slug>.js) for the webui
@@ -467,22 +557,22 @@ export async function createWebuiServer(
       ...syntaxChunkRoutes(),
 
       // Raw JSONL log download for the sidebar's Export (see exportSessionLog).
-      "/export/*": exportSessionLog,
+      "/export/*": (req: Request) => withNosniff(exportSessionLog(req)),
 
       // Workspace file download for the file-tree menu (see downloadWorkspaceFile).
-      "/download/*": downloadWorkspaceFile,
+      "/download/*": (req: Request) => withNosniff(downloadWorkspaceFile(req)),
 
       // Workspace file upload for the file-tree menu (see uploadWorkspaceFile).
-      "/upload/*": uploadWorkspaceFile,
+      "/upload/*": (req: Request) => withNosniff(uploadWorkspaceFile(req)),
 
-      "/verify": async function (req: BunRequest) {
+      "/verify": async function (req: BunRequest): Promise<Response | undefined> {
         const token = req.headers.get("x-hotdog-token");
         // Through the facade: a policy rebuilt after a config write is what the
         // NEXT /verify answers with, no restart and no re-wiring.
         const valid = token ? authRef.validateToken(token) : false;
-        return valid
-          ? Response.json({ valid })
-          : Response.json({ valid }, { status: 401 });
+        return withNosniff(
+          valid ? Response.json({ valid }) : Response.json({ valid }, { status: 401 }),
+        );
       },
 
       "/ws": async function (req: BunRequest) {
@@ -530,10 +620,10 @@ export async function createWebuiServer(
         // first-x-forwarded-for fallback can no longer be steered.
         attachSocketPeerIp(req, server.requestIP(req)?.address);
         const loginResp = await authRef.loginHandler(req);
-        return loginResp;
+        return withNosniff(loginResp);
       }
 
-      return new Response("Not found", { status: 404 });
+      return withNosniff(new Response("Not found", { status: 404 }));
     },
 
     websocket: {
@@ -804,6 +894,7 @@ export async function createWebuiServer(
     wsServer,
     authMiddleware: authRef,
     rebind,
+    rebuildFrontend: rebuildFrontendBundle,
     dispose,
   };
 }

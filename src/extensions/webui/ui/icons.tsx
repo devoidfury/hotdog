@@ -345,6 +345,17 @@ export function IconChevron({ className }: { className?: string }): JsxChild {
   );
 }
 
+/** The unfold affordance: diagonal arrows at opposite corners -- the
+ *  maximize glyph people read as "expand" without guessing a chevron's
+ *  direction. Used by the tool block's remaining-lines button. */
+export function IconExpand({ className }: { className?: string }): JsxChild {
+  return (
+    <Glyph size={14} strokeWidth={2} className={className}>
+      <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+    </Glyph>
+  );
+}
+
 /** Row status badge shapes (the sidebar's 5-token glyph set; a token with
  *  no entry renders as text -- the caller's fallback in sessions.tsx). */
 const ROW_STATUS_SHAPES: Record<string, JsxChild> = {

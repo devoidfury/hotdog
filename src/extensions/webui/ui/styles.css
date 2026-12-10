@@ -2652,30 +2652,51 @@ body.logs-resizing .sidebar-header-resize {
         color 0.15s var(--ease-out);
 }
 
-/* The result box's foot toggle: the .user-fold-toggle grammar -- a
-   full-width chevron row of its own; hover/focus swaps the band's ink to
-   the box's foreground with an accent glyph. */
-.tool-box-fold-toggle {
-    display: block;
-    width: 100%;
-    border: none;
+/* The result box's foot: one seamless icon cluster at the right edge.
+   Folded it holds a single expand chevron; unfolded with more left it
+   splits into [ collapse | expand-further ], the second of which does
+   the load. Same footprint either way, so the seat never jumps. */
+.tool-result-foot {
+    display: flex;
+    justify-content: flex-end;
+    align-items: stretch;
+    margin: 4px 8px 6px;
+}
+
+.tool-result-foot > button {
+    border: 1px solid var(--border);
     background: none;
-    padding: 4px;
-    margin: 0;
     color: var(--text-muted);
-    line-height: 0;
+    padding: 3px 8px;
+    margin: 0;
     cursor: pointer;
+    display: flex;
+    align-items: center;
+    line-height: 0;
     transition: background 0.15s, color 0.15s;
 }
 
-.tool-box-fold-toggle:hover,
-.tool-box-fold-toggle:focus-visible {
-    background: var(--text-primary);
-    color: var(--accent);
+.tool-result-foot > button + button {
+    /* the neighbour's right border is the hairline divider */
+    border-left: none;
 }
 
-.tool-box-fold-toggle .fold-chevron {
-    margin-left: 0;
+.tool-result-foot > button:first-child {
+    border-radius: 6px 0 0 6px;
+}
+
+.tool-result-foot > button:last-child {
+    border-radius: 0 6px 6px 0;
+}
+
+.tool-result-foot > button:only-child {
+    border-radius: 6px;
+}
+
+.tool-result-foot > button:hover,
+.tool-result-foot > button:focus-visible {
+    background: var(--text-primary);
+    color: var(--accent);
 }
 
 .tool-result-box.tool-result-error .tool-box-fold-toggle {
@@ -2987,6 +3008,18 @@ body.logs-resizing .sidebar-header-resize {
 
 .diff-expand {
     margin: 6px 8px 8px;
+    /* Icon seat, right-aligned: the maximize glyph carries the affordance,
+       the count lives in the title/aria-label, so the row stays quiet. */
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding: 2px 4px;
+}
+
+.diff-expand:hover {
+    /* the inherited text-toggle underline would draw through the glyph */
+    text-decoration: none;
 }
 
 /* CODE part: the whole command, unfolded, wrapping long lines -- typographic

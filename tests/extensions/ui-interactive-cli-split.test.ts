@@ -26,7 +26,7 @@ import { CliOutputSink, STREAM_RETRY_MARKER } from "@utils/cli/cli.ts";
 import { applyFinalResponse, ColorPalette, dark_palette, light_palette, monochrome_palette } from "@utils/cli/colors.ts";
 import { OUTPUT_EVENT, type OutputEvent } from "@core/context/output.ts";
 import { GridTerminal, FakeClock, MemoryKeySource } from "@utils/cli/renderer/index.ts";
-import type { SignalHost } from "@utils/cli/renderer/index.ts";
+import type { SignalHost, TeardownSignal } from "@utils/cli/renderer/index.ts";
 import extensionMeta from "@extensions/ui-interactive-cli/extension.json" with { type: "json" };
 
 describe("kill-switch config (DEFAULT split)", () => {
@@ -88,11 +88,11 @@ describe("readline capture proxy", () => {
   });
 });
 
-/** SignalHost double: records the separate SIGTERM/SIGHUP handlers + exits. */
+/** SignalHost double: records the separate per-signal handlers + exits. */
 class FakeSignalHost implements SignalHost {
-  handlers: { SIGTERM: (() => void)[]; SIGHUP: (() => void)[] } = { SIGTERM: [], SIGHUP: [] };
+  handlers: Record<TeardownSignal, (() => void)[]> = { SIGTERM: [], SIGHUP: [], SIGQUIT: [] };
   exits: number[] = [];
-  on(signal: "SIGTERM" | "SIGHUP", cb: () => void): () => void {
+  on(signal: TeardownSignal, cb: () => void): () => void {
     this.handlers[signal].push(cb);
     return () => {
       this.handlers[signal] = this.handlers[signal].filter((h) => h !== cb);

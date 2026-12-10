@@ -33,7 +33,7 @@ import { StdinBuffer } from "@utils/cli/renderer/stdin-buffer.ts";
 import { visibleWidth, wrapToWidth } from "@utils/cli/renderer/width.ts";
 import { EditorView, type EditorEvent } from "@utils/cli/renderer/editor-view.ts";
 import type { Completion } from "@utils/cli/renderer/popup.ts";
-import type { Clock, KeySource, SignalHost, Terminal } from "@utils/cli/renderer/seams.ts";
+import type { Clock, KeySource, SignalHost, TeardownSignal, Terminal } from "@utils/cli/renderer/seams.ts";
 
 /**
  * Mount rule (default-on since the flip): the renderer
@@ -106,7 +106,7 @@ export function rendererMountPosture(
 
 /** SignalHost seam over the real process (TeardownGuard step 7 removes). */
 export const processSignalHost: SignalHost = {
-  on(signal: "SIGTERM" | "SIGHUP", cb: () => void): () => void {
+  on(signal: TeardownSignal, cb: () => void): () => void {
     process.on(signal, cb);
     return () => void process.off(signal, cb);
   },

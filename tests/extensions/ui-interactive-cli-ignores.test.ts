@@ -14,14 +14,14 @@ import { GridTerminal, FakeClock, MemoryKeySource } from "@utils/cli/renderer/in
 import { runInteractiveSession } from "@extensions/ui-interactive-cli/index.ts";
 import { buildEditorCompleter, buildReadlineCompleter } from "@extensions/ui-interactive-cli/completions.ts";
 import type { CompletionContext } from "@core/completion.ts";
-import type { SignalHost } from "@utils/cli/renderer/seams.ts";
+import type { SignalHost, TeardownSignal } from "@utils/cli/renderer/seams.ts";
 
 const TMP = mkdtempSync(join(TMP_PARENT, "hotdog-cli-ignores-"));
 
 class FakeSignalHost implements SignalHost {
-  handlers: { SIGTERM: (() => void)[]; SIGHUP: (() => void)[] } = { SIGTERM: [], SIGHUP: [] };
+  handlers: Record<TeardownSignal, (() => void)[]> = { SIGTERM: [], SIGHUP: [], SIGQUIT: [] };
   exits: number[] = [];
-  on(signal: "SIGTERM" | "SIGHUP", cb: () => void): () => void {
+  on(signal: TeardownSignal, cb: () => void): () => void {
     this.handlers[signal].push(cb);
     return () => {
       this.handlers[signal] = this.handlers[signal].filter((h) => h !== cb);

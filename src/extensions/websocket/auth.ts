@@ -304,6 +304,39 @@ export function assertTrustedProxy(trustedProxy?: string): TrustedProxy | null {
  *  back to "trust nothing" would lie about the throttle), and at runtime the
  *  webui prepare hook builds the candidate instance BEFORE the store swap, so
  *  the same throw refuses the write instead of killing a live server. */
+/**
+ * Stream-read a request body against a hard byte ceiling. Pulls the body chunk
+ * by chunk (the uploadPayload shape -- handlers-files.ts: count while
+ * streaming, refuse past the ceiling) and stops the instant the running total
+ * passes maxBytes, cancelling the reader so an unauthenticated chunked flood is
+ * refused after ~maxBytes instead of being buffered whole. Returns the decoded
+ * text, or null when the body is over the ceiling. The decoder streams, so a
+ * multi-byte sequence split across chunks is never corrupted (the StdinBuffer
+ * lesson, renderer seams.ts).
+ */
+async function readBodyCapped(req: Request, maxBytes: number): Promise<string | null> {
+  if (req.body === null) return "";
+  const reader = req.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value === undefined || value.byteLength === 0) continue;
+    bytes += value.byteLength;
+    if (bytes > maxBytes) {
+      // Over the ceiling: abort the stream (stop the client sending) and let
+      // the caller refuse; the partial text is dropped. The cancel rejection is
+      // a documented no-op -- once we are refusing, there is nobody to tell.
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+  return text + decoder.decode();
+}
+
 function buildAuth(
   { validateApiKey, tokenTtlMin = 1440, trustedProxy }: AuthPolicy,
   state: AuthState,
@@ -373,9 +406,11 @@ function buildAuth(
 
     let response: Response;
     try {
-      const text = await req.text();
-      // Chunked bodies arrive without a content-length; catch them here.
-      if (text.length > MAX_LOGIN_BODY_BYTES) {
+      // Chunked bodies arrive without a content-length, so the declared-size
+      // fast path above cannot see them: stream-read under the same cap and
+      // refuse at ~cap bytes instead of buffering the whole body first.
+      const text = await readBodyCapped(req, MAX_LOGIN_BODY_BYTES);
+      if (text === null) {
         return Response.json({ error: "Request body too large" }, { status: 413 });
       }
       const body = JSON.parse(text) as { apiKey?: string };

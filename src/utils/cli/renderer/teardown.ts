@@ -74,9 +74,10 @@ export class TeardownGuard {
   }
 
   /**
-   * Separate SIGTERM/SIGHUP handlers: Bun delivers no signal name to a shared
-   * handler, so one function registered for both cannot pick its exit code
-   * (minicode TERMINAL_CONTRACT precedent).
+   * Separate handler per signal: Bun delivers no signal name to a shared
+   * handler, so one function registered for several cannot pick its exit code
+   * (minicode TERMINAL_CONTRACT precedent). Each runs the guard, then exits
+   * 128+signo -- the shell convention for death-by-signal.
    */
   installSignals(host: SignalHost): void {
     const term = (): void => {
@@ -87,7 +88,13 @@ export class TeardownGuard {
       this.run();
       host.exit(128 + 12);
     };
-    this.signalOffs.push(host.on("SIGTERM", term), host.on("SIGHUP", hup));
+    // Ctrl-\ : default death fires no "exit" event, so the last-chance
+    // process.on("exit") guard cannot catch it -- teardown happens here.
+    const quit = (): void => {
+      this.run();
+      host.exit(128 + 3);
+    };
+    this.signalOffs.push(host.on("SIGTERM", term), host.on("SIGHUP", hup), host.on("SIGQUIT", quit));
   }
 
   run(): void {

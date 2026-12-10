@@ -166,22 +166,40 @@ describe("createAuthMiddleware", () => {
       }
     });
 
-    it("rejects an oversize stream body (no Content-Length) via the text-length check", async () => {
-      const payload = JSON.stringify({ apiKey: "x".repeat(20_000) });
+    it("rejects a chunked oversize body (no Content-Length) without reading it whole", async () => {
+      // An oversize chunked body far past the cap, delivered on demand in
+      // many chunks. The capped reader must stop pulling at ~MAX_LOGIN_BODY_BYTES
+      // (8192) and refuse -- it must NOT drain the whole body into memory.
+      // Production is counted in pull(), so `pulled` is exactly what the
+      // handler asked the stream for.
+      const CHUNK = 4096;
+      const TOTAL = 1024 * 1024; // 1 MiB, ~128x the cap
+      let pulled = 0;
+      let sent = 0;
       const stream = new ReadableStream<Uint8Array>({
-        start(c) {
-          c.enqueue(new TextEncoder().encode(payload));
-          c.close();
+        pull(c) {
+          if (sent >= TOTAL) {
+            c.close();
+            return;
+          }
+          const n = Math.min(CHUNK, TOTAL - sent);
+          pulled += n;
+          sent += n;
+          c.enqueue(new Uint8Array(n).fill(0x61));
         },
       });
       const req = new Request("http://localhost/login", { method: "POST", body: stream });
-      // Bun sets no content-length for stream bodies, so the guard that
-      // fires here must be the post-read text-length check.
+      // Bun sets no content-length for stream bodies, so the declared-size
+      // fast path cannot fire; the streaming cap is the only guard.
       expect(req.headers.get("content-length")).toBeNull();
 
       const res = await middleware.loginHandler(req);
       expect(res.status).toBe(413);
       expect(((await res.json()) as { error?: string }).error).toBe("Request body too large");
+      // Boundedness: only a couple of chunks past the 8192 cap were pulled --
+      // a small fraction of the 1 MiB body, never all of it.
+      expect(pulled).toBeLessThanOrEqual(8192 + 2 * CHUNK);
+      expect(pulled).toBeLessThan(TOTAL / 2);
     });
 
     it("small-but-invalid JSON still draws 400, not 413", async () => {

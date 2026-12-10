@@ -35,9 +35,15 @@ export interface KeySource {
   onData(cb: (chunk: KeyChunk) => void): () => void;
 }
 
+/** Signals the renderer tears down on. Each one's default action is process
+ *  death WITHOUT an "exit" event, so each needs a handler that runs the guard
+ *  and then exits 128+signo. SIGTSTP is deliberately absent: on suspend the
+ *  process lives and resumes, so tearing the terminal down first is wrong. */
+export type TeardownSignal = "SIGTERM" | "SIGHUP" | "SIGQUIT";
+
 /** The slice of process the TeardownGuard needs; tests inject a fake so signal wiring is observable. */
 export interface SignalHost {
   /** Registers a handler; returns an unsubscribe fn (step 7: default behavior resumes). */
-  on(signal: "SIGTERM" | "SIGHUP", cb: () => void): () => void;
+  on(signal: TeardownSignal, cb: () => void): () => void;
   exit(code: number): void;
 }

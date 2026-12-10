@@ -8,14 +8,14 @@ import { GridTerminal } from "@utils/cli/renderer/grid.ts";
 import { FakeClock } from "@utils/cli/renderer/fake-clock.ts";
 import { RendererCore } from "@utils/cli/renderer/commit.ts";
 import { TeardownGuard, TerminalModes, type TeardownDeps } from "@utils/cli/renderer/teardown.ts";
-import type { SignalHost } from "@utils/cli/renderer/seams.ts";
+import type { SignalHost, TeardownSignal } from "@utils/cli/renderer/seams.ts";
 
 class FakeSignalHost implements SignalHost {
   readonly handlers = new Map<string, (() => void)[]>();
   readonly exits: number[] = [];
   readonly removed: string[] = [];
 
-  on(signal: "SIGTERM" | "SIGHUP", cb: () => void): () => void {
+  on(signal: TeardownSignal, cb: () => void): () => void {
     const list = this.handlers.get(signal) ?? [];
     list.push(cb);
     this.handlers.set(signal, list);
@@ -32,7 +32,7 @@ class FakeSignalHost implements SignalHost {
     this.exits.push(code);
   }
 
-  fire(signal: "SIGTERM" | "SIGHUP"): void {
+  fire(signal: TeardownSignal): void {
     for (const cb of [...(this.handlers.get(signal) ?? [])]) cb();
   }
 }
@@ -171,7 +171,31 @@ describe("signal handling (Bun nameless-signal caveat)", () => {
     b.guard.installSignals(hostB);
     hostB.fire("SIGHUP");
     expect(hostB.exits).toEqual([128 + 12]);
-    expect(hostB.removed).toEqual(["SIGTERM", "SIGHUP"]); // step 7: default behavior resumes
+    expect(hostB.removed).toEqual(["SIGTERM", "SIGHUP", "SIGQUIT"]); // step 7: default behavior resumes
     expect(hostB.handlers.get("SIGTERM")!.length).toBe(0);
+  });
+
+  // The teardown.test.ts harness is in-process (GridTerminal + FakeSignalHost,
+  // no PTY and no child renderer), so this pins the installSignals seam
+  // directly: a SIGQUIT must register its own handler, run the full guard, and
+  // exit 128+3. Default SIGQUIT death fires no "exit" event, so the
+  // process.on("exit") last-chance guard cannot cover it -- this handler is
+  // the only teardown that runs (verified end-to-end against a real child in
+  // the report).
+  it("SIGQUIT runs the full teardown (modes unwound) and exits 131", () => {
+    const c = live(8);
+    const hostC = new FakeSignalHost();
+    c.guard.installSignals(hostC);
+    expect(hostC.handlers.get("SIGQUIT")!.length).toBe(1);
+    expect(hostC.handlers.get("SIGQUIT")![0]).not.toBe(hostC.handlers.get("SIGTERM")![0]);
+
+    hostC.fire("SIGQUIT");
+    expect(c.guard.fired).toBe(true);
+    expect(hostC.exits).toEqual([128 + 3]); // 131
+    // Terminal restore observable the way the step-order tests observe it:
+    // the Grid mode log carries the unwind (raw off, paste off, cursor back).
+    expect(c.t.grid.modeLog).toContain("raw:off");
+    expect(c.t.grid.modeLog).toContain("?2004l");
+    expect(c.t.grid.modeLog).toContain("?25h");
   });
 });

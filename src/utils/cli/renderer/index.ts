@@ -1,7 +1,7 @@
 // Self-contained CLI renderer core. Wired into the interactive CLI by the
 // split-mode bridge (src/extensions/ui-interactive-cli/split-bridge.ts).
 
-export type { Clock, KeyChunk, KeySource, SignalHost, Terminal } from "./seams.ts";
+export type { Clock, KeyChunk, KeySource, SignalHost, TeardownSignal, Terminal } from "./seams.ts";
 export { ProcessTerminal, StdinKeySource } from "./terminal.ts";
 export { SystemClock } from "./clock.ts";
 export { FakeClock } from "./fake-clock.ts";

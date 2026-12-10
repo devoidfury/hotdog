@@ -90,9 +90,11 @@ describe("WorkflowSubmitTool.execute: happy path", () => {
     const dir = freshDir();
     const r = await tool().execute({ filename: "out.md", content: "hello" }, ctxFor(dir));
     expect(r.isOk()).toBe(true);
-    expect(r.output).toContain(join(dir, "out.md"));
+    expect(r.output).toContain(join(realpathSync(dir), "out.md"));
     expect(r.output).toContain("5 bytes");
-    expect(r.metadata?.get("path")).toBe(join(dir, "out.md"));
+    // The tool jails via realpath (submit-tool.ts), so the reported path is
+    // the resolved one; on macOS tmpdir is a symlink (/var -> /private/var).
+    expect(r.metadata?.get("path")).toBe(join(realpathSync(dir), "out.md"));
     expect(r.metadata?.get("bytes")).toBe("5");
     expect(readFileSync(join(dir, "out.md"), "utf-8")).toBe("hello");
   });

@@ -4325,7 +4325,7 @@ body.workbench-resizing {
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    margin-bottom: 6px;
+    margin-bottom: 2px;
     /* Sticky seat: Refresh + the dock pin stay reachable while the list
        scrolls under. One rule covers BOTH scrollers -- #workbench-body in
        the tab shape, .workbench-tree-col when the tree is docked (the
@@ -4342,6 +4342,9 @@ body.workbench-resizing {
        IS a pane header, not body content); the background covers it, so it
        doubles as the opaque seat the scroller's zero top-padding needs. */
     padding-top: 4px;
+    /* Same opaque seat below the buttons: the band the list scrolls under
+       stays panel-colored, not see-through. */
+    padding-bottom: 4px;
 }
 
 .ft-header-label {

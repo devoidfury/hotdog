@@ -3952,10 +3952,12 @@ body.logs-resizing .sidebar-header-resize {
     flex-direction: column;
     min-height: 0;
     overflow-y: auto;
-    /* Rides up at the top like the SESSIONS header band (4px -- the column
-       header IS a pane header, not body content); side rails 6px; the
+    /* Top is ZERO so the sticky .ft-header background reaches the very top
+       of the column (a column padding-top leaves a see-through band above
+       the pinned header); the 4px ride-up lives in .ft-header's own
+       padding-top, which its background covers. Side rails 6px; the
        column's right border keeps the dock seam (deliberate: it stays). */
-    padding: 4px 6px 12px;
+    padding: 0 6px 12px;
     border-right: 1px solid var(--border);
 }
 
@@ -4324,6 +4326,22 @@ body.workbench-resizing {
     justify-content: space-between;
     gap: 8px;
     margin-bottom: 6px;
+    /* Sticky seat: Refresh + the dock pin stay reachable while the list
+       scrolls under. One rule covers BOTH scrollers -- #workbench-body in
+       the tab shape, .workbench-tree-col when the tree is docked (the
+       pin button rides along in the column) -- because no ancestor
+       between here and either scroller carries overflow or a transform.
+       Opaque panel background: rows are transparent and would show
+       through; z-index keeps the header above them (the row context menu
+       is an app-root overlay at z-index 9999, never under it). */
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--bg-surface-2);
+    /* Rides up at the top like the SESSIONS header band (the column header
+       IS a pane header, not body content); the background covers it, so it
+       doubles as the opaque seat the scroller's zero top-padding needs. */
+    padding-top: 4px;
 }
 
 .ft-header-label {

@@ -217,6 +217,99 @@ describe("transcript commit", () => {
   });
 });
 
+describe("live text correction (assistant_text_replaced)", () => {
+  // A marker assembled in source so this fixture is not itself a live
+  // marker for the harness's argument scanner (the extension's own test
+  // discipline: notes-store-text-replaced.test.ts concatenates too).
+  const MARK = (key: string): string => "[-unpack-[" + key + "]-unpack-]";
+
+  it("replaces the open streaming row with the corrected text's last line", () => {
+    const { bridge, term, clock } = makeBridge();
+    bridge.mount();
+    const raw = "Say " + MARK("greeting") + " now";
+    bridge.commitText(raw);
+    clock.runAll();
+    // The streaming row lives in the CORE frame (the grid's screen), not the
+    // readline capture; the raw marker rides it until the correction lands.
+    const screen = (): string => term.grid.snapshot().screen.join("\n");
+    expect(screen()).toContain(raw);
+
+    expect(bridge.replaceStreamingText("Say hello there now")).toBe(true);
+    clock.runAll();
+
+    const after = screen();
+    expect(after).toContain("Say hello there now");
+    expect(after).not.toContain("[-unpack-[");
+  });
+
+  it("the corrected row commits through the ordinary terminator flush", () => {
+    const { bridge, term, clock } = makeBridge();
+    bridge.mount();
+    bridge.commitText("line one\nSay " + MARK("greeting") + " now");
+    expect(bridge.replaceStreamingText("Say hello there now")).toBe(true);
+    // The sink's pending separator terminates the row (as it would after a
+    // plain stream): the COMMITTED bytes are the corrected ones.
+    bridge.commitText("\n");
+    clock.runAll();
+
+    const all = [...term.grid.snapshot().scrollback, ...term.grid.snapshot().screen].join("\n");
+    expect(all).toContain("line one");
+    expect(all).toContain("Say hello there now");
+    expect(all).not.toContain("[-unpack-[");
+  });
+
+  it("no open row: a no-op, never an append (committed scrollback stays raw)", () => {
+    const { bridge, term, clock } = makeBridge();
+    bridge.mount();
+    bridge.commitText("done\n");
+    clock.runAll();
+    const before = bridge.transcriptLog.join("\n");
+
+    expect(bridge.replaceStreamingText("done expanded")).toBe(false);
+    clock.runAll();
+
+    // Nothing appended, nothing retracted: the write-once ceiling holds.
+    expect(bridge.transcriptLog.join("\n")).toBe(before);
+    const all = [...term.grid.snapshot().scrollback, ...term.grid.snapshot().screen].join("\n");
+    expect(all).toContain("done");
+    expect(all).not.toContain("done expanded");
+  });
+
+  it("a correction identical to the open row changes nothing", () => {
+    const { bridge } = makeBridge();
+    bridge.mount();
+    bridge.commitText("plain row");
+    expect(bridge.replaceStreamingText("plain row")).toBe(false);
+  });
+
+  it("a corrected value with newlines lands as its LAST line (documented ceiling)", () => {
+    const { bridge, term, clock } = makeBridge();
+    bridge.mount();
+    bridge.commitText("x " + MARK("k"));
+    expect(bridge.replaceStreamingText("x a\nb")).toBe(true);
+    clock.runAll();
+    // The frame row is the corrected tail; the log, replay, and webui carry
+    // the full corrected text.
+    const screen = term.grid.snapshot().screen;
+    expect(screen.some((r) => r.trim() === "b")).toBe(true);
+    expect(screen.join("\n")).not.toContain("[-unpack-[");
+    expect(screen.join("\n")).not.toContain("x a");
+  });
+
+  it("the chrome routes the event to the bridge (the wiring that was missing)", async () => {
+    const rig = makeSessionRig();
+    await rig.done;
+    rig.bridge.commitText("Say " + MARK("greeting") + " now");
+    rig.settle();
+
+    rig.emitEvent({ type: OUTPUT_EVENT.ASSISTANT_TEXT_REPLACED, content: "Say hello there now" });
+
+    const rows = rig.screenRows().join("\n");
+    expect(rows).toContain("Say hello there now");
+    expect(rows).not.toContain("[-unpack-[");
+  });
+});
+
 describe("arbiter on a mid-frame stderr write", () => {
   it("lands the diagnostic as a clean permanent row, no fragment in the frame", () => {
     const { bridge, term, clock } = makeBridge();

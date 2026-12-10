@@ -1400,12 +1400,12 @@ Env gate for the codemode `exec` tool (the argv-only program spawn; see the exte
 
 ### `notesStore`
 
-[Notes Store](../src/experimental/notes-store) -- **Experimental**: not loaded by default; add `@experimental` to `extensionPaths` (keeping `@extensions` too -- the setting replaces the default). An in-session key-value store for the model (`note`/`recall`/`notes` tools plus the `/notes` command), with a `$N$(key)$N$` expansion lever that rewrites markers in model output against the session's store. The caps are code constants, not config keys -- see the extension README.
+[Notes Store](../src/experimental/notes-store) -- **Experimental**: not loaded by default; add `@experimental` to `extensionPaths` (keeping `@extensions` too -- the setting replaces the default). An in-session key-value store for the model (`note`/`recall`/`notes` tools plus the `/notes` command), with an expansion lever that rewrites `[-unpack-[key]-unpack-]` markers in model output against the session's store. The caps are code constants, not config keys -- see the extension README.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `enabled` | `boolean` | `true` | Whether the extension is active: the tools, the `/notes` command, and the lever together. `false` turns the whole extension off (nothing registers). Owner-added toggle (2026-12-10): the `@experimental` tier stays the outer opt-in; this is an opt-out. |
-| `expansionEnabled` | `boolean` | `true` | The `$N$` expansion lever and its `note`/`recall` tool-description guidance. `false` leaves markers literal in model output -- no expansion, no refusal -- and the descriptions never teach the lever. Owner-added (2026-12-10), opt-out like `enabled`. |
+| `expansionEnabled` | `boolean` | `true` | The expansion lever and its `note`/`recall` tool-description guidance. `false` leaves markers literal in model output -- no expansion, no warning -- and the descriptions never teach the lever. Owner-added (2026-12-10), opt-out like `enabled`. |
 
 ```json
 { "notesStore": { "expansionEnabled": false } }

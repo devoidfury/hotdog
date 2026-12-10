@@ -559,7 +559,7 @@ describe("content routing into the message list", () => {
     ws.fireMessage({ type: "sessionCreated", sessionId: "s1" });
     chat.setSession("s1");
 
-    ws.fireMessage({ type: "streamingChunk", sessionId: "s1", content: "Say $N$(greeting)$N$ now." });
+    ws.fireMessage({ type: "streamingChunk", sessionId: "s1", content: "Say [-unpack-[greeting]-unpack-] now." });
     ws.fireMessage({ type: "assistantTextReplaced", sessionId: "s1", content: "Say hello there now." });
 
     // The dispatch lands on message-list: one row, corrected bytes.

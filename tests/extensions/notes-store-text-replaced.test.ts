@@ -1,8 +1,9 @@
-// notes-store $N$ lever: the live text-correction emit conditions. The lever
-// mutates response.fullText AFTER the stream emitted the raw markers, so the
-// hook emits `assistant_text_replaced` (the final text) exactly when the
-// scanner actually changed the text -- live UIs replace the streamed body,
-// the copy source, with it. Same fixture discipline as notes-store-expand
+// notes-store expansion lever: the live text-correction emit conditions.
+// With log retention the hook does NOT rewrite response.fullText -- the
+// persisted text keeps the raw marker -- so it emits
+// `assistant_text_replaced` (the expanded text) exactly when the scanner
+// actually changed the text; live UIs replace the streamed body, the copy
+// source, with it. Same fixture discipline as notes-store-expand
 // .test.ts: HOTDOG_DATA_DIR pinned to a fresh temp dir, the real PROVIDER
 //_RESPONSE hook driven directly, no core double, no mock.module.
 
@@ -33,9 +34,9 @@ afterAll(() => {
   rmSync(dataRoot, { recursive: true, force: true });
 });
 
-/** Build a marker literally: `$N$(key)$N$`. */
+/** Build a marker literally: `[-unpack-[key]-unpack-]`. */
 function marker(key: string): string {
-  return "$N$(" + key + ")$N$";
+  return "[-unpack-[" + key + "]-unpack-]";
 }
 
 function streamResult(opts: { fullText?: string; toolArgs?: string[] } = {}): StreamResult {
@@ -102,7 +103,7 @@ describe("assistant_text_replaced -- the event name is registered", () => {
 });
 
 describe("notes-store lever -- correction emit conditions", () => {
-  it("text changed: one event carrying the FINAL text (== response.fullText)", async () => {
+  it("text changed: one event carrying the expanded text; the log keeps the raw marker", async () => {
     await seed("s-replaced-ok", [["greeting", "hello there"]]);
     const response = streamResult({ fullText: "Say " + marker("greeting") + " now." });
     const { agent, emitted } = captureAgent("s-replaced-ok");
@@ -111,40 +112,39 @@ describe("notes-store lever -- correction emit conditions", () => {
     expect(emitted).toHaveLength(1);
     expect(emitted[0]!.name).toBe("assistant_text_replaced");
     expect(emitted[0]!.data.content).toBe("Say hello there now.");
-    // The event carries the same bytes the log will hold.
-    expect(emitted[0]!.data.content).toBe(response.fullText);
+    // Log retention: the persisted text keeps the raw marker.
+    expect(response.fullText).toBe("Say " + marker("greeting") + " now.");
   });
 
   it("no markers: no event", async () => {
-    const response = streamResult({ fullText: "plain text, " + "$N$" + " and $NX$(a)$N$" });
+    const response = streamResult({ fullText: "plain text, [-unpack-] and [-unpackX[a" });
     const { agent, emitted } = captureAgent("s-replaced-none");
     await runHandler(response, agent);
     expect(emitted).toHaveLength(0);
   });
 
-  it("markers with only undefined keys: text unchanged, no event", async () => {
+  it("markers with only undefined keys: text unchanged, no event, no refusal", async () => {
     // Every span stays verbatim (the scanner changed nothing), so the live
     // row already shows the truth: no correction.
     const response = streamResult({ fullText: "use " + marker("ghost") + " now." });
     const { agent, emitted } = captureAgent("s-replaced-ghost");
-    const verdict = (await runHandler(response, agent)) as {
-      refuseToolCalls?: { reason: string };
-    };
-    expect(verdict!.refuseToolCalls).toBeDefined();
+    const verdict = await runHandler(response, agent);
+    expect(verdict).toBeUndefined();
     expect(emitted).toHaveLength(0);
     expect(response.fullText).toBe("use " + marker("ghost") + " now.");
   });
 
   it("a consumed escape-hatch backslash IS a change: event fires", async () => {
-    // `\$N$(a)$N$` outputs the literal marker, backslash consumed: the
+    // The escaped form outputs the literal marker, backslash consumed: the
     // streamed text differs from the final one, so the correction rides.
     await seed("s-replaced-esc", [["a", "unused"]]);
-    const response = streamResult({ fullText: "\\$N$(a)$N$" });
+    const response = streamResult({ fullText: "\\[-unpack-[a]-unpack-]" });
     const { agent, emitted } = captureAgent("s-replaced-esc");
     await runHandler(response, agent);
     expect(emitted).toHaveLength(1);
-    expect(emitted[0]!.data.content).toBe("$N$(a)$N$");
-    expect(response.fullText).toBe("$N$(a)$N$");
+    expect(emitted[0]!.data.content).toBe("[-unpack-[a]-unpack-]");
+    // Log retention: the persisted text keeps the raw (escaped) form.
+    expect(response.fullText).toBe("\\[-unpack-[a]-unpack-]");
   });
 
   it("tool-arguments-only change (fullText untouched): no event", async () => {
@@ -160,19 +160,14 @@ describe("notes-store lever -- correction emit conditions", () => {
     expect(emitted).toHaveLength(0);
   });
 
-  it("a refusal still emits the correction when defined keys expanded", async () => {
-    // The refusal path only skips TOOL execution -- the (partly expanded)
-    // text still becomes the assistant message, so the live correction
-    // must fire before the refusal verdict is returned.
+  it("no refusal; the correction still fires when defined keys expanded", async () => {
     await seed("s-replaced-mixed", [["known", "V"]]);
     const response = streamResult({
       fullText: "use " + marker("ghost") + " and " + marker("known"),
     });
     const { agent, emitted } = captureAgent("s-replaced-mixed");
-    const verdict = (await runHandler(response, agent)) as {
-      refuseToolCalls?: { reason: string };
-    };
-    expect(verdict!.refuseToolCalls).toBeDefined();
+    const verdict = await runHandler(response, agent);
+    expect(verdict).toBeUndefined();
     expect(emitted).toHaveLength(1);
     expect(emitted[0]!.data.content).toBe("use " + marker("ghost") + " and V");
   });
@@ -184,6 +179,7 @@ describe("notes-store lever -- correction emit conditions", () => {
     const response = streamResult({ fullText: "Say " + marker("greeting") + " now." });
     const verdict = await runHandler(response, { sessionId: "s-replaced-stub", cancelled: false });
     expect(verdict).toBeUndefined();
-    expect(response.fullText).toBe("Say hello there now.");
+    // Log retention: the persisted text keeps the raw marker.
+    expect(response.fullText).toBe("Say " + marker("greeting") + " now.");
   });
 });

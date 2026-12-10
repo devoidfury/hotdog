@@ -1730,7 +1730,7 @@ export function createChat({
         break;
       case "assistantTextReplaced":
         // A PROVIDER_RESPONSE handler rewrote the streamed text (the
-        // notes-store $N$ lever): replace the open streaming row's body +
+        // notes-store expansion lever): replace the open streaming row's body +
         // copy source. No open row (replay / non-streaming shape) is a
         // no-op -- never an append (message-list.handleAssistantTextReplaced).
         list.handleAssistantTextReplaced(data);

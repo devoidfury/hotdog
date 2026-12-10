@@ -3,16 +3,17 @@
 // per-session snapshot sidecar under the data dir (store.ts header carries
 // the full rationale, including why the session log is NOT the door);
 // values are inert strings, stored and retrieved verbatim. A
-// provider:response hook expands `$N$(key)$N$` markers in the model's output
-// against the store (expand.ts header carries that contract).
+// provider:response hook expands `[-unpack-[key]-unpack-]` markers in
+// the model's output against the store (expand.ts header carries that
+// contract).
 //
 // The experimental tier is the OUTER opt-in (AGENTS.md): loaded only when
 // the user adds `@experimental` to extensionPaths. The caps stay constants.
 // The owner added two config toggles (2026-12-10, overruling the earlier
 // "no knobs -- the tier itself is the gate" stance), both defaulting on --
 // opt-outs under the tier, not additional opt-ins: `enabled` (the whole
-// extension: tools + /notes + lever) and `expansionEnabled` (the $N$ lever
-// and its tool-description guidance).
+// extension: tools + /notes + lever) and `expansionEnabled` (the expansion
+// lever and its tool-description guidance).
 
 import { HOOKS } from "@core/hooks.ts";
 import { ACTIONS } from "@core/commands.ts";
@@ -72,18 +73,24 @@ export function create(core: CoreContext): ExtensionInstance {
       },
 
       /**
-       * The $N$ expansion lever (expand.ts header carries the full contract):
-       * `$N$(key)$N$` markers in the model's output expand against this
-       * session's store -- assistant prose inline, tool-call argument JSON
-       * with the inserted values JSON-escaped. Single pass, values inert.
-       * A grammar-valid key with no note refuses the whole response through
-       * core's refuseToolCalls channel (the tool-call-repair pattern): the
-       * reason names the missing key(s) and points at note(), the notes
-       * tool, or /notes.
+       * The expansion lever (expand.ts header carries the full contract):
+       * `[-unpack-[key]-unpack-]` markers in the model's output expand
+       * against this session's store -- assistant prose inline, tool-call
+       * argument JSON with the inserted values JSON-escaped. Single pass,
+       * values inert.
+       * LOG RETENTION: response.fullText is NOT rewritten -- the persisted
+       * assistant message (and every later round the model reads) carries
+       * the raw marker, so the note's value never rides the assistant prose
+       * back into context. The correction event gives live surfaces the
+       * expanded body; tool-call arguments expand in place (the tool
+       * receives the value, and the expanded arguments ride the message as
+       * usual).
+       * A grammar-valid key with no note WARNS and passes the span through
+       * verbatim -- no refusal, the response proceeds.
        * Gated on both flags, re-read per fire (the codemode posture):
        * `notesStore.enabled` off or `notesStore.expansionEnabled` off, the
-       * handler is inert -- markers pass through literally, no expansion,
-       * no refusal (the @experimental tier stays the outer gate).
+       * handler is inert -- markers pass through literally, no expansion
+       * (the @experimental tier stays the outer gate).
        */
       [HOOKS.PROVIDER_RESPONSE]: async ({ response, agent }) => {
         if (!notesEnabled(core) || !expansionEnabled(core)) return;
@@ -117,18 +124,19 @@ export function create(core: CoreContext): ExtensionInstance {
           for (const key of keys) if (!missingKeys.includes(key)) missingKeys.push(key);
         };
         if (response.fullText.includes(MARKER_OPEN)) {
-          const before = response.fullText;
           const result = expandMarkers(response.fullText, lookup);
-          response.fullText = result.text;
           collectMissing(result.missingKeys);
-          // Live correction: the stream already emitted the raw markers, so
-          // tell the live surfaces the final text (the log/replay already
-          // carry it -- the assistant message is built from fullText after
-          // this hook). Emit only when the scanner actually changed the text:
-          // undefined-key spans stay verbatim, but a consumed escape-hatch
-          // backslash IS a change. The emitOutput guard is the user-gate
-          // idiom: a hand-built agent (tests) may lack the method.
-          if (result.text !== before && typeof agent.emitOutput === "function") {
+          // Live correction: the stream already emitted the raw markers, and
+          // the LOG keeps them too (log retention -- fullText is never
+          // rewritten), so this event is what live surfaces use to show the
+          // expanded body. Emit only when the scanner actually changed the
+          // text: undefined-key spans stay verbatim, but a consumed
+          // escape-hatch backslash IS a change. The emitOutput guard is the
+          // user-gate idiom: a hand-built agent (tests) may lack the method.
+          if (
+            result.text !== response.fullText &&
+            typeof agent.emitOutput === "function"
+          ) {
             agent.emitOutput("assistant_text_replaced", { content: result.text });
           }
         }
@@ -141,18 +149,15 @@ export function create(core: CoreContext): ExtensionInstance {
           tc.function.arguments = result.text;
           collectMissing(result.missingKeys);
         }
-        if (missingKeys.length === 0) return;
-        logger.warn(
-          `[notes-store] refusing response: $N$ marker(s) for unstored key(s) ${missingKeys.join(", ")} (session ${sessionId})`,
-        );
-        return {
-          refuseToolCalls: {
-            reason:
-              `notes-store: $N$ expansion failed: no note is stored under ` +
-              `${missingKeys.map((k) => JSON.stringify(k)).join(", ")}. ` +
-              `Store the value with note(key, value), or check the stored keys with the notes tool or /notes, then re-issue the response.`,
-          },
-        };
+        if (missingKeys.length > 0) {
+          // Warn, never refuse: the span stays verbatim and the response
+          // proceeds. The model sees its own marker text in later rounds
+          // (the log keeps it) -- that is the failure signal; this line is
+          // for the harness log.
+          logger.warn(
+            `[notes-store] marker(s) reference unstored key(s) ${missingKeys.join(", ")}; left verbatim, response proceeds (session ${sessionId})`,
+          );
+        }
       },
 
       /**

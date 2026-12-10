@@ -1353,6 +1353,14 @@ export async function runInteractiveSession(
           // via its emitStreamReset override.)
           bridge.resetStream();
           return;
+        case OUTPUT_EVENT.ASSISTANT_TEXT_REPLACED:
+          // A PROVIDER_RESPONSE handler rewrote the streamed body after the
+          // last chunk (the notes-store expansion lever): the frame's open streaming
+          // row is corrected in place. Committed scrollback is write-once and
+          // stays raw (the same ceiling resetStream documents); no open row is
+          // a no-op, never an append.
+          bridge.replaceStreamingText(ev.content);
+          return;
         case OUTPUT_EVENT.USER_MESSAGE:
           // Input echoed into context: a fresh visible message, so #N moves.
           refreshIndex();

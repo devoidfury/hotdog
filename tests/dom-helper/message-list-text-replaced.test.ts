@@ -1,7 +1,7 @@
 /// <reference lib="dom.iterable" />
 // Tests for the live assistant-text correction handler (message-list.ts
 // handleAssistantTextReplaced): a PROVIDER_RESPONSE handler (the notes-store
-// $N$ lever) rewrote the streamed text after the last chunk, so the OPEN
+// expansion lever) rewrote the streamed text after the last chunk, so the OPEN
 // streaming row's body and the footer's copy source must carry the corrected
 // text -- and a correction with no open row (replay, non-streaming shape)
 // must be ignored, never appended. Same fixture discipline as
@@ -22,7 +22,7 @@ function setup(): void {
 
 beforeEach(setup);
 
-const RAW = "Say $N$(greeting)$N$ now.";
+const RAW = "Say [-unpack-[greeting]-unpack-] now.";
 const FIXED = "Say hello there now.";
 
 function streamRaw(): void {
@@ -69,7 +69,7 @@ describe("assistant text correction", () => {
     // One row, corrected bytes, no trace of the markers.
     expect(assistantRows()).toHaveLength(1);
     expect(assistantRows()[0]!.textContent).toBe(FIXED);
-    expect(container.textContent).not.toContain("$N$(");
+    expect(container.textContent).not.toContain("[-unpack-[");
   });
 
   it("renders the corrected text through the engine route (markdown, escaped)", () => {
@@ -126,7 +126,7 @@ describe("assistant text correction", () => {
     // one. If the repaint left the stale tree in mdTrees, the row's finalize
     // (the tool-call boundary) would flushToEngine the STALE blocks on top
     // of the corrected body -- "two"/"three" would resurrect.
-    const RAW_MULTI = "one $N$(k)$N$\n\ntwo\n\nthree";
+    const RAW_MULTI = "one [-unpack-[k]-unpack-]\n\ntwo\n\nthree";
     const FIXED_MULTI = "one V";
     ml.handleStreamingChunk({ content: RAW_MULTI });
     ml.handleAssistantTextReplaced({ content: FIXED_MULTI });

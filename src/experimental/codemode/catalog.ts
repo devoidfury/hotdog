@@ -206,7 +206,7 @@ export const KEEP_DIRECT_TOOL_NAMES: readonly string[] = [
   "edit",
   "overwrite",
   "append",
-  // Notes-store memory tools: the model must SEE them (and the $N$ lever
+  // Notes-store memory tools: the model must SEE them (and the expansion-lever
   // guidance riding their descriptions) even while codemode scripts the
   // shell doors -- a memory store is not a door to supersede, and shadowing
   // it would hide the guidance from exactly the agents that script most.

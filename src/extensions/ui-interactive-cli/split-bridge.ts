@@ -191,6 +191,19 @@ class LineChannel {
   discardPartial(): void {
     this.#partial = "";
   }
+
+  /**
+   * Replace the unterminated row (the live text-correction path: a
+   * PROVIDER_RESPONSE handler rewrote the streamed body after the last
+   * chunk, and the open row is the part of it the frame still owns). The
+   * row stays OPEN -- the terminator contract is unchanged, so whatever
+   * flushes it next commits the corrected bytes. Repaints through onChange
+   * like a growing write.
+   */
+  replacePartial(text: string): void {
+    this.#partial = text;
+    this.onChange();
+  }
 }
 
 /**
@@ -960,6 +973,38 @@ export class OutputBridge {
       this.#commitLines([STREAM_RETRY_MARKER]);
     }
     if (hadPartial) this.#repaint();
+  }
+
+  /**
+   * assistant_text_replaced (the notes-store expansion lever, the only emitter):
+   * a PROVIDER_RESPONSE handler rewrote the streamed body AFTER the stream
+   * emitted it, and the corrected fullText is the response's truth. The
+   * frame owns exactly one piece of that body -- the out channel's open
+   * partial row, the body's last line (the sink buffers the trailing
+   * newline, so the row is still open when the hook fires). Replace it with
+   * the corrected text's last line and repaint: the corrected row then
+   * commits through the ordinary terminator flush like any other.
+   *
+   * Everything else is the documented ceiling, never worked around:
+   * completed rows already in scrollback are write-once and stay raw (the
+   * same honest limit resetStream states), and with no open row there is
+   * nothing for the frame to correct -- a no-op, NEVER an append (the
+   * webui's row-replacement contract, mirrored here). A corrected value
+   * containing newlines lands as its LAST line in the frame: the bridge
+   * cannot recover the raw body's line structure from a whole-body
+   * correction, and the log, replay, and webui always carry the full
+   * corrected text. Returns whether the frame changed.
+   */
+  replaceStreamingText(content: string): boolean {
+    if (!this.#outChannel.hasPartial) return false;
+    // The correction is the whole final body; the open row is its last
+    // line. Trailing newlines are the sink's pending separator, not the
+    // row (they flush later and terminate it).
+    const body = content.replace(/\n+$/, "");
+    const lastLine = body.slice(body.lastIndexOf("\n") + 1);
+    if (lastLine === this.#outChannel.partial) return false;
+    this.#outChannel.replacePartial(lastLine);
+    return true;
   }
 
   /** Stream bytes are on screen: called by the event glue on every chunk /

@@ -1,5 +1,5 @@
 // notes-store config flags: `notesStore.enabled` (the whole extension) and
-// `notesStore.expansionEnabled` (the $N$ lever + its tool-description
+// `notesStore.expansionEnabled` (the expansion lever + its tool-description
 // guidance), both owner-added (2026-12-10), both defaulting on -- opt-outs
 // under the @experimental tier. House pattern for config-gated extensions
 // (the ./testing kit header): createTestCore with the config bag + the real
@@ -110,8 +110,8 @@ describe("notesStore.enabled -- the whole-extension flag (default on)", () => {
     expect(registeredTools(core)).toEqual(SURFACE);
     expect(await registerCommand(inst)).toBeDefined();
     // The lever is on by default, so the descriptions teach it.
-    expect(description(core, "note")).toContain("$N$(");
-    expect(description(core, "recall")).toContain("$N$(");
+    expect(description(core, "note")).toContain("[-unpack-[");
+    expect(description(core, "recall")).toContain("[-unpack-[");
   });
 
   it("enabled=false registers no note/recall/notes tools and no /notes command", async () => {
@@ -123,19 +123,19 @@ describe("notesStore.enabled -- the whole-extension flag (default on)", () => {
   it("enabled=false leaves the lever inert: a seeded marker stays literal, no refusal", async () => {
     const { inst } = await boot({ notesStore: { enabled: false } });
     await seed("s-flag-off", "greeting", "hello there");
-    const response = streamResult("Say $N$(greeting)$N$ now.");
+    const response = streamResult("Say [-unpack-[greeting]-unpack-] now.");
     const verdict = await runLever(inst, "s-flag-off", response);
     expect(verdict).toBeUndefined();
     // If the gate leaked, the marker would have expanded to "hello there".
-    expect(response.fullText).toBe("Say $N$(greeting)$N$ now.");
+    expect(response.fullText).toBe("Say [-unpack-[greeting]-unpack-] now.");
   });
 });
 
 describe("notesStore.expansionEnabled -- the lever flag (default on)", () => {
   it("default config teaches the lever in the note/recall descriptions", async () => {
     const { core } = await boot();
-    expect(description(core, "note")).toContain("$N$(key)$N$");
-    expect(description(core, "recall")).toContain("$N$(key)$N$");
+    expect(description(core, "note")).toContain("[-unpack-[key]-unpack-]");
+    expect(description(core, "recall")).toContain("[-unpack-[key]-unpack-]");
   });
 
   it("expansionEnabled=false keeps the tools but drops every hint of the lever from their descriptions", async () => {
@@ -143,7 +143,7 @@ describe("notesStore.expansionEnabled -- the lever flag (default on)", () => {
     expect(registeredTools(core)).toEqual(SURFACE);
     for (const name of ["note", "recall"]) {
       const desc = description(core, name);
-      expect(desc).not.toContain("$N$(");
+      expect(desc).not.toContain("[-unpack-[");
       expect(desc).not.toContain("marker");
       expect(desc).not.toContain("expands");
     }
@@ -154,11 +154,11 @@ describe("notesStore.expansionEnabled -- the lever flag (default on)", () => {
   it("expansionEnabled=false passes markers through literally: no expansion, no refusal", async () => {
     const { inst } = await boot({ notesStore: { expansionEnabled: false } });
     await seed("s-expand-off", "greeting", "hello there");
-    const response = streamResult("Say $N$(greeting)$N$ now; check $N$(ghost)$N$ later.");
+    const response = streamResult("Say [-unpack-[greeting]-unpack-] now; check [-unpack-[ghost]-unpack-] later.");
     const verdict = await runLever(inst, "s-expand-off", response);
     // No refusal for the missing key, and the defined one stays literal.
     expect(verdict).toBeUndefined();
-    expect(response.fullText).toBe("Say $N$(greeting)$N$ now; check $N$(ghost)$N$ later.");
+    expect(response.fullText).toBe("Say [-unpack-[greeting]-unpack-] now; check [-unpack-[ghost]-unpack-] later.");
   });
 });
 

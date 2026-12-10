@@ -115,7 +115,7 @@ interface AssistantMessage {
 interface StreamingChunk { content: string; }
 /**
  * A PROVIDER_RESPONSE handler rewrote the streamed assistant text after the
- * last chunk (S2C `assistantTextReplaced`, the notes-store $N$ lever): the
+ * last chunk (S2C `assistantTextReplaced`, the notes-store expansion lever): the
  * FINAL corrected body, whole (not a delta). `content` is guarded optional
  * at the handler: a hand-built or legacy frame omitting it corrects to "".
  */
@@ -289,7 +289,7 @@ export interface MessageListManager {
   handleStreamReset: () => void;
   /**
    * A PROVIDER_RESPONSE handler rewrote the streamed assistant text after
-   * the last chunk (the notes-store $N$ lever): replace the OPEN streaming
+   * the last chunk (the notes-store expansion lever): replace the OPEN streaming
    * row's body and the copy source with the corrected text. No open row
    * (replay, non-streaming shape): ignored -- never appended.
    */
@@ -1415,7 +1415,7 @@ export function createMessageList(
 
   /**
    * A PROVIDER_RESPONSE handler rewrote the streamed assistant text after
-   * the last chunk (the notes-store $N$ lever): the streamed body is stale,
+   * the last chunk (the notes-store expansion lever): the streamed body is stale,
    * the corrected fullText is the row's truth. Replace the OPEN streaming
    * row's body through the engine's own route (handleAssistantMessage's
    * shape: parse -> render -> resetFullPaint -> kickFences) and re-point the

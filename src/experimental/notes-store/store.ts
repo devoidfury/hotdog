@@ -30,7 +30,7 @@
 // run dirs until then.
 //
 // VALUES ARE INERT. A value is stored and retrieved verbatim: no template
-// expansion, no interpretation, no execution. The `$N$` expansion lever
+// expansion, no interpretation, no execution. The expansion lever
 // (expand.ts) READS the store to expand markers in model output; the values
 // themselves stay inert -- a marker inside a stored value is literal text.
 //

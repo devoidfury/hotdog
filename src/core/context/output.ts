@@ -250,17 +250,23 @@ export interface StreamResetEvent {
 
 /**
  * Live text correction: a PROVIDER_RESPONSE handler rewrote the response's
- * fullText AFTER the stream already emitted it (today: the notes-store $N$
- * lever expanding `$N$(key)$N$` markers -- src/experimental/notes-store/).
+ * fullText AFTER the stream already emitted it (today: the notes-store
+ * expansion lever expanding `[-unpack-[key]-unpack-]` markers --
+ * src/experimental/notes-store/).
  * Live surfaces replace the OPEN streaming row's assistant body (and the
  * copy source) with this final text; nothing is appended, and a surface
  * with no row open (replay, non-streaming shape) ignores the event. The
- * persisted log already carries the corrected text (the assistant message
- * is built from fullText after the hook pipeline), so replay needs nothing:
+ * persisted log carries the RAW marker by design (log retention: the
+ * assistant text keeps the marker, not the value, so later rounds see the
+ * marker), so replay shows the marker and needs nothing: the event is
  * LIVE-ONLY -- never persisted, never replayed. Not a stream reset: the
  * stream succeeded, its text just changed underneath the renderer.
  * Base sink ignores it (no switch case: printed text cannot be retracted);
  * the websocket rides it as the live-only `assistantTextReplaced` frame.
+ * The interactive CLI's split bridge corrects the open frame row it holds
+ * (the response's last line); committed scrollback and the legacy print
+ * sink keep the printed bytes (the same unretractable ceiling STREAM_RESET
+ * documents).
  */
 export interface AssistantTextReplacedEvent {
   type: typeof OUTPUT_EVENT.ASSISTANT_TEXT_REPLACED;

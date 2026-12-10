@@ -1,8 +1,9 @@
 // Wire-shape tests for the live assistant-text correction frame (the
-// notes-store $N$ lever's post-stream text rewrite). The frame replaces the
+// notes-store expansion lever's post-stream text rewrite). The frame replaces the
 // open streaming row's body wholesale: { type, sessionId, content } is the
 // whole payload -- no meta, no delta, and (by design) no persistence: the
-// log already holds the corrected text, so replay never sends this frame.
+// log keeps the RAW marker (log retention), so replay never sends this
+// frame.
 
 import { describe, it, expect } from "bun:test";
 import { toS2CMessage } from "@extensions/websocket/wire-messages.ts";

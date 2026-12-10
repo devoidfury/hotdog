@@ -517,7 +517,7 @@ interface StreamResetMessage {
 /**
  * Live text correction (S2C assistantTextReplaced): a PROVIDER_RESPONSE
  * handler rewrote the streamed assistant text after the last chunk (the
- * notes-store $N$ lever). The client replaces the OPEN streaming row's body
+ * notes-store expansion lever). The client replaces the OPEN streaming row's body
  * and copy source with `content`; with no row open (replay, non-streaming
  * shape) it is ignored, never appended. Deliberately NOT in
  * CONVERSATION_EVENT_TYPES: it appends nothing to the transcript and the

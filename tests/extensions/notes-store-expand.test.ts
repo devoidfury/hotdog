@@ -1,4 +1,4 @@
-// notes-store $N$ expansion lever: unit tests for the pure scanner
+// notes-store expansion lever: unit tests for the pure scanner
 // (expand.ts) plus handler-level tests that drive the real PROVIDER_RESPONSE
 // hook over a real sidecar. Same fixture discipline as notes-store.test.ts:
 // HOTDOG_DATA_DIR is pinned to a fresh temp dir, hooks are driven directly,
@@ -31,9 +31,9 @@ afterAll(() => {
   rmSync(dataRoot, { recursive: true, force: true });
 });
 
-/** Build a marker literally: `$N$(key)$N$`. */
+/** Build a marker literally: `[-unpack-[key]-unpack-]`. */
 function marker(key: string): string {
-  return "$N$(" + key + ")$N$";
+  return "[-unpack-[" + key + "]-unpack-]";
 }
 
 function lookup(values: Record<string, string>) {
@@ -41,9 +41,9 @@ function lookup(values: Record<string, string>) {
 }
 
 describe("expandMarkers -- grammar constants", () => {
-  it("pins the marker opening and closing", () => {
-    expect(MARKER_OPEN).toBe("$N$(");
-    expect(MARKER_CLOSE).toBe("$N$");
+  it("pins the distinct open/close marker tokens", () => {
+    expect(MARKER_OPEN).toBe("[-unpack-[");
+    expect(MARKER_CLOSE).toBe("]-unpack-]");
   });
 });
 
@@ -69,34 +69,37 @@ describe("expandMarkers -- prose text", () => {
   it("expanded values are inert -- never rescanned, never reported", () => {
     // a's value looks like a marker for an UNDEFINED key, and c's value looks
     // like one too; if values were rescanned, "b"/"ghost" would surface.
-    const values = lookup({ a: "$N$(b)$N$", c: "$N$(ghost)$N$" });
+    const values = lookup({
+      a: "[-unpack-[b]-unpack-]",
+      c: "[-unpack-[ghost]-unpack-]",
+    });
     const r = expandMarkers(marker("a") + marker("c"), values);
-    expect(r.text).toBe("$N$(b)$N$$N$(ghost)$N$");
+    expect(r.text).toBe("[-unpack-[b]-unpack-][-unpack-[ghost]-unpack-]");
     expect(r.missingKeys).toEqual([]);
   });
 
   it("the escape hatch outputs the literal marker, backslash consumed", () => {
-    const r = expandMarkers("\\$N$(a)$N$", lookup({ a: "A" }));
-    expect(r.text).toBe("$N$(a)$N$");
+    const r = expandMarkers("\\[-unpack-[a]-unpack-]", lookup({ a: "A" }));
+    expect(r.text).toBe("\[-unpack-[a]-unpack-]");
     expect(r.missingKeys).toEqual([]);
   });
 
   it("the escape works for defined keys; a marker after the escaped one still expands", () => {
-    const r = expandMarkers("\\$N$(a)$N$ " + marker("b"), lookup({ a: "A", b: "B" }));
-    expect(r.text).toBe("$N$(a)$N$ B");
+    const r = expandMarkers("\\[-unpack-[a]-unpack-] " + marker("b"), lookup({ a: "A", b: "B" }));
+    expect(r.text).toBe("\[-unpack-[a]-unpack-] B");
   });
 
   it("a lone backslash is literal; the second of two backslashes is the hatch", () => {
-    // Text mode: `\\$N$(a)$N$` -> the first backslash is literal, the second
-    // is immediately before the opening and escapes it.
-    expect(expandMarkers("\\\\$N$(a)$N$", lookup({ a: "A" })).text).toBe("\\$N$(a)$N$");
+    // Text mode: `\\[-unpack-[a]-unpack-]` -> the first backslash is
+    // literal, the second is immediately before the opening and escapes it.
+    expect(expandMarkers("\\\\[-unpack-[a]-unpack-]", lookup({ a: "A" })).text).toBe("\\[-unpack-[a]-unpack-]");
     expect(expandMarkers("a\\b", lookup({})).text).toBe("a\\b");
   });
 
   it("an escaped opening with no close still consumes the backslash", () => {
-    // The rule is anchored on the opening `$N$(`: the escape fires there,
-    // whether or not the marker would have closed.
-    expect(expandMarkers("\\$N$(a", lookup({ a: "A" })).text).toBe("$N$(a");
+    // The rule is anchored on the opening `[-unpack-[`: the escape fires
+    // there, whether or not the marker would have closed.
+    expect(expandMarkers("\\[-unpack-[a", lookup({ a: "A" })).text).toBe("[-unpack-[a");
   });
 
   it("undefined key: reported, and the span is emitted verbatim", () => {
@@ -121,13 +124,14 @@ describe("expandMarkers -- prose text", () => {
     const values = lookup({ a: "A" });
     const lookalikes = [
       marker("1abc"), // digit-first
-      "$N$()$N$", // empty key
+      "[-unpack-[]-unpack-]", // empty key
       marker("a b"), // space breaks the key run
       marker("a/b"), // foreign character breaks the run
-      "$N$(" + "k".repeat(65) + ")$N$", // over-length key
-      "$NX$(a)$N$", // `$N$` prefix, not the marker opening
-      "$N$(a", // unclosed at end of text
-      "$N$", // the close alone
+      "[-unpack-[" + "k".repeat(65) + "]-unpack-]", // over-length key
+      "[-unpackX[a", // not the marker opening (X breaks the token)
+      "[-unpack-[a]-unpack", // the close token mangled: no marker
+      "[-unpack-[a", // unclosed at end of text
+      "[-unpack-[", // the opening alone, no key
       "", // empty text
     ];
     for (const input of lookalikes) {
@@ -145,15 +149,17 @@ describe("expandMarkers -- prose text", () => {
   });
 
   it("nested-looking markers: the outer is text, the inner expands", () => {
-    // `$N$($N$(a)$N$)$N$`: the outer opening's key run is empty (the next
-    // char is `$`), so only the inner well-formed marker expands.
-    const r = expandMarkers("$N$(" + marker("a") + ")$N$", lookup({ a: "A" }));
-    expect(r.text).toBe("$N$(A)$N$");
+    // An opening immediately followed by another opening: the outer span's
+    // key run is empty (the next char is the inner opening's `[`), so the
+    // outer is text and the inner marker expands.
+    const r = expandMarkers("[-unpack-[" + marker("a"), lookup({ a: "A" }));
+    expect(r.text).toBe("[-unpack-[A");
+    expect(r.missingKeys).toEqual([]);
   });
 
   it("a well-formed marker embedded right after a malformed span still expands", () => {
-    // Single pass, left to right, no backtracking: the malformed `$N$(1bad)$N$`
-    // is verbatim, and the `$N$(real)$N$` starting at its closing `$N$` expands.
+    // Single pass, left to right, no backtracking: the malformed span is
+    // verbatim, and the well-formed marker right after it expands.
     const r = expandMarkers(marker("1bad") + marker("real"), lookup({ real: "R" }));
     expect(r.text).toBe(marker("1bad") + "R");
     expect(r.missingKeys).toEqual([]);
@@ -217,8 +223,9 @@ describe("expandMarkers -- JSON arguments", () => {
   });
 
   it("a JSON backslash pair is kept intact and the marker after it expands", () => {
-    // Raw `back\\$N$(a)$N$`: `\\` is JSON's literal-backslash escape, so the
-    // marker is NOT escaped and expands; the pair survives byte-for-byte.
+    // Raw `back\\[-unpack-[a]-unpack-]`: `\\` is JSON's
+    // literal-backslash escape, so the marker is NOT escaped and expands;
+    // the pair survives byte-for-byte.
     const args = '{"msg": "back\\\\' + marker("a") + '"}';
     const r = expandMarkers(args, lookup({ a: "A" }), { json: true });
     expect(r.text).toBe('{"msg": "back\\\\A"}');
@@ -226,12 +233,13 @@ describe("expandMarkers -- JSON arguments", () => {
   });
 
   it("a lone backslash before a marker is the escape hatch; output stays valid JSON", () => {
-    // Raw `\$` is not a legal JSON escape -- the input is already invalid;
-    // consuming the hatch backslash repairs it to `$N$(a)$N$` literal.
-    const args = '{"msg": "\\$N$(a)$N$"}';
+    // Raw `\[ is not a legal JSON escape -- the input is already invalid;
+    // consuming the hatch backslash repairs it to `[-unpack-[a]-unpack-]`
+    // literal.
+    const args = '{"msg": "\\[-unpack-[a]-unpack-]"}';
     const r = expandMarkers(args, lookup({ a: "A" }), { json: true });
-    expect(r.text).toBe('{"msg": "$N$(a)$N$"}');
-    expect(JSON.parse(r.text)).toEqual({ msg: "$N$(a)$N$" });
+    expect(r.text).toBe('{"msg": "[-unpack-[a]-unpack-]"}');
+    expect(JSON.parse(r.text)).toEqual({ msg: "[-unpack-[a]-unpack-]" });
     expect(r.missingKeys).toEqual([]);
   });
 
@@ -244,19 +252,19 @@ describe("expandMarkers -- JSON arguments", () => {
   });
 
   it("non-markers in JSON pass through untouched", () => {
-    const args = '{"msg": "$NX$(a)$N$ $N$(a ' + marker("a") + '"}';
+    const args = '{"msg": "[-unpackX[a [-unpack-[b ' + marker("a") + '"}';
     const r = expandMarkers(args, lookup({ a: "A" }), { json: true });
-    expect(r.text).toBe('{"msg": "$NX$(a)$N$ $N$(a A"}');
+    expect(r.text).toBe('{"msg": "[-unpackX[a [-unpack-[b A"}');
     expect(r.missingKeys).toEqual([]);
   });
 
   it("a value containing markers is inert inside JSON too", () => {
     const r = expandMarkers(
       '{"msg": "' + marker("a") + '"}',
-      lookup({ a: "$N$(b)$N$!" }),
+      lookup({ a: "[-unpack-[b]-unpack-]!" }),
       { json: true },
     );
-    expect(JSON.parse(r.text)).toEqual({ msg: "$N$(b)$N$!" });
+    expect(JSON.parse(r.text)).toEqual({ msg: "[-unpack-[b]-unpack-]!" });
     expect(r.missingKeys).toEqual([]);
   });
 });
@@ -299,7 +307,7 @@ async function seed(sessionId: string, entries: Array<[string, string]>): Promis
 }
 
 describe("notes-store expansion lever -- PROVIDER_RESPONSE handler", () => {
-  it("expands prose and tool arguments in place; no refusal", async () => {
+  it("expands tool arguments in place; the log keeps the prose marker", async () => {
     await seed("s-expand-ok", [
       ["greeting", "hello there"],
       ["path", "/tmp/x"],
@@ -310,7 +318,8 @@ describe("notes-store expansion lever -- PROVIDER_RESPONSE handler", () => {
     });
     const verdict = await runHandler("s-expand-ok", response);
     expect(verdict).toBeUndefined();
-    expect(response.fullText).toBe("Say hello there now.");
+    // Log retention: the persisted prose keeps the raw marker.
+    expect(response.fullText).toBe("Say " + marker("greeting") + " now.");
     // finalToolCalls stays consistent: ids and names survive, args expand.
     expect(response.finalToolCalls).toHaveLength(1);
     expect(response.finalToolCalls![0]!.id).toBe("call_0");
@@ -320,54 +329,51 @@ describe("notes-store expansion lever -- PROVIDER_RESPONSE handler", () => {
     });
   });
 
-  it("an undefined key refuses the response; the reason names the key and suggests note()//notes", async () => {
+  it("an undefined key warns and passes through; no refusal", async () => {
     await seed("s-expand-miss", [["known", "V"]]);
     const response = streamResult({
       fullText: "use " + marker("ghost") + " and " + marker("known"),
       toolArgs: ['{"q": "' + marker("ghost") + '"}'],
     });
-    const verdict = (await runHandler("s-expand-miss", response)) as {
-      refuseToolCalls?: { reason: string };
-    };
-    expect(verdict).toBeDefined();
-    const reason = verdict!.refuseToolCalls!.reason;
-    expect(reason).toContain("ghost");
-    expect(reason).toContain("note(");
-    expect(reason).toContain("/notes");
-    // Defined markers still expand; the undefined span stays verbatim.
-    expect(response.fullText).toBe("use " + marker("ghost") + " and V");
+    const verdict = await runHandler("s-expand-miss", response);
+    expect(verdict).toBeUndefined();
+    // Log retention: the prose keeps every marker verbatim.
+    expect(response.fullText).toBe(
+      "use " + marker("ghost") + " and " + marker("known"),
+    );
+    // Tool arguments: the undefined span stays verbatim.
     expect(JSON.parse(response.finalToolCalls![0]!.function.arguments)).toEqual({
       q: marker("ghost"),
     });
   });
 
-  it("a tool-call-only undefined key still refuses", async () => {
+  it("a tool-call-only undefined key warns; the span stays verbatim", async () => {
     const response = streamResult({
       fullText: "no markers here",
       toolArgs: ['{"q": "' + marker("ghost2") + '"}'],
     });
-    const verdict = (await runHandler("s-expand-args-only", response)) as {
-      refuseToolCalls?: { reason: string };
-    };
-    expect(verdict!.refuseToolCalls!.reason).toContain("ghost2");
+    const verdict = await runHandler("s-expand-args-only", response);
+    expect(verdict).toBeUndefined();
     expect(response.fullText).toBe("no markers here");
+    expect(JSON.parse(response.finalToolCalls![0]!.function.arguments)).toEqual({
+      q: marker("ghost2"),
+    });
   });
 
-  it("names every missing key in the reason", async () => {
+  it("two undefined keys: no refusal, both spans stay verbatim", async () => {
     const response = streamResult({
       fullText: marker("ghost1") + " " + marker("ghost2"),
     });
-    const verdict = (await runHandler("s-expand-two", response)) as {
-      refuseToolCalls?: { reason: string };
-    };
-    const reason = verdict!.refuseToolCalls!.reason;
-    expect(reason).toContain("ghost1");
-    expect(reason).toContain("ghost2");
+    const verdict = await runHandler("s-expand-two", response);
+    expect(verdict).toBeUndefined();
+    expect(response.fullText).toBe(marker("ghost1") + " " + marker("ghost2"));
   });
 
   it("a response without markers passes through untouched", async () => {
+    // Neither span is a marker under the asymmetric grammar: the old
+    // symmetric token is inert text, and `[-unpackX[a` is not the opening.
     const response = streamResult({
-      fullText: "plain text " + "$N$" + " and $NX$(a)$N$",
+      fullText: "plain text " + "[-unpack-]" + " and [-unpackX[a",
       toolArgs: ['{"a": 1}'],
     });
     const before = { text: response.fullText, args: response.finalToolCalls![0]!.function.arguments };

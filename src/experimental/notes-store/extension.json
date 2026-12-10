@@ -2,5 +2,27 @@
   "name": "notes-store",
   "provides": [],
   "loadOrder": 10,
-  "description": "Experimental in-session key-value notes store: note/recall/notes tools plus a /notes command. Values are stored verbatim in a per-session snapshot sidecar under the data dir (harness-side state, usable by read-only-profile workers), capped at 64 KiB/value, 200 entries, 1 MiB total; entries survive session resume/restart and are never visible across sessions."
+  "description": "Experimental in-session key-value notes store: note/recall/notes tools plus a /notes command. Values are stored verbatim in a per-session snapshot sidecar under the data dir (harness-side state, usable by read-only-profile workers), capped at 64 KiB/value, 200 entries, 1 MiB total; entries survive session resume/restart and are never visible across sessions.",
+  "configSchema": {
+    "notesStore": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether the extension is active: the note/recall/notes tools, the /notes command, and the $N$ expansion lever together. false turns the whole extension off. Owner-added toggle (2026-12-10): the @experimental tier stays the outer opt-in; this is an opt-out."
+        },
+        "expansionEnabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "The $N$(key)$N$ expansion lever and its note/recall tool-description guidance. false leaves markers literal in model output -- no expansion, no refusal -- and the descriptions never teach the lever. Flat sibling of enabled, not a nested expansion object: the repo's extension schemas carry flat properties (the agents-md enabled+autoload shape); typed nested sub-objects appear nowhere. Owner-added (2026-12-10), opt-out like enabled."
+        }
+      },
+      "additionalProperties": false,
+      "layers": [
+        { "source": "config", "key": "notesStore" },
+        { "default": {} }
+      ]
+    }
+  }
 }

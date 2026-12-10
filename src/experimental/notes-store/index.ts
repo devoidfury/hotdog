@@ -2,23 +2,56 @@
 // note/recall/notes tools plus a /notes chat command. Storage is a
 // per-session snapshot sidecar under the data dir (store.ts header carries
 // the full rationale, including why the session log is NOT the door);
-// values are inert strings, stored and retrieved verbatim.
+// values are inert strings, stored and retrieved verbatim. A
+// provider:response hook expands `$N$(key)$N$` markers in the model's output
+// against the store (expand.ts header carries that contract).
 //
-// The experimental tier is the opt-in (AGENTS.md): loaded only when the user
-// adds `@experimental` to extensionPaths. No config knobs: the caps are
-// constants and the tier itself is the gate, so an `enabled` flag here would
-// be speculative surface (AGENTS.md).
+// The experimental tier is the OUTER opt-in (AGENTS.md): loaded only when
+// the user adds `@experimental` to extensionPaths. The caps stay constants.
+// The owner added two config toggles (2026-12-10, overruling the earlier
+// "no knobs -- the tier itself is the gate" stance), both defaulting on --
+// opt-outs under the tier, not additional opt-ins: `enabled` (the whole
+// extension: tools + /notes + lever) and `expansionEnabled` (the $N$ lever
+// and its tool-description guidance).
 
 import { HOOKS } from "@core/hooks.ts";
 import { ACTIONS } from "@core/commands.ts";
 import { formatError } from "@core/error.ts";
 import { logger } from "@utils/logger.ts";
-import type { CoreContext, ExtensionInstance } from "@core/extensions/types.ts";
+import { getExtensionConfig, type CoreContext, type ExtensionInstance } from "@core/extensions/types.ts";
 import type { AgentCommandRegistry } from "@core/extensions/registries.ts";
-import { NotesStoreRegistry, validateNoteKey } from "./store.ts";
+import { NotesStoreRegistry, validateNoteKey, type NotesStore } from "./store.ts";
+import { expandMarkers, MARKER_OPEN, type NoteLookup } from "./expand.ts";
 import { NoteTool, NotesTool, RecallTool } from "./tools.ts";
 
-export function create(_core: CoreContext): ExtensionInstance {
+/**
+ * The config key this extension's configSchema registers. Chosen per the
+ * documented convention -- camelCase of the extension name
+ * (docs/agents/extensions.md; the sessionLog/stringLength/coreTools keys).
+ * The two knobs are flat properties inside the one object (the agents-md
+ * enabled+autoload shape): the repo's extension schemas carry no typed
+ * nested sub-objects, so the expansion flag is a sibling `expansionEnabled`,
+ * not a nested `expansion.enabled`.
+ */
+const NOTES_CONFIG_KEY = "notesStore";
+
+interface NotesConfig {
+  enabled?: boolean;
+  expansionEnabled?: boolean;
+}
+
+/** Point-of-use reads over the `notesStore` block (the codemode
+ *  enablement/exec pattern): getExtensionConfig's own header -- a block
+ *  captured at create() time belongs to that generation. */
+function notesEnabled(core: CoreContext): boolean {
+  return getExtensionConfig<NotesConfig>(core, NOTES_CONFIG_KEY).enabled !== false;
+}
+
+function expansionEnabled(core: CoreContext): boolean {
+  return getExtensionConfig<NotesConfig>(core, NOTES_CONFIG_KEY).expansionEnabled !== false;
+}
+
+export function create(core: CoreContext): ExtensionInstance {
   // One registry per loaded extension == per process: the cache is keyed by
   // session id, so a webui host serves every session from one instance.
   const stores = new NotesStoreRegistry();
@@ -26,9 +59,100 @@ export function create(_core: CoreContext): ExtensionInstance {
   return {
     hooks: {
       [HOOKS.TOOLS_REGISTER]: async (registry) => {
-        registry.register(NoteTool.TOOL_NAME, new NoteTool(stores));
-        registry.register(RecallTool.TOOL_NAME, new RecallTool(stores));
+        // The overall flag is honored at the registration seam: off,
+        // nothing registers (restart-bound, the `<ext>.enabled` posture). The
+        // expansion flag rides into the tools here, at registration: the
+        // lever guidance in the note/recall descriptions is built with it
+        // in hand, so a dead lever is never taught to the model.
+        if (!notesEnabled(core)) return;
+        const lever = expansionEnabled(core);
+        registry.register(NoteTool.TOOL_NAME, new NoteTool(stores, lever));
+        registry.register(RecallTool.TOOL_NAME, new RecallTool(stores, lever));
         registry.register(NotesTool.TOOL_NAME, new NotesTool(stores));
+      },
+
+      /**
+       * The $N$ expansion lever (expand.ts header carries the full contract):
+       * `$N$(key)$N$` markers in the model's output expand against this
+       * session's store -- assistant prose inline, tool-call argument JSON
+       * with the inserted values JSON-escaped. Single pass, values inert.
+       * A grammar-valid key with no note refuses the whole response through
+       * core's refuseToolCalls channel (the tool-call-repair pattern): the
+       * reason names the missing key(s) and points at note(), the notes
+       * tool, or /notes.
+       * Gated on both flags, re-read per fire (the codemode posture):
+       * `notesStore.enabled` off or `notesStore.expansionEnabled` off, the
+       * handler is inert -- markers pass through literally, no expansion,
+       * no refusal (the @experimental tier stays the outer gate).
+       */
+      [HOOKS.PROVIDER_RESPONSE]: async ({ response, agent }) => {
+        if (!notesEnabled(core) || !expansionEnabled(core)) return;
+        if (!agent || agent.cancelled) return;
+        const sessionId = typeof agent.sessionId === "string" ? agent.sessionId : "";
+        if (sessionId === "") return;
+        // Hot-path guard: no marker opening anywhere means no store access.
+        const toolCalls = response.finalToolCalls ?? [];
+        const hasMarker =
+          response.fullText.includes(MARKER_OPEN) ||
+          toolCalls.some(
+            (tc) =>
+              typeof tc.function?.arguments === "string" &&
+              tc.function.arguments.includes(MARKER_OPEN),
+          );
+        if (!hasMarker) return;
+        let store: NotesStore;
+        try {
+          store = await stores.for(sessionId);
+        } catch (e: unknown) {
+          // Scratch state never blocks a session (the same posture as a
+          // corrupt snapshot): skip the expansion, leave the text alone.
+          logger.warn(
+            `[notes-store] response expansion skipped, store open failed (session ${sessionId}): ${formatError(e)}`,
+          );
+          return;
+        }
+        const lookup: NoteLookup = (key) => store.get(key);
+        const missingKeys: string[] = [];
+        const collectMissing = (keys: string[]): void => {
+          for (const key of keys) if (!missingKeys.includes(key)) missingKeys.push(key);
+        };
+        if (response.fullText.includes(MARKER_OPEN)) {
+          const before = response.fullText;
+          const result = expandMarkers(response.fullText, lookup);
+          response.fullText = result.text;
+          collectMissing(result.missingKeys);
+          // Live correction: the stream already emitted the raw markers, so
+          // tell the live surfaces the final text (the log/replay already
+          // carry it -- the assistant message is built from fullText after
+          // this hook). Emit only when the scanner actually changed the text:
+          // undefined-key spans stay verbatim, but a consumed escape-hatch
+          // backslash IS a change. The emitOutput guard is the user-gate
+          // idiom: a hand-built agent (tests) may lack the method.
+          if (result.text !== before && typeof agent.emitOutput === "function") {
+            agent.emitOutput("assistant_text_replaced", { content: result.text });
+          }
+        }
+        for (const tc of toolCalls) {
+          const rawArgs = tc.function?.arguments;
+          if (typeof rawArgs !== "string" || !rawArgs.includes(MARKER_OPEN)) continue;
+          const result = expandMarkers(rawArgs, lookup, { json: true });
+          // Mutate in place (the tool-call-repair pattern): finalToolCalls
+          // keeps its array, ids, and names; only the arguments change.
+          tc.function.arguments = result.text;
+          collectMissing(result.missingKeys);
+        }
+        if (missingKeys.length === 0) return;
+        logger.warn(
+          `[notes-store] refusing response: $N$ marker(s) for unstored key(s) ${missingKeys.join(", ")} (session ${sessionId})`,
+        );
+        return {
+          refuseToolCalls: {
+            reason:
+              `notes-store: $N$ expansion failed: no note is stored under ` +
+              `${missingKeys.map((k) => JSON.stringify(k)).join(", ")}. ` +
+              `Store the value with note(key, value), or check the stored keys with the notes tool or /notes, then re-issue the response.`,
+          },
+        };
       },
 
       /**
@@ -53,6 +177,7 @@ export function create(_core: CoreContext): ExtensionInstance {
        * command:dispatch pipeline hook is for intercepting OTHER commands.
        */
       [HOOKS.COMMANDS_REGISTER]: async ({ registry: commands }: { registry: AgentCommandRegistry }) => {
+        if (!notesEnabled(core)) return;
         commands.register("notes", {
           description:
             "List this session's notes store (/notes) or show one stored value (/notes <key>)",

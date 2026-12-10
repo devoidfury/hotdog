@@ -554,6 +554,26 @@ describe("content routing into the message list", () => {
     expect(container.querySelector(".compaction-result")).not.toBeNull();
   });
 
+  it("routes assistantTextReplaced onto the open streaming row (no append)", () => {
+    const { ws, chat, container } = makeChat();
+    ws.fireMessage({ type: "sessionCreated", sessionId: "s1" });
+    chat.setSession("s1");
+
+    ws.fireMessage({ type: "streamingChunk", sessionId: "s1", content: "Say $N$(greeting)$N$ now." });
+    ws.fireMessage({ type: "assistantTextReplaced", sessionId: "s1", content: "Say hello there now." });
+
+    // The dispatch lands on message-list: one row, corrected bytes.
+    const rows = container.querySelectorAll(".message.assistant");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.textContent).toBe("Say hello there now.");
+    // The tool-call boundary commits the row (no row open anymore): a
+    // correction arriving then is ignored -- never appended.
+    ws.fireMessage({ type: "toolCall", sessionId: "s1", name: "bash", toolCallId: "c1", args: "{}" });
+    ws.fireMessage({ type: "assistantTextReplaced", sessionId: "s1", content: "ignored" });
+    expect(container.querySelectorAll(".message.assistant")).toHaveLength(1);
+    expect(container.textContent).not.toContain("ignored");
+  });
+
   it("drops content events from non-active sessions", () => {
     const { ws, chat, container } = makeChat();
     ws.fireMessage({ type: "sessionCreated", sessionId: "s1" });

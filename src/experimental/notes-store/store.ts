@@ -30,8 +30,9 @@
 // run dirs until then.
 //
 // VALUES ARE INERT. A value is stored and retrieved verbatim: no template
-// expansion, no interpretation, no execution. A future expansion lever may
-// READ the store; that is out of scope here.
+// expansion, no interpretation, no execution. The `$N$` expansion lever
+// (expand.ts) READS the store to expand markers in model output; the values
+// themselves stay inert -- a marker inside a stored value is literal text.
 //
 // CAPS are constants, not config (tuning them needs a documented reason):
 // key grammar [a-zA-Z][a-zA-Z0-9_.-]{0,63}, value <= 64 KiB UTF-8, <= 200

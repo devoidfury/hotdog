@@ -602,6 +602,11 @@ export function toS2CMessage(
     case OUTPUT_EVENT.STREAM_RESET:
       // Payload-free: { type, sessionId } is the whole instruction.
       return { type: S2C.STREAM_RESET, sessionId };
+    case OUTPUT_EVENT.ASSISTANT_TEXT_REPLACED:
+      // Live-only correction: the WHOLE final body rides `content` (not a
+      // delta). The log already holds the corrected text, so replay never
+      // sends this frame; { type, sessionId, content } is the whole payload.
+      return { type: S2C.ASSISTANT_TEXT_REPLACED, sessionId, content: event.content };
     case OUTPUT_EVENT.TASK_PROGRESS:
       return {
         type: S2C.TASK_PROGRESS,

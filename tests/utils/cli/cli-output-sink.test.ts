@@ -490,6 +490,18 @@ describe("CliOutputSink", () => {
     expect(stderrWrites).toHaveLength(0);
   });
 
+  it("the text correction is ignored: no crash, nothing written (append-only ceiling)", () => {
+    // The CLI's verdict on assistantTextReplaced: the terminal is a print
+    // stream -- the raw markers already printed cannot be retracted (the
+    // same accepted ceiling emitStreamReset documents), so the event writes
+    // nothing here; the webui replaces its row on the frame instead.
+    expect(() =>
+      sink.emit({ type: OUTPUT_EVENT.ASSISTANT_TEXT_REPLACED, content: "expanded text" }),
+    ).not.toThrow();
+    expect(stdoutWrites).toHaveLength(0);
+    expect(stderrWrites).toHaveLength(0);
+  });
+
   it("emitStreamReset drops the dead attempt's buffered separator so the retry starts clean", () => {
     // A content chunk ending in a newline buffers that newline (pending
     // separator). A mid-stream retry reset discards it: the retry's first

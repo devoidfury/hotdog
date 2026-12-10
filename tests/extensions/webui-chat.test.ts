@@ -738,6 +738,7 @@ describe("createChat log-view suppression", () => {
       "handleToolCall", "handleToolResult", "handleCompacting",
       "handleCommandResult", "handleQuestion", "handleQuestionAnswered",
       "handleStreamingChunk", "handleStreamingReasoningChunk", "handleStreamReset",
+      "handleAssistantTextReplaced",
       "handleTaskProgress", "handleTokenUsage", "handleCompactionResult",
       "handleError", "addSystemMessage",
     ] as const;
@@ -755,6 +756,7 @@ describe("createChat log-view suppression", () => {
     ws.emit({ type: "streamingChunk", sessionId: "s1", content: "c" });
     ws.emit({ type: "streamingReasoningChunk", sessionId: "s1", content: "r" });
     ws.emit({ type: "streamReset", sessionId: "s1" });
+    ws.emit({ type: "assistantTextReplaced", sessionId: "s1", content: "x" });
     ws.emit({ type: "taskProgress", sessionId: "s1", taskId: "t1", activity: [] });
     ws.emit({ type: "tokenUsage", sessionId: "s1", promptTokens: 1, cachedTokens: 0, completionTokens: 1, totalTokens: 2 });
     ws.emit({ type: "compactionResult", sessionId: "s1", content: "summary" });

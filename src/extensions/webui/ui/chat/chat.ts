@@ -178,6 +178,7 @@ const LOG_VIEW_SINK: MessageListManager = {
   handleStreamingToolCall: () => {},
   setRequestPending: () => {},
   handleStreamReset: () => {},
+  handleAssistantTextReplaced: () => {},
   handleThinking: () => {},
   handleToolCall: () => {},
   handleToolResult: () => {},
@@ -1726,6 +1727,13 @@ export function createChat({
         // Drop the dead attempt's in-flight text/thinking before the
         // retry's deltas stream in (see message-list.handleStreamReset).
         list.handleStreamReset();
+        break;
+      case "assistantTextReplaced":
+        // A PROVIDER_RESPONSE handler rewrote the streamed text (the
+        // notes-store $N$ lever): replace the open streaming row's body +
+        // copy source. No open row (replay / non-streaming shape) is a
+        // no-op -- never an append (message-list.handleAssistantTextReplaced).
+        list.handleAssistantTextReplaced(data);
         break;
       case "taskProgress":
         list.handleTaskProgress(data);

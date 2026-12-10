@@ -2,7 +2,9 @@
 
 An in-session key-value store for the model: `note(key, value)` parks a
 string, `recall(key)` reads it back verbatim, `notes()` lists what is stored.
-Plus a `/notes` chat command for the user to inspect the store. Opt-in like
+Plus a `/notes` chat command for the user to inspect the store, and a
+`$N$` expansion lever that rewrites `$N$(key)$N$` markers in the model's
+output against the store (below). Opt-in like
 every `@experimental` extension: nothing loads until the user adds
 `@experimental` to `extensionPaths` (which **replaces** the default
 `@extensions` list, so keep both):
@@ -11,8 +13,17 @@ every `@experimental` extension: nothing loads until the user adds
 { "extensionPaths": ["@extensions", "@experimental"] }
 ```
 
-There are no config knobs: the caps below are constants and the tier itself
-is the gate, so an `enabled` flag would be speculative surface.
+Two config toggles ride the `notesStore` key (owner-added, 2026-12-10;
+both default **on** -- opt-outs under the tier, not additional opt-ins):
+
+- `notesStore.enabled` -- the whole extension: the tools, the `/notes`
+  command, and the `$N$` lever together. Off, nothing registers.
+- `notesStore.expansionEnabled` -- the `$N$` lever only: off, markers pass
+  through literally (no expansion, no refusal) and the `note`/`recall`
+  descriptions never teach the marker.
+
+The caps below stay constants either way: tuning a cap needs a documented
+reason.
 
 The store is **harness-side state**: the tool pipeline executes every call
 and the model never writes a file itself, so a read-only-profile worker uses
@@ -33,8 +44,9 @@ same gate `sessionPath()` applies), so a hostile id can never escape the
 store dir through the file name.
 
 **Values are inert.** A value is stored and retrieved byte-for-byte: no
-template expansion, no interpretation, no execution. A future expansion
-lever may *read* the store; that is deliberately not in scope here.
+template expansion, no interpretation, no execution. The `$N$` lever below
+*reads* the store to expand markers in model output; the values themselves
+stay inert -- a marker inside a stored value is literal text.
 
 ## Key grammar and caps (constants, not config)
 
@@ -116,6 +128,41 @@ commands, not for adding new ones):
   **tool** never dumps values into context by default, this is the user
   pulling one out).
 
+## The `$N$` expansion lever
+
+A language-agnostic text lever for reusing stored values: the model may
+write `$N$(key)$N$` markers in its output, and a `provider:response` hook
+(registered by this extension; `notesStore.expansionEnabled` gates it --
+off, markers pass through literally) expands them against the session's
+store before the response becomes an assistant message. The lever is taught through the
+`note`/`recall` tool descriptions: when a stored value is ~40+ tokens and
+would be repeated, write the marker instead of pasting the value.
+
+- **Grammar.** A marker is `$N$(` + a note key + `)$N$`, where the key
+  follows the exact `note()` grammar (`[a-zA-Z][a-zA-Z0-9_.-]{0,63}`).
+  Anything that only looks like a marker -- `$NX$...`, an unclosed
+  `$N$(key`, a digit-first or over-length key -- is not a marker and passes
+  through verbatim. The scan is single-pass, left to right, no backtracking.
+- **Inert values.** An expanded value is never rescanned: a value containing
+  `$N$(...)$N$` is output literally, so the store cannot bootstrap a second
+  expansion round and a value cannot smuggle further markers through.
+- **Tool-call arguments.** Markers inside a tool call's argument JSON expand
+  too. The inserted value is JSON-escaped (quotes, backslashes, control
+  bytes -- `JSON.stringify` semantics), so the argument JSON stays valid;
+  a JSON `\\` backslash pair is kept intact, and the expansion is a textual
+  scan-with-escaping rather than parse-and-walk (the reasoning lives in the
+  `expand.ts` header). `finalToolCalls` keeps its array, ids, and names;
+  only the argument strings change.
+- **Undefined keys.** A grammar-valid key with no note **refuses the whole
+  response** through core's `refuseToolCalls` channel (the tool-call-repair
+  pattern): no tool call from that response runs, and the model is told
+  which key(s) are missing and to store them with `note(key, value)` or
+  check them with the `notes` tool or `/notes`.
+- **Escape hatch.** A backslash immediately before the opening `$N$` escapes
+  the marker: `\$N$(key)$N$` outputs the literal `$N$(key)$N$`, and the
+  backslash is consumed. Only the opening is defanged; a marker right after
+  an escaped one still expands.
+
 ## Known limitations / follow-ups
 
 - **No delete or clear**: entries leave the store only with the session's
@@ -126,5 +173,6 @@ commands, not for adding new ones):
   integration** (deliberately out of scope): the store is context-adjacent
   state, not conversation content, and compaction never touches it.
 - **No cross-process locking** (see Lifetime).
-- **The expansion lever** (reading the store into prompts/templates) is a
-  future consumer, explicitly not built here.
+- **The `$N$` lever expands model output only.** Reading the store into
+  prompts or templates (compaction tables, system-prompt injection) is still
+  a future consumer, deliberately not built.

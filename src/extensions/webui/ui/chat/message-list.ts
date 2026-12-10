@@ -113,6 +113,13 @@ interface AssistantMessage {
   callDerived?: boolean;
 }
 interface StreamingChunk { content: string; }
+/**
+ * A PROVIDER_RESPONSE handler rewrote the streamed assistant text after the
+ * last chunk (S2C `assistantTextReplaced`, the notes-store $N$ lever): the
+ * FINAL corrected body, whole (not a delta). `content` is guarded optional
+ * at the handler: a hand-built or legacy frame omitting it corrects to "".
+ */
+interface AssistantTextReplacedMessage { content?: string; }
 interface ThinkingMessage { content: string; }
 interface ToolCallMessage { name: string; args: string; argsSummary?: string; display?: ToolDisplayWire[]; toolCallId?: string; }
 /**
@@ -280,6 +287,13 @@ export interface MessageListManager {
   /** Mid-stream provider-failure retry: drop the in-flight text/thinking
    * accumulators so the retry's deltas render into fresh renderers. */
   handleStreamReset: () => void;
+  /**
+   * A PROVIDER_RESPONSE handler rewrote the streamed assistant text after
+   * the last chunk (the notes-store $N$ lever): replace the OPEN streaming
+   * row's body and the copy source with the corrected text. No open row
+   * (replay, non-streaming shape): ignored -- never appended.
+   */
+  handleAssistantTextReplaced: (data: AssistantTextReplacedMessage) => void;
   handleThinking: (data: ThinkingMessage) => void;
   handleToolCall: (data: ToolCallMessage) => void;
   handleToolResult: (data: ToolResultMessage) => void;
@@ -1399,6 +1413,43 @@ export function createMessageList(
     syncThinkingRow();
   }
 
+  /**
+   * A PROVIDER_RESPONSE handler rewrote the streamed assistant text after
+   * the last chunk (the notes-store $N$ lever): the streamed body is stale,
+   * the corrected fullText is the row's truth. Replace the OPEN streaming
+   * row's body through the engine's own route (handleAssistantMessage's
+   * shape: parse -> render -> resetFullPaint -> kickFences) and re-point the
+   * copy source, so the user sees -- and copies -- what the log will replay.
+   *
+   * Buffered bytes land in the row FIRST: a correction can outrun the rAF
+   * flush (the hook fires right after the last chunk), and the flush is what
+   * CREATES the row. With nothing buffered and no row open, nothing was
+   * streamed live -- ignore, never append (replay / non-streaming shape;
+   * replay never sends this frame). Re-applying to an open row is idempotent:
+   * the repaint rebuilds the same body from the same text.
+   *
+   * kickFences re-points mdTrees at the corrected tree, so the row's later
+   * finalizeAssistant flushes THESE bytes through flushToEngine -- the
+   * streamed tree must never survive a correction into the committed row.
+   */
+  function handleAssistantTextReplaced({ content }: AssistantTextReplacedMessage): void {
+    flushStreamingFrames();
+    if (!currentAssistantRow) return;
+    const corrected = content ?? "";
+    // The copy source follows the correction: "raw is wire truth" -- the
+    // wire truth for this row is now the corrected text, so the footer
+    // copies what the user sees.
+    currentAssistantRaw = corrected;
+    const row = currentAssistantRow;
+    const tree = parseMarkdown(corrected);
+    row.mdHost.innerHTML = renderSessionLinkedMd(tree);
+    // The whole corrected document is engine-owned: the streaming tail the
+    // wipe stranded unmounts, nothing speaks to the orphan tree.
+    mdTailFor(row.mdHost).resetFullPaint(row.mdHost, tree);
+    streamingBlockCount = tree.children.length;
+    kickFences(tree, row.mdHost);
+  }
+
   function handleThinking({ content }: ThinkingMessage): void {
     // The committed thinking block is a FULL repaint: buffered reasoning
     // bytes precede it on the wire and must flow through the streaming lane
@@ -2330,6 +2381,7 @@ export function createMessageList(
     handleStreamingToolCall,
     setRequestPending,
     handleStreamReset,
+    handleAssistantTextReplaced,
     handleThinking,
     handleToolCall,
     handleToolResult,

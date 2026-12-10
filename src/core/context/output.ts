@@ -23,6 +23,7 @@ export const OUTPUT_EVENT = {
   TOOL_CALL_DELTA: 17,
   STREAM_RESET: 18,
   APPROVAL: 19,
+  ASSISTANT_TEXT_REPLACED: 20,
 } as const;
 
 export type OutputEventType = (typeof OUTPUT_EVENT)[keyof typeof OUTPUT_EVENT];
@@ -46,6 +47,7 @@ export const EVENT_NAME_MAP: Record<string, OutputEventType> = {
   tool_call_delta: OUTPUT_EVENT.TOOL_CALL_DELTA,
   stream_reset: OUTPUT_EVENT.STREAM_RESET,
   approval: OUTPUT_EVENT.APPROVAL,
+  assistant_text_replaced: OUTPUT_EVENT.ASSISTANT_TEXT_REPLACED,
 };
 
 export type EventName = keyof typeof EVENT_NAME_MAP;
@@ -247,6 +249,26 @@ export interface StreamResetEvent {
 }
 
 /**
+ * Live text correction: a PROVIDER_RESPONSE handler rewrote the response's
+ * fullText AFTER the stream already emitted it (today: the notes-store $N$
+ * lever expanding `$N$(key)$N$` markers -- src/experimental/notes-store/).
+ * Live surfaces replace the OPEN streaming row's assistant body (and the
+ * copy source) with this final text; nothing is appended, and a surface
+ * with no row open (replay, non-streaming shape) ignores the event. The
+ * persisted log already carries the corrected text (the assistant message
+ * is built from fullText after the hook pipeline), so replay needs nothing:
+ * LIVE-ONLY -- never persisted, never replayed. Not a stream reset: the
+ * stream succeeded, its text just changed underneath the renderer.
+ * Base sink ignores it (no switch case: printed text cannot be retracted);
+ * the websocket rides it as the live-only `assistantTextReplaced` frame.
+ */
+export interface AssistantTextReplacedEvent {
+  type: typeof OUTPUT_EVENT.ASSISTANT_TEXT_REPLACED;
+  /** The response's FINAL fullText -- the whole corrected body, not a delta. */
+  content: string;
+}
+
+/**
  * One approval verdict from the user gate, emitted for every verdict the gate
  * renders (block, human allow, grant-suppressed allow; silent auto-allows
  * record nothing). Joins its ask (the `question` event) by `toolCallId` -- a
@@ -290,6 +312,7 @@ export type OutputEvent =
   | QueueUpdateEvent
   | ToolCallDeltaEvent
   | StreamResetEvent
+  | AssistantTextReplacedEvent
   | ApprovalEvent;
 
 /** Base sink; the Agent only depends on this interface, never on a specific UI. */

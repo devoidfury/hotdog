@@ -437,6 +437,7 @@ describe("StreamBatcher - flush-before-send at every flush point", () => {
     ],
     ["footer/state", { type: S2C.SESSION_STATE, sessionId: SID, key: "working", value: false }],
     ["stream reset", { type: S2C.STREAM_RESET, sessionId: SID }],
+    ["assistant text replaced", { type: S2C.ASSISTANT_TEXT_REPLACED, sessionId: SID, content: "expanded" }],
     ["turn-usage", { type: S2C.TOKEN_USAGE, sessionId: SID }],
   ];
 

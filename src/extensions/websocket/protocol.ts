@@ -461,6 +461,13 @@ export const S2C = {
   // text/thinking accumulation (the retry re-streams from scratch). Additive;
   // no fields beyond type + sessionId.
   STREAM_RESET: "streamReset",
+  // A PROVIDER_RESPONSE handler rewrote the streamed assistant text after the
+  // last chunk (the notes-store $N$ lever): the live row's body AND copy
+  // source are replaced by this final text. Additive, live-only: the log
+  // already holds the corrected text (the mutation lands before the message
+  // is logged), so replay never needs this frame -- never persisted, never
+  // replayed, same posture as STREAM_RESET.
+  ASSISTANT_TEXT_REPLACED: "assistantTextReplaced",
   TASK_PROGRESS: "taskProgress",
   TOKEN_USAGE: "tokenUsage",
   COMPACTION_RESULT: "compactionResult",

@@ -45,6 +45,9 @@ const KEEP_DIRECT = [
   "edit",
   "overwrite",
   "append",
+  "note",
+  "recall",
+  "notes",
 ];
 
 // The shadow inventory, incl. head/tail (the filter is list-based, so

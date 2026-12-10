@@ -6,11 +6,6 @@
     "loopDetect": {
       "type": "object",
       "properties": {
-        "enabled": {
-          "type": "boolean",
-          "default": true,
-          "description": "Watch tool calls for loop patterns. Silent unless a loop is detected."
-        },
         "repeatThreshold": {
           "type": "number",
           "default": 3,

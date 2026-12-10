@@ -175,7 +175,7 @@ describe("notesStore.expansionEnabled -- the lever flag (default on)", () => {
 });
 
 describe("notesStore configSchema", () => {
-  it("the manifest declares both knobs flat under notesStore, defaulting true", async () => {
+  it("the manifest declares the custom knob; core supplies the uniform enabled", async () => {
     const manifestPath = join(import.meta.dir, "../../src/experimental/notes-store/extension.json");
     const manifest = JSON.parse(await Bun.file(manifestPath).text()) as {
       configSchema?: Record<
@@ -184,16 +184,21 @@ describe("notesStore configSchema", () => {
       >;
     };
     const schema = manifest.configSchema!.notesStore!;
-    expect(Object.keys(schema.properties!)).toEqual(["enabled", "expansionEnabled"]);
-    for (const prop of Object.values(schema.properties!)) {
-      expect(prop.type).toBe("boolean");
-      expect(prop.default).toBe(true);
-    }
-    // The schema feeds the config-defaults pipeline (what rescue and the
-    // docs lint key off): both knobs arrive as registered defaults.
+    // expansionEnabled is the extension's own lever flag (custom logic beyond a
+    // pure switch), so it stays hand-rolled. `enabled` is no longer declared
+    // here: core injects the uniform switch, and a hand-rolled copy would be a
+    // second home for the same knob.
+    expect(Object.keys(schema.properties!)).toEqual(["expansionEnabled"]);
+    expect(schema.properties!.expansionEnabled).toMatchObject({ type: "boolean", default: true });
+
+    // Both knobs still arrive as registered defaults -- the injection rides the
+    // same pipeline the manifest's own properties do (what rescue and the docs
+    // lint key off).
     const params = await getExtensionConfigDefaults(["@experimental"]);
     const entry = params.find((p) => p.key === "notesStore");
     expect(entry).toBeDefined();
     expect(entry!.defaults).toEqual({ enabled: true, expansionEnabled: true });
+    const injected = (entry!.schema as Record<string, any>).properties.enabled;
+    expect(injected).toMatchObject({ type: "boolean", default: true });
   });
 });

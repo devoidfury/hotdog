@@ -1294,6 +1294,20 @@ Why each preset is safe to ship as bundled:
 
 Extensions register their own configuration namespaces. Each extension's config is a top-level key in `defaults.json`.
 
+### The uniform `enabled` switch
+
+**Every extension has one, and you never declare it.** Core injects an `enabled` boolean (default `true`, description "Whether this extension is enabled") into every extension's config schema -- shipped, experimental, or a third-party bundle -- under `camelCase(extension name)`: `gitStatus`, `agentBrowser`, `notesStore`, `mcpClient`. `false` keeps the extension out of the load set, and the check runs at selection time, before any import: its module is **never loaded**, so it registers no tools, no hooks, no slash commands, and runs no import-time code.
+
+The key is declared before validation, so a manifest that closes its schema (`additionalProperties: false`) accepts it like any other key, and a non-boolean value is a hard startup error rather than a silently truthy string. An extension that declares `enabled` in its own `configSchema` keeps its declaration; the injected one is only added when the manifest has none.
+
+**Restart-bound.** Extension loading happens once, at startup, so flipping `<ext>.enabled` in either direction reaches a running host only after a restart (see [config-live.md](config-live.md)). A disabled extension that another enabled extension `dependsOn` follows the existing behavior for a missing extension: the dependency is dropped silently and the dependent still loads.
+
+A per-extension key with richer meaning is unaffected and keeps working inside a loaded extension -- `notesStore.expansionEnabled`, `modelSwitch.toolEnabled`, and codemode's `codeMode` chain (global default plus the per-profile `codeMode` bool) are all read by the extension itself. Note that codemode's namespace is spelled `codeMode` in its manifest while its extension name camel-cases to `codemode`, so the core switch is `codemode.enabled` -- a separate pre-load kill sitting above that chain.
+
+```json
+{ "gitStatus": { "enabled": false }, "agentBrowser": { "enabled": false } }
+```
+
 ### `agentsMd`
 
 [Agents MD](../src/extensions/agents-md) — Loads `AGENTS.md` for project context.
@@ -1351,11 +1365,12 @@ Extensions register their own configuration namespaces. Each extension's config 
 
 ### `agentBrowser`
 
-[Agent Browser](../src/extensions/agent-browser) -- shipped in the default `@extensions` set, loaded on every boot (the extension has no `enabled` key). The `agent_browser` tool drives headless browser views (`Bun.WebView`, forced-spawn Chromium — it never attaches to your running browser) for one session: named views that survive across tool calls (cap 3 per session, ephemeral storage, closed on session end), with `open`/`navigate`/`snapshot`/`click`/`type`/`press`/`screenshot`/`evaluate`/`close`/`list`. Navigation is admission-checked (https/http only, hosts resolved and private ranges blocked) and re-checked after redirects; this fences navigation only, not a page's own requests — see the extension README. The `evaluate` action runs model-authored JavaScript through `userGate`: under the shipped `default: "allow"` posture it runs (veto it with `"deny": ["agent_browser"]`), and under `"ask"`/`"deny"` a tool-level allow cannot admit it -- only a rule naming the script does, and an ask with no approval UI blocks.
+[Agent Browser](../src/extensions/agent-browser) -- shipped in the default `@extensions` set, loaded on every boot (turn it off with `agentBrowser.enabled`, the [uniform switch](#the-uniform-enabled-switch)). The `agent_browser` tool drives headless browser views (`Bun.WebView`, forced-spawn Chromium — it never attaches to your running browser) for one session: named views that survive across tool calls (cap 3 per session, ephemeral storage, closed on session end), with `open`/`navigate`/`snapshot`/`click`/`type`/`press`/`screenshot`/`evaluate`/`close`/`list`. Navigation is admission-checked (https/http only, hosts resolved and private ranges blocked) and re-checked after redirects; this fences navigation only, not a page's own requests — see the extension README. The `evaluate` action runs model-authored JavaScript through `userGate`: under the shipped `default: "allow"` posture it runs (veto it with `"deny": ["agent_browser"]`), and under `"ask"`/`"deny"` a tool-level allow cannot admit it -- only a rule naming the script does, and an ask with no approval UI blocks.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `allowLoopback` | `boolean` | `false` | Additionally admit navigation to loopback hosts (`localhost`, `127.0.0.0/8`, `::1`); all other private/reserved ranges stay blocked. This is the only config key the extension has (no `enabled` key: it loads with the default set and has no off switch). |
+| `enabled` | `boolean` | `true` | [Uniform switch](#the-uniform-enabled-switch): `false` keeps the extension out of the load set, so the tool is never registered. Restart-bound. |
+| `allowLoopback` | `boolean` | `false` | Additionally admit navigation to loopback hosts (`localhost`, `127.0.0.0/8`, `::1`); all other private/reserved ranges stay blocked. The only config key the extension declares itself; `enabled` is the one core injects. |
 
 ```json
 { "agentBrowser": { "allowLoopback": true } }
@@ -2072,7 +2087,7 @@ WebSocket upgrades at `/ws` are restricted to same-origin handshakes: the reques
 
 ### Enabled-only extensions
 
-These extensions expose a single config knob, `{ "<key>": { "enabled": <boolean, default true> } }`, to turn them off:
+These extensions declare no config key of their own, so the [uniform `enabled` switch](#the-uniform-enabled-switch) is their entire surface: `{ "<key>": { "enabled": <boolean, default true> } }`. Not an exhaustive list -- every extension carries that switch, the others just declare their own knobs alongside it.:
 
 | Config key | Extension | Provides |
 |------------|-----------|----------|

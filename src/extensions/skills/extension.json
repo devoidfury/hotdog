@@ -20,11 +20,6 @@
     "skills": {
       "type": "object",
       "properties": {
-        "enabled": {
-          "type": "boolean",
-          "default": true,
-          "description": "Whether this extension is enabled. Set to false to disable the extension entirely."
-        },
         "preloadSkills": {
           "type": "array",
           "items": {

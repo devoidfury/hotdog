@@ -7,11 +7,6 @@
     "userGate": {
       "type": "object",
       "properties": {
-        "enabled": {
-          "type": "boolean",
-          "default": true,
-          "description": "ON by default. With the default mode `default: \"allow\"`, the deny list and the built-in dangerous tier are all that hold a call (the dangerous six prompt; nothing else does): everything else runs, including a command the bash analyzer could not read, an unrecognized tool, and model-authored code (agent_browser evaluate, codemode). Set `default: \"ask\"` to make the allow list the capability list (what it omits prompts, and so does anything unreadable), or `\"deny\"` for an allowlist-only run. Set false to load nothing: no hooks, no prompts, no enforcement -- not even the built-in tiers. Toggling this field is boot-owned (restart-required)."
-        },
         "default": {
           "type": "string",
           "enum": ["ask", "allow", "deny"],

@@ -55,11 +55,6 @@ extension loader uses `extension.json` presence to identify valid extensions; lo
     "myExtension": {
       "type": "object",
       "properties": {
-        "enabled": {
-          "type": "boolean",
-          "default": true,
-          "description": "Whether this extension is enabled"
-        },
         "timeout": {
           "type": "number",
           "default": 30,
@@ -71,6 +66,16 @@ extension loader uses `extension.json` presence to identify valid extensions; lo
   }
 }
 ```
+
+Note what is NOT in that `configSchema`: `enabled`. Core injects a uniform
+`enabled` boolean (default `true`) into every extension's schema under
+`camelCase(name)` -- `myExtension.enabled` above -- before validation runs, so
+`additionalProperties: false` never rejects it and `myExtension.enabled: false`
+keeps the extension out of the load set without its module ever being imported.
+Restart-bound, like every extension knob. Declaring `enabled` yourself is still
+allowed (your prose wins; core does not double-declare), but it is redundant
+unless the key means something beyond on/off. See
+[config-reference.md](../config-reference.md#the-uniform-enabled-switch).
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|

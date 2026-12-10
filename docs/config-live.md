@@ -160,6 +160,7 @@ The complete list. Anything not listed as live above answers `restart-required`,
 **By policy (trust boundary):**
 
 - `extensionPaths`, `extensionAutoload`, `extensions`, `services`, every `<ext>.enabled`, `mcpServers[].*` (and the MCP client connect/close timeouts, which resolve into live connections), `modelSwitch.toolEnabled` (tool registration lifecycle).
+  - `<ext>.enabled` means every extension, not just the ones that declare the key: core injects the switch into each extension's schema during discovery, so the row exists for all of them and answers `restart-required` for all of them. Loading happens at startup -- a disabled extension is never imported, and there is no live unload-and-reload for one that was off at boot.
 - `webui.host` (rebinding moves a cleartext credential surface across a network boundary mid-run).
 - `bashTool.env` (a subprocess environment map is a code-execution channel; it is boot-snapshotted and its values are never echoed).
 

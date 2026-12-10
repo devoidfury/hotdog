@@ -82,9 +82,10 @@ session's views are closed on `session:end`).
    seam (no `mock.module` anywhere). Unit tests run against a fake view
    (routing, gating, lifecycle, caps); one real-chromium smoke test is gated on
    browser presence and skips loudly (reason in the describe title) otherwise.
-8. **Config**: exactly one key, `agentBrowser.allowLoopback` -- no `enabled`
-   key: the tool loads with the default set and there is no per-extension
-   off switch. See `docs/config-reference.md`.
+8. **Config**: one key of its own, `agentBrowser.allowLoopback`, plus
+   `agentBrowser.enabled` -- the uniform per-extension switch core injects into
+   every extension's schema (`false` keeps this one out of the load set, so its
+   module is never imported; restart-bound). See `docs/config-reference.md`.
 9. **Viewport honesty** (the raw-click offset fix): the constructor's
    width/height size the Chrome **window**, so `open` calls
    `resize(1280, 900)` (a layout-viewport override that survives navigate)

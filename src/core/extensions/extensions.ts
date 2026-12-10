@@ -107,6 +107,72 @@ export async function isExtensionDirectory(dirPath: string): Promise<boolean> {
   return false;
 }
 
+/**
+ * The core-uniform ON/OFF switch: `<camelCase(name)>.enabled`, boolean, default
+ * true. Core injects it into EVERY extension's configSchema -- shipped,
+ * experimental, or third-party -- at manifest normalization, which sits upstream
+ * of the unified-schema merge (`loadExtensionSchemas`) and of config validation.
+ * That ordering is the point: the property is DECLARED before any
+ * `additionalProperties: false` check runs, so a manifest that closes its schema
+ * cannot reject the switch, and every extension gets a defaulting, validating,
+ * file-settable key instead of a hand-rolled copy per manifest.
+ *
+ * A manifest that declares `enabled` itself keeps its own declaration verbatim
+ * (its prose included); core never double-declares the property.
+ */
+const ENABLED_SWITCH: Record<string, unknown> = {
+  type: "boolean",
+  default: true,
+  description: "Whether this extension is enabled",
+};
+
+/** The config key the switch lives under -- the same key the pre-import gate reads. */
+export function extensionConfigKey(name: string): string {
+  return camelCase(name);
+}
+
+export function withEnabledSwitch(
+  name: string,
+  configSchema: Record<string, unknown> | null,
+): Record<string, unknown> {
+  const key = extensionConfigKey(name);
+  const out: Record<string, unknown> = { ...(configSchema ?? {}) };
+  const block = out[key];
+
+  // A block that is not a schema object at all: the manifest owns that shape,
+  // leave it alone rather than clobber it with a fabricated one.
+  if (block !== undefined && (typeof block !== "object" || block === null || Array.isArray(block))) {
+    return out;
+  }
+
+  if (block === undefined) {
+    out[key] = {
+      type: "object",
+      properties: { enabled: { ...ENABLED_SWITCH } },
+      additionalProperties: false,
+      layers: [{ source: "config", key }, { default: {} }],
+    };
+    return out;
+  }
+
+  const properties = (block as Record<string, unknown>).properties;
+  if (
+    properties !== undefined &&
+    (typeof properties !== "object" || properties === null || Array.isArray(properties))
+  ) {
+    return out;
+  }
+  if (properties && "enabled" in (properties as Record<string, unknown>)) return out;
+
+  // Injected first: `enabled` is the first row of every extension's settings
+  // section, the way the docs list it.
+  out[key] = {
+    ...(block as Record<string, unknown>),
+    properties: { enabled: { ...ENABLED_SWITCH }, ...((properties ?? {}) as Record<string, unknown>) },
+  };
+  return out;
+}
+
 function defaultExtensionMetadata(name: string, metaPath: string): ExtensionMetadata {
   return {
     name,
@@ -231,15 +297,20 @@ async function readExtensionMetadata(dirPath: string): Promise<ExtensionMetadata
     isSubcommand: flag?.isSubcommand === true,
   }));
 
+  const extensionName = meta.name ? `${meta.name}` : name;
+
   return {
-    name: meta.name ? `${meta.name}` : name,
+    name: extensionName,
     provides,
     loadOrder,
     description: typeof meta.description === "string" ? meta.description : "",
     dependsOn: fieldArray<string>(meta, "dependsOn", metaPath),
     autoload: meta.autoload !== false,
     sdk,
-    configSchema,
+    // The uniform switch rides every parsed manifest, including one that declares
+    // no configSchema at all; a manifest that failed to parse keeps none (see
+    // brokenMetadata -- fabricating schema for bytes we could not read is a lie).
+    configSchema: withEnabledSwitch(extensionName, configSchema),
     cliSubcommands,
     cliFlags,
     services: fieldObject(meta, "services", metaPath) as Record<string, unknown[]>,
@@ -532,6 +603,22 @@ export async function getExtensionConfigSchemas(
   return schemas;
 }
 
+/**
+ * THE pre-import gate. Reads the resolved `<camelCase(name)>.enabled` -- the
+ * uniform switch core injects into every extension's schema (withEnabledSwitch),
+ * so the key exists and defaults true for every extension, hand-rolled copies
+ * notwithstanding. A false here drops the extension from the load set that
+ * main.ts imports: its module is never imported, so it registers no
+ * hooks/tools/commands and runs no import-time side effects.
+ *
+ * RESTART-BOUND: loading happens once, at startup. Flipping the key (either
+ * direction) reaches an already-running host only after a restart; there is no
+ * live unload-and-reload for a newly enabled extension, and disabling a loaded
+ * one is not wired to the live-config apply chain either.
+ *
+ * No config at all (an embedder that never built one) reads as enabled: the
+ * switch defaults on, and a missing block is not a verdict.
+ */
 export function isExtensionEnabled(
   extName: string,
   config: CoreConfigWithExtensions | null | undefined,
@@ -556,6 +643,12 @@ export async function getExtensionsToLoad(
 
   const discovered = await discoverExtensions(extensionPaths, serviceOverrides);
 
+  // enabled:false dominates the selection: it is applied before the autoload
+  // flag and the explicit `extensions` list, and the dependency pass below sees
+  // only the survivors, so a dependency on a disabled extension is dropped
+  // exactly like a dependency on an extension that is not there at all -- the
+  // dependent still loads, without it (pinned by
+  // tests/core/extensions-enabled-seam.test.ts).
   const enabledExtensions = config
     ? discovered.filter((ext) => isExtensionEnabled(ext.name, config))
     : discovered;

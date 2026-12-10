@@ -482,7 +482,14 @@ describe("extension.json manifest validation", async () => {
       expect(result[0]!.autoload).toBe(false);
       expect(result[0]!.description).toBe("a valid one");
       expect(result[0]!.dependsOn).toEqual(["core-tools"]);
-      expect(result[0]!.configSchema).toEqual({ type: "object" });
+      // The manifest's own configSchema survives verbatim; core appends the
+      // uniform switch under camelCase(name) -- this manifest declares no key
+      // for the extension, so the block is synthesized.
+      expect(result[0]!.configSchema).toMatchObject({ type: "object" });
+      expect((result[0]!.configSchema as Record<string, any>).renamed.properties.enabled).toMatchObject({
+        type: "boolean",
+        default: true,
+      });
       expect(result[0]!.services).toEqual({ "x.y": ["do"] });
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });

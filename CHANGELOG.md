@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **extensions - one uniform `enabled` switch, injected by core, checked before any
+  extension code is imported.** Every extension now carries
+  `<camelCase(name)>.enabled` (boolean, default `true`) in its resolved config
+  schema, whether or not its manifest declares it: core injects the property at
+  manifest normalization, upstream of the unified-schema merge and of config
+  validation, so a manifest with `additionalProperties: false` accepts the key
+  like any other and a non-boolean value is a hard startup error instead of a
+  silently truthy string. Five extensions that declared no configSchema at all
+  (`aspects`, `role-mapping-default`, `wire-format-xml`, `desktop`, `sauce`) gain
+  the key and a settings row with it. A `false` drops the extension from the load
+  set before its module is imported: no hooks, no tools, no commands, no
+  import-time side effects. Restart-bound, like every extension knob. The 34
+  manifests that hand-rolled a pure on/off `enabled` -- the 32 shipped and
+  experimental ones plus the two bundled examples -- drop their copy; the
+  injected one covers them, and `gitStatus.enabled: false` and friends keep
+  validating and keep working. `agentBrowser`, which had no off switch, has one.
+  Keys with meaning beyond on/off stay hand-rolled: `codeMode.enabled` (the
+  global default under codemode's per-profile chain),
+  `notesStore.expansionEnabled`, `modelSwitch.toolEnabled`/`commandEnabled`.
+  Codemode's manifest spells its namespace `codeMode` while its name camel-cases
+  to `codemode`, so its core switch is the separate `codemode.enabled`.
+
 - **userGate - what the mode matrix means for your config, and where it is written down.**
   The three mode rows changed under the existing keys, so this records the user-facing
   change the three entries below build the machinery for: the dangerous six (`rm`, `curl`,

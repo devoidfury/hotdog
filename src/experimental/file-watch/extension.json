@@ -7,11 +7,6 @@
     "fileWatch": {
       "type": "object",
       "properties": {
-        "enabled": {
-          "type": "boolean",
-          "default": true,
-          "description": "Whether this extension is enabled"
-        },
         "notify": {
           "type": "boolean",
           "default": true,

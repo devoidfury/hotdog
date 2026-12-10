@@ -108,9 +108,13 @@ describe("codemode manifest", () => {
     // codeMode.enabled (global default true): the profile `codeMode` bool
     // overrides it per agent (enablement.ts). execModelEnv is the argv exec
     // tool's env gate (schema-owned allowlist, no code-resident default).
+    // `codemode` (camelCase of the extension name, which this manifest's
+    // codeMode spelling does not match) is core's injected uniform switch:
+    // the pre-load kill that sits ABOVE the extension's own chain.
     expect(Object.keys((meta.configSchema ?? {}) as Record<string, unknown>)).toEqual([
       "codeMode",
       "execModelEnv",
+      "codemode",
     ]);
     expect(meta.loadOrder).toBe(10);
   });

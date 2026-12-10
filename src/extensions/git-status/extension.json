@@ -8,11 +8,6 @@
     "gitStatus": {
       "type": "object",
       "properties": {
-        "enabled": {
-          "type": "boolean",
-          "default": true,
-          "description": "Whether this extension is enabled"
-        },
         "refreshIntervalSecs": {
           "type": "number",
           "default": 3,

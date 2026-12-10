@@ -7,11 +7,6 @@
     "fileAttachment": {
       "type": "object",
       "properties": {
-        "enabled": {
-          "type": "boolean",
-          "default": true,
-          "description": "Whether this extension is enabled. Set to false to disable the extension entirely."
-        },
         "maxFileSize": {
           "type": "integer",
           "description": "Deprecated alias for the root uploadLimits.maxFileSize (the root key wins when both are set). Maximum file size in bytes to expand for text files (root default: 100KB)."

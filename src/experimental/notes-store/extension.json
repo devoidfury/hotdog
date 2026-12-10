@@ -7,11 +7,6 @@
     "notesStore": {
       "type": "object",
       "properties": {
-        "enabled": {
-          "type": "boolean",
-          "default": true,
-          "description": "Whether the extension is active: the note/recall/notes tools, the /notes command, and the expansion lever together. false turns the whole extension off. Owner-added toggle (2026-12-10): the @experimental tier stays the outer opt-in; this is an opt-out."
-        },
         "expansionEnabled": {
           "type": "boolean",
           "default": true,

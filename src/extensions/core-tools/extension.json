@@ -7,11 +7,6 @@
     "coreTools": {
       "type": "object",
       "properties": {
-        "enabled": {
-          "type": "boolean",
-          "default": true,
-          "description": "Whether this extension is enabled. Set to false to disable the extension entirely."
-        },
         "readToolLimit": {
           "type": "number",
           "minimum": 0,

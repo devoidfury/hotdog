@@ -5,10 +5,14 @@
 
 import { afterAll, describe, expect, it } from "bun:test";
 import {
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
+  readSync,
+  readdirSync,
   realpathSync,
   rmSync,
   statSync,
@@ -222,21 +226,43 @@ describe("WorkflowSubmitTool.execute: size cap", () => {
 // ── overwrite freshness ─────────────────────────────────────────────────────
 
 describe("WorkflowSubmitTool.execute: resubmit freshness", () => {
-  it("replaces the file with a fresh one (new inode, new content)", async () => {
+  it("replaces the file with the new content, leaving nothing of the old one", async () => {
     const dir = freshDir();
+    const p = join(dir, "f.txt");
     const t = tool();
     const first = await t.execute({ filename: "f.txt", content: "v1" }, ctxFor(dir));
     expect(first.isOk()).toBe(true);
-    const before = statSync(join(dir, "f.txt"));
+    const before = statSync(p);
     const second = await t.execute({ filename: "f.txt", content: "v2-longer" }, ctxFor(dir));
     expect(second.isOk()).toBe(true);
     expect(second.output).toContain("9 bytes");
-    const after = statSync(join(dir, "f.txt"));
-    expect(readFileSync(join(dir, "f.txt"), "utf-8")).toBe("v2-longer");
-    // rm + exclusive create: the second submission is a NEW file, so the
-    // gate's mtime-freshness check can never see the old copy.
-    expect(after.ino).not.toBe(before.ino);
-    expect(after.mtimeMs).toBeGreaterThanOrEqual(before.mtimeMs);
+    // What the accept gate reads at turn end: exactly the new submission, no
+    // old bytes, and no `.f.txt.new-*` sibling left by the exclusive create.
+    expect(readFileSync(p, "utf-8")).toBe("v2-longer");
+    expect(statSync(p).size).toBe(9);
+    expect(readdirSync(dir)).toEqual(["f.txt"]);
+    // Freshness is the gate's mtime check, not the file's identity: a
+    // resubmit never leaves it older than the first submission. Inode numbers
+    // are deliberately NOT compared -- unlink frees the number for immediate
+    // reuse on ext4/overlay (never on tmpfs), so pinning it pins the allocator.
+    expect(statSync(p).mtimeMs).toBeGreaterThanOrEqual(before.mtimeMs);
+  });
+
+  it("a resubmit is a new file: a reader holding the old copy never sees the new bytes", async () => {
+    const dir = freshDir();
+    const t = tool();
+    expect((await t.execute({ filename: "f.txt", content: "v1" }, ctxFor(dir))).isOk()).toBe(true);
+    const held = openSync(join(dir, "f.txt"), "r");
+    try {
+      expect((await t.execute({ filename: "f.txt", content: "v2-longer" }, ctxFor(dir))).isOk()).toBe(true);
+      const buf = Buffer.alloc(32);
+      const n = readSync(held, buf, 0, buf.length, 0);
+      // rm-then-exclusive-create, not an in-place truncate: the old file is
+      // unlinked, so no reader can observe a half-applied submission.
+      expect(buf.toString("utf8", 0, n)).toBe("v1");
+    } finally {
+      closeSync(held);
+    }
   });
 });
 

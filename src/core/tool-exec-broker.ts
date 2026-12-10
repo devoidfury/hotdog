@@ -1137,7 +1137,19 @@ export class ToolExecBroker implements ToolExecLink {
       return;
     }
     if (frame.op === "log") {
-      logger[frame.level](`[tool-exec:broker] ${frame.msg}`);
+      // Defense in depth: the relay whitelists runner levels, but this site
+      // must never index the logger with a bare wire string -- an off-set
+      // level would throw inside the stdout handler. Own function properties
+      // only, so prototype-shaped keys ("__proto__", "constructor") cannot
+      // ride through as inherited members either.
+      const level = frame.level;
+      if (
+        typeof level === "string" &&
+        Object.hasOwn(logger, level) &&
+        typeof logger[level] === "function"
+      ) {
+        logger[level](`[tool-exec:broker] ${frame.msg}`);
+      }
     }
   }
 

@@ -3,6 +3,7 @@
 import crypto from "node:crypto";
 import { LlmError } from "../error.ts";
 import { logger } from "@utils/logger.ts";
+import { buildAliasPattern } from "../marker-mangler.ts";
 import type { MarkerMangler } from "../marker-mangler.ts";
 import type { StreamEvent } from "./client.ts";
 import { ToolCall } from "../context/message.ts";
@@ -146,6 +147,24 @@ function mergeUsage(
     if (typeof t !== "number" || !Number.isFinite(t) || t < sum) out.total_tokens = sum;
   }
   return out;
+}
+
+/**
+ * Parse-boundary gate for wire tool-call ids (CORE-H1). The id is
+ * model-controlled text: one carrying `<`/`>` markup -- or a mangler-alias
+ * shape, which a later unescape() would turn back into a live protected
+ * marker -- must never be stored and re-sent, where a chat template
+ * interpolating tool_call_id would re-expose it as live markup next request.
+ * Replace with a fresh uuid: correlation only needs the id unique per call,
+ * never stable across the serialize/parse round-trip (the sanitized id is
+ * what gets stored, so the assistant tool_calls and their tool results stay
+ * paired from here on).
+ */
+function sanitizeToolCallId(id: unknown): string {
+  if (typeof id !== "string" || id === "") return crypto.randomUUID();
+  if (id.includes("<") || id.includes(">")) return crypto.randomUUID();
+  if (buildAliasPattern().test(id)) return crypto.randomUUID();
+  return id;
 }
 
 // ── StreamProcessor ──────────────────────────────────────────────────────────
@@ -369,9 +388,10 @@ export class StreamProcessor {
     if (toolCallsBuffer.size > 0) {
       finalToolCalls = Array.from(toolCallsBuffer.values()).map((tc) => ({
         // Non-string ids pass live but get dropped by sanitizeToolCalls on
-        // resume (repair.ts treats them as impossible on a legal wire), so
-        // sloppy provider ids must be replaced here, not shipped.
-        id: typeof tc.id === "string" && tc.id ? tc.id : crypto.randomUUID(),
+        // resume (repair.ts treats them as impossible on a legal wire), and
+        // markup/alias-shaped ids would re-expose as live text on replay --
+        // both are replaced here, at the parse boundary, never shipped.
+        id: sanitizeToolCallId(tc.id),
         type: "function",
         function: {
           name: unescape(tc.name),

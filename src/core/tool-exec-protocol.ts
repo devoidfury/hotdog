@@ -241,10 +241,27 @@ export interface ReleasedFrame {
   session: string;
   seq: number;
 }
+export type LogFrameLevel = "debug" | "info" | "warn" | "error";
 export interface LogFrame {
   op: "log";
-  level: "debug" | "info" | "warn" | "error";
+  level: LogFrameLevel;
   msg: string;
+}
+
+/** The logger's closed level set; frames are unverified JSON until coerced. */
+const LOG_FRAME_LEVELS: readonly string[] = ["debug", "info", "warn", "error"];
+
+/**
+ * Coerce an unverified wire level into the logger's closed set. Anything
+ * else -- bogus strings, prototype-shaped keys like "__proto__" -- degrades
+ * to "warn": indexing the logger with an arbitrary string yields undefined,
+ * and the resulting TypeError inside a stdio handler kills the process, so
+ * the runner (the declared adversary) must never get to pick the level.
+ */
+export function coerceLogFrameLevel(level: unknown): LogFrameLevel {
+  return typeof level === "string" && LOG_FRAME_LEVELS.includes(level)
+    ? (level as LogFrameLevel)
+    : "warn";
 }
 export type InboundFrame = OkFrame | FailFrame | ReadyFrame | ReleasedFrame | LogFrame;
 

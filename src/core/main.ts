@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 
-import { initializeLogger, logger, resolveLogLevel, resolveLogTarget, logBootConfigWarnings } from "@utils/logger.ts";
+import { initializeLogger, logger, resolveLogLevel, resolveLogTarget, logBootConfigWarnings, setLogTarget } from "@utils/logger.ts";
 import { suggestCandidates } from "@utils/strings.ts";
 import { createToolRegistry } from "./extensions/tool-registry.ts";
 import {
@@ -19,7 +19,14 @@ import { createCompletionService } from "./completion.ts";
 import type { CoreContext, ExtensionInstance, ToolMetadataPayload } from "./extensions/types.ts";
 import type { ToolMetadata } from "./extensions/tool-registry.ts";
 import { parseArgs, generateHelpText } from "./cli.ts";
-import { loadConfig, buildConfig, getDefaultConfig, type CliArgv } from "./config/index.ts";
+import {
+  loadConfig,
+  buildConfig,
+  getDefaultConfig,
+  holdRemovedKeyWarnings,
+  flushRemovedKeyWarnings,
+  type CliArgv,
+} from "./config/index.ts";
 import { createConfigStore, type ConfigStore } from "./config/store.ts";
 import { registerConfigApplyHook } from "./config/apply-hooks.ts";
 import { peekLogBootPosture } from "./config/boot-posture.ts";
@@ -264,16 +271,20 @@ export async function main(): Promise<number> {
   const logPosture = peekLogBootPosture(earlyConfigFlags);
   const minLevel = resolveLogLevel(logPosture.logLevel);
   const logTarget = resolveLogTarget(logPosture.logTarget);
-  initializeLogger({ hooks, minLevel, target: logTarget });
-  // An out-of-set config value fell back to the default above; name it once
-  // now that an output channel exists. With logTarget "none" these warns are
-  // suppressed by design (no writer is attached) -- silence was requested.
-  for (const warning of logBootConfigWarnings(logPosture)) logger.warn(warning);
-
-  // One-shot sessions/data layout migration (moved workflows/ and
-  // task-lanes/ out of the sessions dir). Must run before any extension or
-  // subcommand touches those dirs; never fatal.
-  migrateDataLayout();
+  // Machine surfaces (--json / --json-events flags) share stdout with machine
+  // records: AGENTS.md sends diagnostics to stderr in --json mode everywhere,
+  // and docs/machine-rpc.md promises stdout carries only records. A configured
+  // logTarget "stdout" would contaminate them, so force stderr BEFORE init --
+  // even pre-parse warnings (boot posture, data-layout migration) then land on
+  // stderr. `rpc` has no flag token and is forced post-parse instead (below).
+  // "none" is left alone: silence was requested and nothing is written anywhere.
+  const argv = process.argv.slice(2);
+  const jsonSurface = argv.includes("--json") || argv.includes("--json-events");
+  initializeLogger({
+    hooks,
+    minLevel,
+    target: jsonSurface && logTarget === "stdout" ? "stderr" : logTarget,
+  });
 
   const configRegistry = new ConfigRegistry();
 
@@ -299,7 +310,10 @@ export async function main(): Promise<number> {
   try {
     // Same flag layer parseArgs will apply (flag > env > cwd/etc): a broken
     // host config must not abort a run whose --config/-config-dir points
-    // somewhere valid.
+    // somewhere valid. Removed-key nudges are held across this peek: the
+    // machine-surface stream decision lands after parseArgs, and a warn
+    // emitted here would ride a machine surface's stdout.
+    holdRemovedKeyWarnings();
     minimalConfig = await loadConfig(earlyConfigFlags.config, earlyConfigFlags.configDir);
   } catch (e) {
     earlyConfigError = e;
@@ -359,6 +373,10 @@ export async function main(): Promise<number> {
   try {
     cli = parseArgs(configRegistry, cliSubcommandRegistry.names());
   } catch (e: unknown) {
+    // Release any removed-key nudges held across the early peek: the usage
+    // error below is the run's whole output; a parse failure is a human
+    // surface, so they emit on the configured target rather than hang around.
+    flushRemovedKeyWarnings();
     if (e instanceof CliError) {
       // Parse-phase usage failure: getopt-style exit 2 so scripts can tell
       // "invoked wrong" from runtime failures (1). The offending token goes
@@ -386,6 +404,24 @@ export async function main(): Promise<number> {
     }
     throw e;
   }
+
+  // `hotdog rpc` is a machine surface with no flag token: stdout there carries
+  // only JSONL records (docs/machine-rpc.md), so a configured logTarget
+  // "stdout" is forced to stderr now that argv is parsed. setLogTarget leaves
+  // a "none" posture alone (silence was requested).
+  if (cli.subcommand === "rpc") setLogTarget("stderr");
+
+  // The stream decision is made; everything that was held or deferred across
+  // the pre-parse window emits on the decided target from here on.
+  flushRemovedKeyWarnings();
+  // An out-of-set config value fell back to the default at init; name it once
+  // now that the target is final. With logTarget "none" these warns are
+  // suppressed by design (no writer is attached) -- silence was requested.
+  for (const warning of logBootConfigWarnings(logPosture)) logger.warn(warning);
+  // One-shot sessions/data layout migration (moved workflows/ and
+  // task-lanes/ out of the sessions dir). Must run before any extension or
+  // subcommand touches those dirs; never fatal.
+  migrateDataLayout();
 
   if (cli.version) {
     console.log(`hotdog ${pkg.version}`);

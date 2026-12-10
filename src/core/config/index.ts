@@ -233,6 +233,34 @@ export async function loadConfig(
  */
 const warnedRemovedKeys = new Set<string>();
 
+// Machine surfaces (docs/machine-rpc.md: stdout carries only records) decide
+// their log stream after argv is parsed, but the early pre-parse config peek
+// reads the same file before that decision exists. main() holds removed-key
+// warnings across the peek and flushes them once the stream is decided, so a
+// boot nudge never rides a machine surface's record stream.
+let holdRemovedKeys = false;
+const heldRemovedKeyWarnings: Array<[norm: string, message: string]> = [];
+
+/** Begin holding removed-key warnings (main.ts wraps the early peek with it). */
+export function holdRemovedKeyWarnings(): void {
+  holdRemovedKeys = true;
+}
+
+/**
+ * Release the hold and emit what it collected. Idempotent -- a flush without
+ * a hold is a no-op. The dedupe mark lands HERE, not at hold time, so a later
+ * loadConfig in the same process stays quiet about the same key; a held copy
+ * that duplicates one already marked is dropped at flush.
+ */
+export function flushRemovedKeyWarnings(): void {
+  holdRemovedKeys = false;
+  for (const [norm, message] of heldRemovedKeyWarnings.splice(0)) {
+    if (warnedRemovedKeys.has(norm)) continue;
+    warnedRemovedKeys.add(norm);
+    logger.warn(message);
+  }
+}
+
 /** Test seam: the process-wide dedupe is the documented ceiling, but a test
  *  that WARNED the key (rescue's own harness) must not silence the next
  *  file's load in a shared runner process. Never called in product paths. */
@@ -247,15 +275,19 @@ function warnRemovedConfigKeys(raw: unknown): void {
     if (!hit) continue;
     const norm = normalizeRemovedKey(key);
     if (warnedRemovedKeys.has(norm)) continue;
-    warnedRemovedKeys.add(norm);
     // Name the key as the user wrote it (rescue's style), explain with the
     // tombstone's plain user note (the boot nudge is user output and never
     // speaks retirement archaeology).
-    logger.warn(
+    const message =
       `config key "${key}" is removed and ignored - replaced by ${hit.replacement}. ` +
-        (hit.note ? `${hit.note} ` : "") +
-        "Run `hotdog rescue` for the line.",
-    );
+      (hit.note ? `${hit.note} ` : "") +
+      "Run `hotdog rescue` for the line.";
+    if (holdRemovedKeys) {
+      heldRemovedKeyWarnings.push([norm, message]);
+      continue;
+    }
+    warnedRemovedKeys.add(norm);
+    logger.warn(message);
   }
 }
 

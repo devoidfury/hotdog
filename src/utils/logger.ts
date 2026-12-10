@@ -100,6 +100,8 @@ let _hooks: HookSystem | null = null;
 
 let _minLevelNum: number = LOG_LEVELS.warn;
 
+let _target: LogTarget = "stderr";
+
 let _initialized: boolean = false;
 
 /** queue for messages emitted before initialization */
@@ -118,6 +120,7 @@ export interface InitializeLoggerOptions {
 export function resetLoggerForTesting(): void {
   _hooks = null;
   _minLevelNum = LOG_LEVELS.warn;
+  _target = "stderr";
   _initialized = false;
   _preloadQueue = [];
 }
@@ -134,26 +137,44 @@ export function initializeLogger({
   if (_initialized) return;
   _hooks = hooks;
   _minLevelNum = LOG_LEVELS[minLevel] ?? LOG_LEVELS.warn;
+  _target = target;
   _initialized = true;
 
+  // "none" attaches no writer at all (silence was requested, nothing to
+  // re-point later); the hook reads _target at write time, so setLogTarget
+  // can re-point an attached writer without re-registering.
   if (target !== "none") {
-    const stream = target === "stdout" ? process.stdout : process.stderr;
-    hooks.on("log", (data) => {
-      const { level, message, metadata } = data as LogEvent;
-      if (LOG_LEVELS[level] < _minLevelNum) return;
-      const ts = new Date().toISOString().slice(11, 19);
-      const prefix = `[${level.toUpperCase()}] ${ts}`;
-      const line = metadata
-        ? `${prefix} ${message} ${JSON.stringify(metadata)}`
-        : `${prefix} ${message}`;
-      stream.write(line + "\n");
-    });
+    hooks.on("log", _logHook);
   }
 
   for (const msg of _preloadQueue) {
     _emit(...msg);
   }
   _preloadQueue = [];
+}
+
+function _logHook(data: unknown): void {
+  const { level, message, metadata } = data as LogEvent;
+  if (LOG_LEVELS[level] < _minLevelNum) return;
+  const ts = new Date().toISOString().slice(11, 19);
+  const prefix = `[${level.toUpperCase()}] ${ts}`;
+  const line = metadata
+    ? `${prefix} ${message} ${JSON.stringify(metadata)}`
+    : `${prefix} ${message}`;
+  const stream = _target === "stdout" ? process.stdout : _target === "stderr" ? process.stderr : null;
+  stream?.write(line + "\n");
+}
+
+/**
+ * Re-point the logger's output after initialization. Machine surfaces use it
+ * to force stderr when config chose stdout: there stdout carries only
+ * machine records (docs/machine-rpc.md), so a log line on it is contamination.
+ * A "none" posture is left alone by policy -- callers only re-point an active
+ * stream, silence stays silence.
+ */
+export function setLogTarget(target: LogTarget): void {
+  if (_target === "none") return;
+  _target = target;
 }
 
 function _emit(

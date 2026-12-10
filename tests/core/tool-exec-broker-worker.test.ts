@@ -548,6 +548,46 @@ describe("relayRunnerLine", () => {
     expect(runnerB.pending.has("theirs")).toBe(true);
   });
 
+  it("degrades a hostile log level to warn instead of relaying it raw (SESS-01)", () => {
+    startCapture();
+    const state = makeState();
+    const { entry } = fakeEntry();
+    // The runner is the declared adversary: its log level is model-authored
+    // text and must never ride to writeSupervisor raw. Off-set levels --
+    // bogus names, prototype-shaped keys, non-strings -- degrade to warn at
+    // the relay, so no consumer ever indexes a logger with one.
+    const hostile: unknown[] = [
+      "trace",
+      "__proto__",
+      "constructor",
+      "toString",
+      "hasOwnProperty",
+      42,
+      null,
+      undefined, // JSON.stringify drops the key: frame.level is undefined
+    ];
+    for (const level of hostile) {
+      relayRunnerLine(
+        "s rw",
+        entry,
+        JSON.stringify({ op: "log", level, msg: `x-${String(level)}` }),
+        state,
+      );
+    }
+    const frames = captured.filter((f) => f.op === "log");
+    expect(frames).toHaveLength(hostile.length);
+    for (const f of frames) {
+      expect(f.level).toBe("warn");
+      expect(f.msg).toContain("runner[s rw]:");
+    }
+    // Legal levels still pass through verbatim.
+    relayRunnerLine("s rw", entry, JSON.stringify({ op: "log", level: "debug", msg: "ok" }), state);
+    expect(captured[captured.length - 1]!.level).toBe("debug");
+    expect(captured[captured.length - 1]!.msg).toBe("runner[s rw]: ok");
+    // Nothing leaked into the prototype chain.
+    expect(({} as Record<string, unknown>)["warn"]).toBeUndefined();
+  });
+
   it("a post-cancel reply still relays: routeCancel leaves the id pending", () => {
     startCapture();
     const state = makeState();

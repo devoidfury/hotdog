@@ -8,6 +8,7 @@ import {
   resolveLogTarget,
   logBootConfigWarnings,
   initializeLogger,
+  setLogTarget,
   logger,
   resetLoggerForTesting,
 } from "@utils/logger.ts";
@@ -136,6 +137,49 @@ describe("initializeLogger", () => {
     initializeLogger({ hooks, minLevel: "debug", target: "stderr" });
     // Handler is registered (count increases or stays same if already initialized by setup)
     expect(hooks.handlerCount("log") >= beforeCount).toBe(true);
+  });
+
+  it("setLogTarget re-points an initialized writer; a none posture stays silent", () => {
+    const hooks = new HookSystem();
+    let out = "";
+    let err = "";
+    const origOut = process.stdout.write;
+    const origErr = process.stderr.write;
+    process.stdout.write = ((chunk: unknown) => {
+      out += String(chunk);
+      return true;
+    }) as typeof process.stdout.write;
+    process.stderr.write = ((chunk: unknown) => {
+      err += String(chunk);
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      // Machine surfaces re-point a stdout-configured logger to stderr after
+      // the stream decision; the hook reads the target at write time.
+      resetLoggerForTesting();
+      initializeLogger({ hooks, minLevel: "debug", target: "stdout" });
+      logger.warn("to-stdout");
+      expect(out).toContain("to-stdout");
+      setLogTarget("stderr");
+      logger.warn("to-stderr");
+      expect(err).toContain("to-stderr");
+      expect(out).not.toContain("to-stderr");
+
+      // "none" is silence: no writer was attached, and setLogTarget must not
+      // resurrect one.
+      resetLoggerForTesting();
+      out = "";
+      err = "";
+      initializeLogger({ hooks, minLevel: "debug", target: "none" });
+      setLogTarget("stderr");
+      logger.warn("silent");
+      expect(out).toBe("");
+      expect(err).toBe("");
+    } finally {
+      process.stdout.write = origOut;
+      process.stderr.write = origErr;
+      resetLoggerForTesting();
+    }
   });
 });
 

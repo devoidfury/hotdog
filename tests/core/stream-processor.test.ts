@@ -8,7 +8,9 @@ import {
   type StreamResult,
 } from "@core/llm-client/stream-processor.ts";
 import type { StreamEvent } from "@core/llm-client/client.ts";
+import { serializeMessages } from "@core/llm-client/serialize.ts";
 import { MarkerMangler } from "@core/marker-mangler.ts";
+import { systemFirstRoleMapping } from "@extensions/role-mapping-default/index.ts";
 import { Message } from "@core/context/message.ts";
 import { repairToolCalls } from "@core/context/repair.ts";
 
@@ -233,6 +235,74 @@ describe("StreamProcessor", () => {
       const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
       expect(ids[0]).toMatch(uuid); // numeric id -> fresh uuid
       expect(ids[1]).toMatch(uuid); // empty id -> fresh uuid
+    });
+
+    it("replaces markup- and alias-shaped ids with fresh uuids at the parse boundary (CORE-H1)", async () => {
+      // The id is model-controlled text: a chat template interpolating
+      // tool_call_id would re-expose `<...>` markup as live text on the next
+      // request, and a bare mangler alias would unescape back to a real
+      // protected marker. Both shapes are replaced with uuids -- correlation
+      // only needs the id unique per call, never stable.
+      const mangler = new MarkerMangler();
+      const aliased = mangler.escape(`<${"tool-call"}>`) ?? ""; // "<m_XXXXXXXXXXXXXXXX>"
+      const alias = aliased.slice(1, -1);
+      expect(alias).toMatch(/^m_/); // sanity: the rig produced a real alias
+
+      const processor = createStreamProcessor();
+      const result = await processEvents(processor, [
+        { type: "toolName", index: 0, name: "a", toolCallId: `call_${alias}>` },
+        { type: "toolArgument", index: 0, arguments: "{}" },
+        { type: "toolName", index: 1, name: "b", toolCallId: `<${alias}>inject` },
+        { type: "toolArgument", index: 1, arguments: "{}" },
+        { type: "toolName", index: 2, name: "c", toolCallId: alias },
+        { type: "toolArgument", index: 2, arguments: "{}" },
+        { type: "toolName", index: 3, name: "d", toolCallId: "call_ok" },
+        { type: "toolArgument", index: 3, arguments: "{}" },
+      ]);
+
+      const ids = result.finalToolCalls!.map((tc) => tc.id);
+      const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+      expect(ids[0]).toMatch(uuid); // angle bracket anywhere -> uuid
+      expect(ids[1]).toMatch(uuid); // markup-wrapped alias -> uuid
+      expect(ids[2]).toMatch(uuid); // bare mangler alias -> uuid
+      expect(ids[3]).toBe("call_ok"); // clean id preserved verbatim
+      for (const id of ids) {
+        expect(id).not.toContain("<");
+        expect(id).not.toContain(">");
+      }
+    });
+
+    it("a sanitized id round-trips through serialize without markup on the wire (CORE-H1)", async () => {
+      // The wire-level pin: an assistant call parsed with a hostile id and
+      // its paired tool result serialize with no `<`/`>` anywhere, and the
+      // correlation (tool_call_id -> tool_calls[].id) survives the replace.
+      const processor = createStreamProcessor();
+      const result = await processEvents(processor, [
+        { type: "toolName", index: 0, name: "bash", toolCallId: "call_<tool-call>leak" },
+        { type: "toolArgument", index: 0, arguments: '{"cmd": "ls"}' },
+      ]);
+      const sanitizedId = result.finalToolCalls![0]!.id;
+      expect(sanitizedId).not.toContain("<");
+
+      const assistant = new Message({
+        role: "assistant",
+        content: "",
+        toolCalls: result.finalToolCalls,
+        source: "model",
+      });
+      const toolResult = new Message({
+        role: "tool",
+        content: "file1",
+        toolCallId: sanitizedId,
+        source: "tool",
+      });
+      const wire = serializeMessages([assistant, toolResult], null, null, systemFirstRoleMapping);
+      const json = JSON.stringify(wire);
+      expect(json).not.toContain("<");
+      expect(json).not.toContain(">");
+      const wireCallId = (wire[0] as { tool_calls?: Array<{ id: string }> }).tool_calls![0]!.id;
+      const wireResultId = (wire[1] as { tool_call_id?: string }).tool_call_id;
+      expect(wireResultId).toBe(wireCallId); // correlation intact
     });
 
     it("assembled tool calls survive sanitizeToolCalls on a replay round-trip", async () => {

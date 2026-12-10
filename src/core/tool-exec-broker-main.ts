@@ -22,6 +22,7 @@ import { formatError } from "./error.ts";
 import { idleReapMsOrDefault, PROJECT_ROOT, RUNNER_ENTRY } from "./tool-exec-layout.ts";
 import {
   encodeFrame,
+  coerceLogFrameLevel,
   LineDecoder,
   type OutboundFrame,
   type InboundFrame,
@@ -497,7 +498,14 @@ function relayRunnerLine(
     return;
   }
   if (frame.op === "log") {
-    writeSupervisor({ op: "log", level: frame.level, msg: `runner[${key}]: ${frame.msg}` });
+    // The runner is the declared adversary: its level is model-authored text
+    // and must never index the logger directly. Off-set levels degrade to
+    // warn here, at the relay, so the supervisor never sees a hostile one.
+    writeSupervisor({
+      op: "log",
+      level: coerceLogFrameLevel(frame.level),
+      msg: `runner[${key}]: ${frame.msg}`,
+    });
   }
 }
 

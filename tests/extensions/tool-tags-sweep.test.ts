@@ -27,7 +27,7 @@ import { create as createStringLengthExtension } from "@extensions/string-length
 import { create as createSubagentsExtension } from "@extensions/subagents/index.ts";
 import { create as createWorkflowsExtension } from "@extensions/workflows/index.ts";
 import { create as createSessionReviewExtension } from "@extensions/ui-session-review-cli/index.ts";
-import { create as createAgentBrowserExtension } from "@experimental/agent-browser/index.ts";
+import { create as createAgentBrowserExtension } from "@extensions/agent-browser/index.ts";
 import { create as createShowMeExtension } from "@experimental/show-me/index.ts";
 import { McpTool } from "@extensions/mcp-client/tools.ts";
 

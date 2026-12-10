@@ -2,7 +2,7 @@
   "name": "agent-browser",
   "provides": [],
   "loadOrder": 10,
-  "description": "agent_browser tool: headless browser views (Bun.WebView, forced-spawn Chromium) with named per-session persistence, navigation admission, and approval-gated model-authored evaluate",
+  "description": "agent_browser tool: headless browser views (Bun.WebView, forced-spawn Chromium) with named per-session persistence, navigation admission, and approval-gated model-authored evaluate. Ships in the default extension set, loaded on every boot; navigation admits public http(s) only (loopback behind agentBrowser.allowLoopback) and `evaluate` rides userGate, refusing outright when no approval UI exists",
   "configSchema": {
     "agentBrowser": {
       "type": "object",

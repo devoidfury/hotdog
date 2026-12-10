@@ -1,4 +1,4 @@
-// agent-browser (experimental): one real-Chromium smoke test through the
+// agent-browser: one real-Chromium smoke test through the
 // default (production) view factory: open + snapshot + screenshot against a
 // local fixture page. Gated on browser presence the house way (Bun.which, cf.
 // tests/evals/gitrepo.test.ts); when skipped the reason rides in the describe
@@ -15,7 +15,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { AgentBrowserTool, createBunWebView } from "@experimental/agent-browser/index.ts";
+import { AgentBrowserTool, createBunWebView } from "@extensions/agent-browser/index.ts";
 
 const CHROMIUM_CANDIDATES = [
   "chromium",

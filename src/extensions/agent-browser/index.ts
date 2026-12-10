@@ -1,4 +1,5 @@
-// agent-browser: one model-facing `agent_browser` tool over Bun.WebView (experimental).
+// agent-browser: one model-facing `agent_browser` tool over Bun.WebView; ships
+// in the default @extensions tier.
 //
 // Owner rulings this file implements (see README.md for the full contract):
 //  - One tool, action enum: open | navigate | snapshot | click | type | press |
@@ -408,7 +409,7 @@ export class AgentBrowserTool {
   toToolDef(): ToolDef {
     return toolDef(
       AgentBrowserTool.TOOL_NAME,
-      `Drive a headless browser view (experimental; Bun.WebView on a spawned Chromium, ephemeral storage). Actions: open (create a named view and load an http(s) URL), navigate (load a URL in an existing view), snapshot (structured text of interactive elements with click coordinates), click (CSS selector or viewport x/y, refused outside the measured frame), type (text into the focused element), press (a key, e.g. Enter), screenshot (viewport PNG), evaluate (run JavaScript you write inside the loaded page -- always prompts for user approval, and is refused when no approval UI exists), close (one view, or all of the session's views), list. Views are per-session, survive across calls, and are capped at ${MAX_VIEWS_PER_SESSION} per session. Navigation is admission-checked (https/http only, private/loopback hosts blocked) and re-checked after redirects; subresources and page requests of an admitted page are NOT fenced.`,
+      `Drive a headless browser view (Bun.WebView on a spawned Chromium, ephemeral storage). Actions: open (create a named view and load an http(s) URL), navigate (load a URL in an existing view), snapshot (structured text of interactive elements with click coordinates), click (CSS selector or viewport x/y, refused outside the measured frame), type (text into the focused element), press (a key, e.g. Enter), screenshot (viewport PNG), evaluate (run JavaScript you write inside the loaded page -- always prompts for user approval, and is refused when no approval UI exists), close (one view, or all of the session's views), list. Views are per-session, survive across calls, and are capped at ${MAX_VIEWS_PER_SESSION} per session. Navigation is admission-checked (https/http only, private/loopback hosts blocked) and re-checked after redirects; subresources and page requests of an admitted page are NOT fenced.`,
       {
         properties: {
           action: param("string", "Browser action to perform", { enum: [...ACTIONS] }),

@@ -1,12 +1,12 @@
-# agent-browser (experimental)
+# agent-browser
 
 One model-facing tool, `agent_browser`, driving headless browser views on
 [`Bun.WebView`](https://bun.com/docs/runtime/webview) (experimental API; requires
-bun >= 1.4.3). Opt-in: nothing loads until the user adds `@experimental` to
-`extensionPaths` (which **replaces** the default `@extensions` list, so keep both).
+bun >= 1.4.3). Ships in the default `@extensions` set: the tool registers on
+every boot, no config needed.
 
 ```json
-{ "extensionPaths": ["@extensions", "@experimental"] }
+{ "extensionPaths": ["@extensions"] }
 ```
 
 ## Tool
@@ -30,8 +30,8 @@ session's views are closed on `session:end`).
 
 ## Owner rulings (non-negotiable, all enforced by tests)
 
-1. **Placement**: `src/experimental/agent-browser/`; opt-in via `extensionPaths`,
-   never in `@extensions`.
+1. **Placement**: `src/extensions/agent-browser/`; ships in the default
+   `@extensions` set (promoted out of `src/experimental/` on 2026-12-10).
 2. **One tool** with the action enum above. Sessions keyed by the calling hotdog
    `sessionId`; `SESSION_END` closes the session's views (the repo's known leak
    pattern, pinned by a test). Hardcoded cap: **3 views per session** -- open
@@ -83,8 +83,8 @@ session's views are closed on `session:end`).
    (routing, gating, lifecycle, caps); one real-chromium smoke test is gated on
    browser presence and skips loudly (reason in the describe title) otherwise.
 8. **Config**: exactly one key, `agentBrowser.allowLoopback` -- no `enabled`
-   key either; loading `@experimental` *is* the opt-in. See
-   `docs/config-reference.md`.
+   key: the tool loads with the default set and there is no per-extension
+   off switch. See `docs/config-reference.md`.
 9. **Viewport honesty** (the raw-click offset fix): the constructor's
    width/height size the Chrome **window**, so `open` calls
    `resize(1280, 900)` (a layout-viewport override that survives navigate)

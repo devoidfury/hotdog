@@ -1,4 +1,4 @@
-// agent-browser (experimental): unit tests over the fake view seam.
+// agent-browser: unit tests over the fake view seam.
 // No mock.module: the view is injected through ViewFactory at its natural
 // boundary. Pinned here: action routing, the session cap, the navigation
 // admission matrix (public/private/loopback + redirect egress), snapshot caps
@@ -23,7 +23,7 @@ import {
   create,
   isLoopbackHost,
   type BrowserView,
-} from "@experimental/agent-browser/index.ts";
+} from "@extensions/agent-browser/index.ts";
 
 // Screenshot saves must never touch the real sessions dir.
 const SESSIONS_TMP = mkdtempSync(join(tmpdir(), "agent-browser-test-sessions-"));

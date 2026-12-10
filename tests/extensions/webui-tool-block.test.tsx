@@ -13,6 +13,8 @@ import {
   fileSummary,
   genericResultSummary,
   codeRuns,
+  fileCodeRuns,
+  fileLang,
   proseHtml,
   splitPath,
   metaFacts,
@@ -451,6 +453,55 @@ describe("codeRuns (shared tokenizer seam)", () => {
   });
 });
 
+describe("fileCodeRuns + fileLang (the file-body seam)", () => {
+  const spec: ToolDisplayWire = { kind: "file", pathArg: "path", offsetArg: "offset", limitArg: "limit" };
+
+  it("fileLang answers through the registry's basename table, the same one the CLI and the viewer read", () => {
+    const args = (path: unknown): string => JSON.stringify({ path });
+    expect(fileLang(args("docs/README.md"), spec)).toBe("markdown");
+    expect(fileLang(args("src/app.py"), spec)).toBe("python");
+    expect(fileLang(args("win\\path\\mod.rs"), spec)).toBe("rust");
+    // No path, dotless name, or an extension no def claims: plain.
+    expect(fileLang("{}", spec)).toBeUndefined();
+    expect(fileLang(args("src"), spec)).toBeUndefined();
+    expect(fileLang(args("notes.unknownext"), spec)).toBeUndefined();
+  });
+
+  it("markdown rides the doc scanner: heading, strong and inline code, lossless", () => {
+    const text = "# T\n\n**b** and `c`\n";
+    const runs = fileCodeRuns(text, "markdown")!;
+    expect(runs.map((r) => r.cls)).toEqual([
+      "tok-heading", null, "tok-strong", null, "tok-code", null,
+    ]);
+    // The newlines ride as their own runs, so the <pre> still breaks lines.
+    expect(runs.map((r) => r.text).join("")).toBe(text);
+  });
+
+  it("markdown keeps fence state across lines: a ```py body runs through PYTHON", () => {
+    const runs = fileCodeRuns("```py\nx = 1  # note\n```\n", "markdown")!;
+    const flat = runs.map((r) => r.text).join("");
+    expect(flat).toBe("```py\nx = 1  # note\n```\n");
+    // The comment inside the fence is a comment, not markdown prose.
+    expect(runs.some((r) => r.cls === "tok-comment" && r.text.includes("# note"))).toBe(true);
+    expect(runs.some((r) => r.cls === "tok-fence")).toBe(true);
+  });
+
+  it("a registry lang tokenizes per line and stays lossless", () => {
+    const text = "def f(x):\n    return 1\n";
+    const runs = fileCodeRuns(text, "python")!;
+    expect(runs.map((r) => r.text).join("")).toBe(text);
+    expect(runs.some((r) => r.cls === "tok-keyword" && r.text === "def")).toBe(true);
+    expect(runs.some((r) => r.cls === "tok-number" && r.text === "1")).toBe(true);
+    // Runs never coalesce across a newline: the break survives as bytes.
+    expect(runs.some((r) => r.text === "\n")).toBe(true);
+  });
+
+  it("null means plain: no lang, or a lang with no scanner", () => {
+    expect(fileCodeRuns("x = 1", undefined)).toBeNull();
+    expect(fileCodeRuns("x = 1", "cobol")).toBeNull();
+  });
+});
+
 describe("proseHtml", () => {
   it("renders markdown through the sanitizer-backed route and neutralizes markup", () => {
     expect(proseHtml("**bold**")).toContain("<strong>bold</strong>");
@@ -702,6 +753,39 @@ describe("file part (DOM)", () => {
     expect(more.textContent).toContain("50000 more — show full");
     (more as HTMLElement).click();
     expect(block.querySelector(".tool-file-pre")!.textContent).toHaveLength(FILE_RENDER_CAP_CHARS + 50_000);
+  });
+
+  it("a read of a scannable file renders its body highlighted, and an unclaimed guess stays plain", () => {
+    const lit = mountBlock({ name: "read", args: JSON.stringify({ path: "/p/docs/guide.md" }), display: [spec] });
+    lit.ctrl.setResult({ output: "# Title\n\n**bold** text\n" });
+    const md = lit.block.querySelector(".tool-file-pre")!;
+    expect(md.querySelector(".tok-heading")!.textContent).toBe("# Title");
+    expect(md.querySelector(".tok-strong")!.textContent).toBe("**bold**");
+    // Highlighting is a class change, never a byte change.
+    expect(md.textContent).toBe("# Title\n\n**bold** text\n");
+
+    const py = mountBlock({ name: "read", args: JSON.stringify({ path: "/p/src/app.py" }), display: [spec] });
+    py.ctrl.setResult({ output: "def f(x):\n    return 1\n" });
+    const code = py.block.querySelector(".tool-file-pre")!;
+    expect(code.querySelector(".tok-keyword")!.textContent).toBe("def");
+    expect(code.querySelector(".tok-number")!.textContent).toBe("1");
+    expect(code.textContent).toBe("def f(x):\n    return 1\n");
+
+    // No scanner claims the extension: the identical box, unstyled.
+    const plain = mountBlock({ name: "read", args: JSON.stringify({ path: "/p/notes.unknownext" }), display: [spec] });
+    plain.ctrl.setResult({ output: "# Title\n" });
+    expect(plain.block.querySelector(".tool-file-pre")!.querySelector("span")).toBeNull();
+    expect(plain.block.querySelector(".tool-file-pre")!.textContent).toBe("# Title\n");
+  });
+
+  it("the args-sourced write body stays plain: the add rail is its story, not the syntax", () => {
+    const argsSpec: ToolDisplayWire = { kind: "file", source: "args", arg: "content", pathArg: "path" };
+    const { block } = mountBlock({
+      name: "append",
+      args: JSON.stringify({ path: "/srv/notes.md", content: "# T\n" }),
+      display: [argsSpec],
+    });
+    expect(block.querySelector(".tool-file-pre")!.querySelector("span")).toBeNull();
   });
 
   describe("args-sourced body (append/overwrite: the written content)", () => {

@@ -344,7 +344,26 @@ describe("CliOutputSink", () => {
       expect(written).toContain('\x1b[0m\nMETA: {"total_lines":"1"}\x1b[0m');
     });
 
-    it("undeclared tools and scannerless guesses keep the plain box byte-for-byte", () => {
+    it("a read of a markdown file is highlighted through the markdown pass", () => {
+      // The registry carries no markdown tokenizer (stateful scanner, lives
+      // in markdown.ts); the file-body seam drives the doc scanner instead,
+      // so a .md read is lit rather than falling back to the plain box.
+      litSink(() => READ_FILE).emit({
+        type: OUTPUT_EVENT.TOOL_RESULT,
+        toolName: "read",
+        input: '{"path":"docs/notes.md"}',
+        content: okPart("# Title\n\n**bold** text\n"),
+        toolCallId: "1",
+      });
+      const written = stdoutWrites.join("");
+      expect(written).toContain("\x1b[38;5;208m# Title\x1b[0m"); // md_heading
+      expect(written).toContain("\x1b[1;31m**bold**\x1b[0m"); // md_strong
+      // Lossless: stripping the ANSI leaves the file's own bytes inside the
+      // block's wash.
+      expect(written.replace(/\x1b\[[0-9;]*m/g, "")).toContain("# Title\n\n**bold** text");
+    });
+
+    it("undeclared tools and unclaimed guesses keep the plain box byte-for-byte", () => {
       const readGeneric = (display: (name: string) => ToolDisplaySpec[] | undefined, input: string) => {
         stdoutWrites = [];
         litSink(display).emit({
@@ -357,7 +376,7 @@ describe("CliOutputSink", () => {
         return stdoutWrites.join("");
       };
       const noPart = readGeneric(() => undefined, '{"path":"src/a.ts"}');
-      const plainGuess = readGeneric(() => READ_FILE, '{"path":"README.md"}');
+      const plainGuess = readGeneric(() => READ_FILE, '{"path":"notes.unknownext"}');
       const noPath = readGeneric(() => READ_FILE, "{}");
       // One green wrap from the mode applier, no painter sequences inside.
       expect(plainGuess).toBe(noPart);

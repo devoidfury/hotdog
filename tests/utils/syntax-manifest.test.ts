@@ -49,15 +49,16 @@ describe("manifest drift pin", () => {
     }
   });
 
-  it("the manifest covers exactly the def files on disk (minus index/markdown/all)", async () => {
+  it("the manifest covers exactly the def files on disk (the non-def modules aside)", async () => {
     const files = new Set(
       Array.from(new Glob("src/utils/syntax/*.ts").scanSync()).map((f) =>
         f.slice("src/utils/syntax/".length, -".ts".length),
       ),
     );
-    files.delete("index");
-    files.delete("markdown");
-    files.delete("all");
+    // The non-def modules: the registry itself, the stateful lang the
+    // registry leaves scannerless, the eager node sibling, and the sinks'
+    // file-body dispatch (no def, no slug, nothing to serve).
+    for (const notADef of ["index", "markdown", "all", "file-runs"]) files.delete(notADef);
     const slugs = new Set(SYNTAX_MANIFEST.map((e) => e.slug));
     expect([...slugs].sort()).toEqual([...files].sort());
   });

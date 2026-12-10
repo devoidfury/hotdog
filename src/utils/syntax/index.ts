@@ -30,8 +30,10 @@
  *
  * A def with no module in the manifest is a lang driven outside this
  * registry (markdown: its scanner is stateful and lives in markdown.ts) --
- * guessLangForBase answers the name, getTokenizer answers undefined, and the
- * sink renders plain text.
+ * guessLangForBase answers the name, getTokenizer answers undefined, and a
+ * sink reading only the registry renders plain text. The file-body seam
+ * (./file-runs.ts) is what closes that gap for the sinks that highlight a
+ * file: it knows markdown's scanner and dispatches to it.
  *
  * Registration is replace-per-field: re-registering a lang keeps the
  * fields the new def omits, so registerTokenizer(lang, fn) retargets a

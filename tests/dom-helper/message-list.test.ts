@@ -484,6 +484,89 @@ describe("tool calls and results", () => {
     expect(container.innerHTML).not.toContain("<img src=x>");
     expect(container.querySelector(".tool-call-header")!.textContent).toContain("<img src=x>");
   });
+
+  // The main-chat leg of the read-highlighting pin: the live TOOL_CALL/
+  // TOOL_RESULT frames are the posture every session view shares, so a
+  // regression here is a regression everywhere.
+  it("a live read result renders its body highlighted (main-chat regression pin)", () => {
+    ml.handleToolCall({
+      name: "read",
+      display: [{ kind: "file", pathArg: "path", offsetArg: "offset", limitArg: "limit" }],
+      args: JSON.stringify({ path: "/repo/docs/guide.md" }),
+    });
+    ml.handleToolResult({ name: "read", output: "# Title\n\n**bold** text\n" });
+    const pre = container.querySelector(".tool-call-block .tool-file-pre")!;
+    expect(pre.querySelector(".tok-heading")!.textContent).toBe("# Title");
+    expect(pre.querySelector(".tok-strong")!.textContent).toBe("**bold**");
+    expect(pre.textContent).toBe("# Title\n\n**bold** text\n");
+  });
+});
+
+// The SUBAGENT leg: a finished worker's transcript is a cold log, which the
+// server annotates (handlers-logs.ts capViewedLogEntries) and the client
+// renders through renderLogEntries. The wire shape here is exactly what that
+// annotation ships, so a drop anywhere between the registry and the DOM shows
+// up as a missing tok- span.
+describe("subagent (cold log) read highlighting", () => {
+  const READ: Array<{ kind: string; pathArg: string; offsetArg: string; limitArg: string }> = [
+    { kind: "file", pathArg: "path", offsetArg: "offset", limitArg: "limit" },
+  ];
+  let box: MessageListManager;
+  let host: HTMLElement;
+
+  beforeEach(() => {
+    host = document.createElement("div");
+    (host as unknown as { clientHeight: number }).clientHeight = 500;
+    box = createMessageList(host, {} as Parameters<typeof createMessageList>[1]);
+  });
+
+  /** One llm entry carrying two reads (.md and .py) plus their results. */
+  function renderReads(): void {
+    box.renderLogEntries([
+      {
+        source: "llm",
+        content: "",
+        tool_calls: [
+          { id: "c1", function: { name: "read", arguments: JSON.stringify({ path: "/w/docs/guide.md" }) }, display: READ },
+          { id: "c2", function: { name: "read", arguments: JSON.stringify({ path: "/w/src/app.py" }) }, display: READ },
+        ],
+      },
+      { source: "tool_result", content: "# Title\n\n**bold** text\n", tool_call_id: "c1" },
+      { source: "tool_result", content: "def f(x):\n    return 1\n", tool_call_id: "c2" },
+    ] as never);
+  }
+
+  it("a subagent read of markdown carries markdown highlighting", () => {
+    renderReads();
+    const pre = host.querySelectorAll(".tool-call-block .tool-file-pre")[0]!;
+    expect(pre.querySelector(".tok-heading")!.textContent).toBe("# Title");
+    expect(pre.querySelector(".tok-strong")!.textContent).toBe("**bold**");
+    expect(pre.textContent).toBe("# Title\n\n**bold** text\n");
+  });
+
+  it("a subagent read of a non-md lang carries that lang's highlighting", () => {
+    renderReads();
+    const pre = host.querySelectorAll(".tool-call-block .tool-file-pre")[1]!;
+    expect(pre.querySelector(".tok-keyword")!.textContent).toBe("def");
+    expect(pre.querySelector(".tok-number")!.textContent).toBe("1");
+    expect(pre.textContent).toBe("def f(x):\n    return 1\n");
+  });
+
+  it("an unclaimed extension stays plain, so the pin is about the seam, not about color", () => {
+    box.renderLogEntries([
+      {
+        source: "llm",
+        content: "",
+        tool_calls: [
+          { id: "c1", function: { name: "read", arguments: JSON.stringify({ path: "/w/notes.unknownext" }) }, display: READ },
+        ],
+      },
+      { source: "tool_result", content: "# Title\n", tool_call_id: "c1" },
+    ] as never);
+    const pre = host.querySelector(".tool-call-block .tool-file-pre")!;
+    expect(pre.querySelector("span")).toBeNull();
+    expect(pre.textContent).toBe("# Title\n");
+  });
 });
 
 describe("misc message kinds", () => {

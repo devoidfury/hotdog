@@ -45,8 +45,14 @@ describe("resolveCliFileSyntax: the declaration and the table decide", () => {
     expect(resolveCliFileSyntax(READ, args("notes.unknownext"))).toBeNull();
   });
 
-  it("a guess without a scanner renders plain: markdown's scanner lives outside the registry", () => {
-    expect(resolveCliFileSyntax(READ, args("README.md"))).toBeNull();
+  it("markdown resolves: the doc scanner is a scanner even though the registry carries none", () => {
+    // The registry leaves markdown scannerless BY CONTRACT (stateful, lives
+    // in markdown.ts); the file-body seam counts it, so a .md read lights up
+    // instead of falling back to the plain box.
+    expect(resolveCliFileSyntax(READ, args("README.md"))).toBe("markdown");
+    expect(resolveCliFileSyntax(READ, args("notes.MARKDOWN"))).toBe("markdown");
+    // A name no scanner claims is still plain.
+    expect(resolveCliFileSyntax(READ, args("notes.unknownext"))).toBeNull();
   });
 });
 
@@ -87,7 +93,31 @@ describe("renderCliCode: painting the runs", () => {
   });
 
   it("a scannerless lang handed in directly stays plain (resolve is not assumed)", () => {
-    expect(renderCliCode("hello", "markdown", colors)).toBe("hello");
     expect(renderCliCode("hello", "no-such-lang", colors)).toBe("hello");
+  });
+
+  it("markdown paints through the doc scanner and the markdown palette", () => {
+    // Heading, bold, and a ```sh fence: each class takes its own role, and
+    // the fence's shell word rides the shell color (the split renderer's
+    // prose pass, on a read result's bytes).
+    const painted = renderCliCode("# T\n\n**b**\n\n```sh\necho hi\n```\n", "markdown", colors);
+    expect(painted).toContain("\x1b[38;5;208m# T\x1b[0m"); // md_heading
+    expect(painted).toContain("\x1b[1;31m**b**\x1b[0m"); // md_strong
+    expect(painted).toContain("\x1b[90m```sh\x1b[0m"); // md_fence
+    expect(painted).toContain("\x1b[36mecho\x1b[0m"); // shell_command
+  });
+
+  it("markdown keeps the fence stateful across lines and stays lossless", () => {
+    const text = "```py\nx = 1  # c\n```\nplain\n";
+    const painted = renderCliCode(text, "markdown", colors);
+    // The body line ran through PYTHON's tokenizer, not markdown's prose:
+    // a `#` comment inside a fence is a comment, not an hr.
+    expect(painted).toContain("\x1b[90m# c\x1b[0m");
+    expect(painted.replace(/\x1b\[[0-9;]*m/g, "")).toBe(text);
+  });
+
+  it("markdown with colors off returns the bytes untouched", () => {
+    const text = "# T\n\n**b** `c`\n";
+    expect(renderCliCode(text, "markdown", plain)).toBe(text);
   });
 });

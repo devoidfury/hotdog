@@ -613,8 +613,8 @@ export class CliOutputSink extends OutputSink {
       // (shared registry, same table the workbench file viewer reads) gets
       // its bytes syntax-lit through the flattener's paint seam, which
       // reaches the part's own output only -- the synthesized `META:` chrome
-      // stays chrome. Anything else -- no part, dotless name, scannerless
-      // guess like markdown, failed call -- stays the generic plain box,
+      // stays chrome. Anything else -- no part, dotless name, a guess no
+      // scanner claims, failed call -- stays the generic plain box,
       // byte-identical to before.
       const lang = resolveCliFileSyntax(this.display?.(event.toolName), event.input, { failed });
       text =

@@ -14,8 +14,11 @@
 import { mount, type DomNode, type Mounted, type JsxChild } from "@utils/jsx";
 import { parseMarkdown } from "@utils/md-parser.ts";
 import { renderSessionLinkedMd } from "./session-links.ts";
-import { getTokenizer } from "@utils/syntax";
+import { getTokenizer, guessLangForBase } from "@utils/syntax";
 import { collectMdLangs } from "@utils/syntax/markdown.ts";
+// The shared file-body seam: the same guess table + scanner dispatch (registry
+// tokenizer, or markdown's doc scanner) the terminal's result box reads.
+import { fileLangsToLoad, fileRuns } from "@utils/syntax/file-runs.ts";
 import { kickLangs } from "../syntax-load.ts";
 import {
   computeDiffLines,
@@ -200,6 +203,18 @@ function declaredPath(args: string, spec: ToolDisplayWire): string | null {
   return typeof v === "string" && v !== "" ? v : null;
 }
 
+/**
+ * The highlighting lang for a declared file part: its declared path's
+ * basename through the registry's basename table -- the same table the
+ * terminal's result box and the workbench viewer read, so all three answer
+ * the same lang for the same file. Undefined means plain (no path, dotless
+ * name, extension no def claims).
+ */
+export function fileLang(args: string, spec: ToolDisplayWire): string | undefined {
+  const path = declaredPath(args, spec);
+  return path === null ? undefined : guessLangForBase(basename(path));
+}
+
 /** Parsed args object, or null when the wire string is not a JSON object. */
 export function parseArgsObject(args: string): Record<string, unknown> | null {
   try {
@@ -322,6 +337,33 @@ export function codeRuns(text: string, lang?: string): CodeRun[] | null {
   return out;
 }
 
+/**
+ * One file BODY's bytes as highlighted runs -- the file posture's seam, and
+ * the sibling of `codeRuns` above: the lang comes from the declared path
+ * through the registry's basename table, the runs from the shared
+ * @utils/syntax/file-runs.ts dispatch (a registry tokenizer per line, or
+ * markdown's document scanner). The newline BETWEEN lines rides as its own
+ * unstyled run so the `<pre>` still breaks where the file does; runs never
+ * coalesce across one. Null means plain text -- no lang, or a lang whose
+ * scanner has not landed yet (the controller kicks it and repaints).
+ */
+export function fileCodeRuns(text: string, lang: string | undefined): CodeRun[] | null {
+  const lines = fileRuns(text, lang);
+  if (lines === undefined) return null;
+  const out: CodeRun[] = [];
+  const push = (cls: string | null, chunk: string): void => {
+    if (chunk === "") return;
+    const last = out[out.length - 1];
+    if (last && last.cls === cls) last.text += chunk;
+    else out.push({ cls, text: chunk });
+  };
+  for (let i = 0; i < lines.length; i++) {
+    if (i > 0) push(null, "\n");
+    for (const run of lines[i]!) push(run.type === "default" ? null : `tok-${run.type}`, run.text);
+  }
+  return out;
+}
+
 /** Prose bytes through the house sanitizer-backed markdown route (the
  *  file-linked one: prose paths get the same routing as the transcript). */
 export function proseHtml(text: string): string {
@@ -353,7 +395,7 @@ function partBytes(
 type PartView =
   | { posture: "skip" }
   | { posture: "pending"; icon?: string }
-  | { posture: "file"; path: string; meta: string; text: string; envelope?: string }
+  | { posture: "file"; path: string; meta: string; text: string; lang?: string; envelope?: string }
   | { posture: "diff"; path: string | null; lines: DiffLine[]; envelope?: string }
   | { posture: "path"; path: string }
   | { posture: "prose"; text: string; icon?: string }
@@ -387,7 +429,12 @@ function resolvePart(spec: ToolDisplayWire, state: ToolBlockState): PartView {
       const text = state.result.output ?? "";
       const head = fileHead(state.args, text, spec);
       if (head === null) return { posture: "skip" };
-      return { posture: "file", ...head, text };
+      // A READ's bytes are a file: the declared path names its language
+      // (registry basename table) and the body renders through the shared
+      // file-body seam. The args-sourced posture above stays plain -- its
+      // body is what the call is ABOUT to write, and the add rail is the
+      // story there, not the syntax.
+      return { posture: "file", ...head, text, lang: fileLang(state.args, spec) };
     }
     case "diff": {
       const parsed = parseArgsObject(state.args);
@@ -649,10 +696,27 @@ function Part({ view, state, index, onToggleBox, onUnfold }: PartProps): JsxChil
           ? view.text.slice(0, FILE_RENDER_CAP_CHARS)
           : view.text
         : view.text.slice(0, FOLD_PREVIEW_CHARS);
+      // Highlighted only past the declared path's lang, and only for the
+      // bytes actually in the DOM (the clamp/cap slice): the fold and the
+      // render cap stay byte-identical, and a lang with no scanner yet
+      // renders plain until the controller's kick lands.
+      const runs = view.lang === undefined ? null : fileCodeRuns(shown, view.lang);
       return (
         <div className="tool-file" key={key}>
           <PartHeader path={view.path} meta={view.meta} />
-          <pre className={"tool-file-pre" + (open ? "" : " file-folded")}>{shown}</pre>
+          <pre className={"tool-file-pre" + (open ? "" : " file-folded")}>
+            {runs === null
+              ? shown
+              : runs.map((run, j) =>
+                  run.cls === null ? (
+                    run.text
+                  ) : (
+                    <span key={j} className={run.cls}>
+                      {run.text}
+                    </span>
+                  ),
+                )}
+          </pre>
           {capped && open ? (
             <button type="button" className="tool-raw-toggle" onClick={() => onUnfold(openKey)}>
               {`… ${view.text.length - FILE_RENDER_CAP_CHARS} more — show full`}
@@ -1025,10 +1089,11 @@ export class ToolBlockController {
   }
 
   /**
-   * Lazy registry: the code parts declare a lang and the prose parts carry
-   * fences; render them plain now, kick their chunks, and re-render the
-   * block ONCE when the set lands (kickLangs coalesces; #kicked keeps a
-   * settled lang from ever scheduling a second paint).
+   * Lazy registry: the code parts declare a lang, the prose parts carry
+   * fences, and the file parts carry a path that guesses one; render them
+   * plain now, kick their chunks, and re-render the block ONCE when the set
+   * lands (kickLangs coalesces; #kicked keeps a settled lang from ever
+   * scheduling a second paint).
    */
   #kickLangs(): void {
     const words: string[] = [];
@@ -1038,6 +1103,13 @@ export class ToolBlockController {
       } else if (spec.kind === "prose") {
         const bytes = partBytes(spec, this.#state);
         if (bytes !== null && bytes !== "pending") words.push(...collectMdLangs(bytes.split("\n")));
+      } else if (spec.kind === "file" && spec.source !== "args") {
+        // A read's bytes: the guessed lang, or -- markdown, whose own scanner
+        // is already in hand -- the fence langs it will route through.
+        const bytes = partBytes(spec, this.#state);
+        if (bytes !== null && bytes !== "pending") {
+          words.push(...fileLangsToLoad(bytes, fileLang(this.#state.args, spec)));
+        }
       }
     }
     const fresh = words.filter((w) => !this.#kicked.has(w));

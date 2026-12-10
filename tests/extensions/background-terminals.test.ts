@@ -13,8 +13,10 @@ import {
   TerminalRegistry,
   MAX_RING_BUFFER_CHARS,
   MAX_TERMINALS_PER_SESSION,
+  KILL_GRACE_MS,
   type TerminalExitInfo,
 } from "@extensions/background-terminals/terminals.ts";
+import { TASK_MANAGER_SERVICE } from "@extensions/subagents/index.ts";
 import { agentSpawnEnv } from "@extensions/bash-tool/index.ts";
 import { BashTool } from "@extensions/bash-tool/index.ts";
 import { create as createLoopDetect } from "@extensions/loop-detect/index.ts";
@@ -309,6 +311,418 @@ describe("run_terminal / terminal_output / stop_terminal", () => {
 
     const endHook = (ext.hooks as Record<string, (p: unknown) => unknown>)[HOOKS.SESSION_END]!;
     expect(() => endHook({ sessionId: "never-spawned" })).not.toThrow();
+  });
+
+  it("the three tool definitions carry the model-facing contract", () => {
+    const { deps } = makeDeps();
+    const runDef = new RunTerminalTool(deps).toToolDef();
+    expect(runDef.function.name).toBe("run_terminal");
+    expect(runDef.function.parameters.required).toEqual(["command"]);
+    expect(runDef.function.description).toContain("completion notice");
+
+    const outDef = new TerminalOutputTool(deps).toToolDef();
+    expect(outDef.function.name).toBe("terminal_output");
+    expect(outDef.function.parameters.required).toEqual(["shell_id"]);
+    // Both knobs declared; tail is optional: the model can bound a poll.
+    const outProps = outDef.function.parameters.properties as Record<string, unknown>;
+    expect(outProps.shell_id).toBeTruthy();
+    expect(outProps.tail).toBeTruthy();
+
+    const stopDef = new StopTerminalTool(deps).toToolDef();
+    expect(stopDef.function.name).toBe("stop_terminal");
+    expect(stopDef.function.parameters.required).toEqual(["shell_id"]);
+    expect(stopDef.function.description).toContain("SIGKILL");
+    expect(stopDef.function.description).toContain(`${KILL_GRACE_MS}ms`);
+  });
+
+  it("run_terminal refuses malformed input before spawning anything", async () => {
+    const { deps, registry } = makeDeps();
+    const run = new RunTerminalTool(deps);
+    const ctx = makeToolCtx("s-parse");
+
+    const bad = await run.execute("{not json", ctx);
+    expect(bad.success).toBe(false);
+    expect(bad.error).toBe(
+      "Error parsing arguments: expected a JSON object with a required 'command' string",
+    );
+    const nullInput = await run.execute(null, ctx);
+    expect(nullInput.error).toContain("Error parsing arguments");
+    // Refusal is before the spawn: nothing was created.
+    expect(registry.size).toBe(0);
+  });
+
+  it("an already-cancelled run never spawns", async () => {
+    const { deps, registry } = makeDeps();
+    const run = new RunTerminalTool(deps);
+    const ac = new AbortController();
+    ac.abort();
+    const ctx = new ToolContext({
+      workspace: new Workspace([tmpDir("bg-term-cancel-")]),
+      agent: { sessionId: "s-cancel" },
+      abortSignal: ac.signal,
+    });
+    await expect(
+      run.execute(JSON.stringify({ command: "sleep 30" }), ctx),
+    ).rejects.toThrow("Command cancelled before it started");
+    expect(registry.size).toBe(0);
+  });
+
+  it("wake delivery failure does not break the settle (the record stays pollable)", async () => {
+    let attempts = 0;
+    const bus = {
+      deliverTaskCompletion() {
+        attempts++;
+        throw new Error("bus is down");
+      },
+    };
+    const { deps, registry } = makeDeps();
+    const run = new RunTerminalTool(deps);
+    const out = new TerminalOutputTool(deps);
+    const ctx = makeToolCtx("s-wakefail", bus as unknown as Record<string, unknown>);
+
+    const started = await run.execute(JSON.stringify({ command: "echo boom; exit 7" }), ctx);
+    const shellId = started.metadata?.get("shell_id")!;
+    await until(() => registry.get(shellId)?.settled === true);
+    await new Promise((r) => setTimeout(r, 100));
+    // Attempted exactly once: the delivery failure was logged and swallowed.
+    expect(attempts).toBe(1);
+    // The settle survived it: the record is settled and terminal_output answers.
+    const after = await out.execute(JSON.stringify({ shell_id: shellId }), ctx);
+    expect(after.metadata?.get("status")).toBe("exited");
+    expect(after.metadata?.get("exit_code")).toBe("7");
+    expect(after.output).toContain("boom");
+  });
+
+  it("terminal_output refuses malformed input, a missing shell_id, and unknown ids with the no-live hint", async () => {
+    const { deps } = makeDeps();
+    const out = new TerminalOutputTool(deps);
+    const ctx = makeToolCtx("s-out-refusals"); // no terminals in this session
+
+    const bad = await out.execute("{not json", ctx);
+    expect(bad.success).toBe(false);
+    expect(bad.error).toBe(
+      "Error parsing arguments: expected a JSON object with a required 'shell_id' string (optional: tail)",
+    );
+    const missing = await out.execute("{}", ctx);
+    expect(missing.error).toBe("Error: shell_id is required");
+    const unknown = await out.execute(JSON.stringify({ shell_id: "term-42" }), ctx);
+    expect(unknown.error).toContain("unknown terminal 'term-42'");
+    expect(unknown.hint).toBe("No live terminals in this session. Start one with run_terminal.");
+  });
+
+  it("terminal_output honors the tail request", async () => {
+    const { deps, registry } = makeDeps();
+    const run = new RunTerminalTool(deps);
+    const out = new TerminalOutputTool(deps);
+    const ctx = makeToolCtx("s-tail");
+    const started = await run.execute(
+      JSON.stringify({ command: "printf 'l1\\nl2\\nl3\\nl4\\n'" }),
+      ctx,
+    );
+    const shellId = started.metadata?.get("shell_id")!;
+    await until(() => registry.get(shellId)?.settled === true);
+
+    const tailRes = await out.execute(JSON.stringify({ shell_id: shellId, tail: 3 }), ctx);
+    expect(tailRes.output).toContain("l3");
+    expect(tailRes.output).toContain("l4");
+    expect(tailRes.output).not.toContain("l1");
+    expect(tailRes.output).toContain("[... 2 more lines]");
+    expect(tailRes.metadata?.get("truncated")).toBe("true");
+    deps.registry.endSession("s-tail");
+  });
+
+  it("the ring drop marker rides terminal_output", async () => {
+    const { deps, registry } = makeDeps();
+    const run = new RunTerminalTool(deps);
+    const out = new TerminalOutputTool(deps);
+    const ctx = makeToolCtx("s-drop");
+    // ~1.2 MB of output through a 256 KiB ring: the head must drop, and the
+    // drop marker must ride the poll (the tail alone would hide it).
+    const started = await run.execute(JSON.stringify({ command: "seq 1 200000" }), ctx);
+    const shellId = started.metadata?.get("shell_id")!;
+    await until(() => registry.get(shellId)?.settled === true);
+
+    const res = await out.execute(JSON.stringify({ shell_id: shellId }), ctx);
+    expect(res.metadata?.get("truncated")).toBe("true");
+    expect(res.output.startsWith("[... ")).toBe(true);
+    expect(res.output).toContain("earlier chars dropped]");
+    deps.registry.endSession("s-drop");
+  });
+
+  it("stop_terminal refuses malformed input and a missing shell_id", async () => {
+    const { deps } = makeDeps();
+    const stop = new StopTerminalTool(deps);
+    const ctx = makeToolCtx("s-stop-parse");
+
+    const bad = await stop.execute("{not json", ctx);
+    expect(bad.success).toBe(false);
+    expect(bad.error).toBe(
+      "Error parsing arguments: expected a JSON object with a required 'shell_id' string",
+    );
+    const missing = await stop.execute("{}", ctx);
+    expect(missing.error).toBe("Error: shell_id is required");
+  });
+
+  it("stop_terminal on an unknown terminal refuses with the live-set hint", async () => {
+    const { deps } = makeDeps();
+    const run = new RunTerminalTool(deps);
+    const stop = new StopTerminalTool(deps);
+    const ctx = makeToolCtx("s-unknown-stop");
+    await run.execute(JSON.stringify({ command: "sleep 30" }), ctx);
+
+    const withLive = await stop.execute(JSON.stringify({ shell_id: "term-999" }), ctx);
+    expect(withLive.success).toBe(false);
+    expect(withLive.error).toContain("unknown terminal 'term-999'");
+    expect(withLive.hint).toBe("Live terminals in this session: term-1.");
+
+    // A session with nothing live gets the other half of the hint (fresh
+    // registry: the live case above must not leak a terminal into it).
+    const { deps: emptyDeps } = makeDeps();
+    const emptyStop = new StopTerminalTool(emptyDeps);
+    const noLive = await emptyStop.execute(JSON.stringify({ shell_id: "term-1" }), makeToolCtx("s-unknown-stop-empty"));
+    expect(noLive.hint).toBe("No live terminals in this session.");
+    deps.registry.endSession("s-unknown-stop");
+  });
+
+  it("stopping an already-exited terminal is a no-op that reports the recorded outcome (settle-once)", async () => {
+    const { tasks, deliveries } = makeTasks();
+    const { deps, registry } = makeDeps(tasks);
+    const run = new RunTerminalTool(deps);
+    const stop = new StopTerminalTool(deps);
+    const ctx = makeToolCtx("s-stop-done", tasks);
+
+    const started = await run.execute(JSON.stringify({ command: "true" }), ctx);
+    const shellId = started.metadata?.get("shell_id")!;
+    await until(() => deliveries.length === 1); // the self-exit wake fired once
+    await until(() => registry.get(shellId)?.settled === true);
+
+    const stopped = await stop.execute(JSON.stringify({ shell_id: shellId }), ctx);
+    expect(resultStr(stopped)).toContain("exited with code 0");
+    expect(stopped.metadata?.get("status")).toBe("exited");
+    expect(stopped.metadata?.get("exit_code")).toBe("0");
+    // No second notice: the exit wake already fired, stop adds nothing.
+    expect(deliveries.length).toBe(1);
+    deps.registry.endSession("s-stop-done");
+  });
+
+  it("a group that traps TERM still dies: the KILL escalation lands after the grace", async () => {
+    const { deps, registry } = makeDeps();
+    const run = new RunTerminalTool(deps);
+    const stop = new StopTerminalTool(deps);
+    const ctx = makeToolCtx("s-trap");
+    // `trap "" TERM` sets SIG_IGN, which fork/exec hands to sleep: the group
+    // survives TERM for the whole grace. Only the KILL escalation ends it.
+    // READY prints AFTER the trap is installed: polling for it first keeps
+    // the ladder's TERM from racing the shell's startup (TERM before the
+    // trap lands kills the group for the wrong reason).
+    const started = await run.execute(
+      JSON.stringify({ command: 'trap "" TERM; echo READY; sleep 30' }),
+      ctx,
+    );
+    const shellId = started.metadata?.get("shell_id")!;
+    const pid = Number(started.metadata?.get("pid"));
+    await until(() => registry.get(shellId)?.ring.includes("READY") === true);
+
+    const stopped = await stop.execute(JSON.stringify({ shell_id: shellId }), ctx);
+    expect(stopped.metadata?.get("status")).toBe("exited");
+    // Killed by signal: no exit code. The duration proves the ladder, not
+    // the command's natural end (sleep 30 would still be alive).
+    expect(stopped.metadata?.get("exit_code")).toBe("null");
+    expect(resultStr(stopped)).toContain("exited with code null");
+    const duration = Number(stopped.metadata?.get("duration_ms"));
+    expect(duration).toBeGreaterThanOrEqual(KILL_GRACE_MS - 100);
+    expect(duration).toBeLessThan(5000);
+    await waitForExit(pid);
+    expect(processAlive(pid)).toBe(false);
+    deps.registry.endSession("s-trap");
+  }, 15_000);
+
+  it("a terminal whose group outlives the grace reports stopping, then settles when it finally dies", async () => {
+    const { tasks, deliveries } = makeTasks();
+    const { deps, registry } = makeDeps(tasks);
+    const run = new RunTerminalTool(deps);
+    const out = new TerminalOutputTool(deps);
+    const stop = new StopTerminalTool(deps);
+    const ctx = makeToolCtx("s-orphan", tasks);
+    // The orphan leaves the process group (setsid) but keeps the capture pipe
+    // open: the ladder cannot reach it and the record cannot settle while the
+    // pipe is open, so the stop report must say "stopping" -- not a lie.
+    const started = await run.execute(
+      JSON.stringify({
+        command: 'setsid sh -c \'echo "ORPHAN=$$"; exec sleep 20\' & echo started',
+      }),
+      ctx,
+    );
+    const shellId = started.metadata?.get("shell_id")!;
+    const rec = registry.get(shellId)!;
+    await until(() => /ORPHAN=\d+/.test(rec.ring));
+    const orphanPid = Number(rec.ring.match(/ORPHAN=(\d+)/)![1]);
+
+    const stopped = await stop.execute(JSON.stringify({ shell_id: shellId }), ctx);
+    expect(resultStr(stopped)).toContain("stopping");
+    expect(stopped.metadata?.get("status")).toBe("stopping");
+    // The wake stays suppressed: stop initiated, the caller has the outcome.
+    expect(deliveries.length).toBe(0);
+
+    // Kill the orphan directly (it is out of the group's reach): the pipe
+    // closes, the record settles -- still no wake, and the poll answers.
+    process.kill(orphanPid, "SIGKILL");
+    await until(() => rec.settled);
+    const after = await out.execute(JSON.stringify({ shell_id: shellId }), ctx);
+    expect(after.metadata?.get("status")).toBe("exited");
+    expect(after.metadata?.get("exit_code")).toBe("0");
+    expect(deliveries.length).toBe(0);
+    deps.registry.endSession("s-orphan");
+  }, 15_000);
+
+  it("the registry size tracks live and unreclaimed records", () => {
+    const registry = new TerminalRegistry();
+    expect(registry.size).toBe(0);
+    const rec = registry.start({
+      sessionId: "s-size",
+      command: "sleep 30",
+      cwd: undefined,
+      env: agentSpawnEnv(undefined, undefined, true),
+      onExit: () => {},
+    });
+    expect(registry.size).toBe(1);
+    registry.endSession("s-size");
+    expect(registry.size).toBe(0);
+    expect(rec.proc.pid).toBeDefined();
+  });
+
+  it("stderr rides the same ring as stdout", async () => {
+    const registry = new TerminalRegistry();
+    const rec = registry.start({
+      sessionId: "s-stderr",
+      command: "echo out; echo oops >&2",
+      cwd: undefined,
+      env: agentSpawnEnv(undefined, undefined, true),
+      onExit: () => {},
+    });
+    await rec.closed;
+    const tail = registry.outputTail(rec, 10);
+    expect(tail.text).toContain("out");
+    expect(tail.text).toContain("oops");
+    expect(rec.droppedChars).toBe(0);
+    registry.endSession("s-stderr");
+  });
+
+  it("a throwing onExit does not break the settle (the record stays pollable)", async () => {
+    const registry = new TerminalRegistry();
+    let wakes = 0;
+    const rec = registry.start({
+      sessionId: "s-throw",
+      command: "true",
+      cwd: undefined,
+      env: agentSpawnEnv(undefined, undefined, true),
+      onExit: () => {
+        wakes++;
+        throw new Error("delivery exploded");
+      },
+    });
+    await rec.closed;
+    // The wake was attempted once and its failure swallowed; the settle is
+    // intact: settled, coded, and still readable.
+    expect(wakes).toBe(1);
+    expect(rec.settled).toBe(true);
+    expect(rec.exitCode).toBe(0);
+    registry.outputTail(rec, 10);
+    registry.endSession("s-throw");
+  });
+
+  it("a spawn failure settles as a failed exit with the message in the ring", async () => {
+    const registry = new TerminalRegistry();
+    const wakes: TerminalExitInfo[] = [];
+    // A workspace root gone missing between spawn planning and spawn: the
+    // child never starts, and the registry must explain itself, not hang.
+    const rec = registry.start({
+      sessionId: "s-spawnerr",
+      command: "echo hi",
+      cwd: "/nonexistent-dir-hotdog-test",
+      env: agentSpawnEnv(undefined, undefined, true),
+      onExit: (info) => wakes.push(info),
+    });
+    await rec.closed;
+    expect(rec.settled).toBe(true);
+    expect(rec.exitCode).toBeNull();
+    expect(rec.ring).toContain("spawn error: ENOENT");
+    // Exactly once, even though the close event lands after the error event.
+    expect(wakes.length).toBe(1);
+    expect(wakes[0]!.exitCode).toBeNull();
+    registry.endSession("s-spawnerr");
+  });
+
+  it("create() resolves the task manager through the service registry (the wake rides it)", async () => {
+    const { tasks, deliveries } = makeTasks();
+    const core = {
+      hooks: new HookSystem(),
+      config: {},
+      resolved: {},
+      services: {
+        has: (key: string) => key === TASK_MANAGER_SERVICE,
+        get: (key: string) => (key === TASK_MANAGER_SERVICE ? tasks : null),
+      },
+    } as never;
+    const ext = createBackgroundTerminals(core);
+    const tools = new Map<string, RunTerminalTool | TerminalOutputTool>();
+    const regHook = (ext.hooks as Record<string, (p: unknown) => unknown>)[HOOKS.TOOLS_REGISTER]!;
+    await regHook({
+      register: (name: string, tool: unknown) => tools.set(name, tool as RunTerminalTool),
+      getAll: () => [],
+    });
+    // No taskManager on the call context: the service registry is the only route.
+    const ctx = makeToolCtx("s-svc");
+    const run = tools.get("run_terminal")!;
+    const out = tools.get("terminal_output")!;
+    const started = await run.execute(JSON.stringify({ command: "echo served; exit 0" }), ctx);
+    const shellId = started.metadata?.get("shell_id")!;
+    await until(() => deliveries.length === 1);
+
+    const d = deliveries[0]!;
+    expect(d.taskId).toBe(shellId);
+    expect(d.delivery).toEqual({ sessionId: "s-svc" });
+    expect(d.status).toBe("completed");
+    expect(d.result).toContain("exit_code: 0");
+    expect(d.result).toContain("served");
+    const after = await out.execute(JSON.stringify({ shell_id: shellId }), ctx);
+    expect(after.metadata?.get("status")).toBe("exited");
+    (ext.hooks as Record<string, (p: unknown) => unknown>)[HOOKS.SESSION_END]!({
+      sessionId: "s-svc",
+    });
+  });
+
+  it("create() falls back to no task manager (the terminal stays pollable, no wake)", async () => {
+    const core = {
+      hooks: new HookSystem(),
+      config: {},
+      resolved: {},
+      services: { has: () => false, get: () => null },
+    } as never;
+    const ext = createBackgroundTerminals(core);
+    const tools = new Map<string, RunTerminalTool | TerminalOutputTool>();
+    const regHook = (ext.hooks as Record<string, (p: unknown) => unknown>)[HOOKS.TOOLS_REGISTER]!;
+    await regHook({
+      register: (name: string, tool: unknown) => tools.set(name, tool as RunTerminalTool),
+      getAll: () => [],
+    });
+    const ctx = makeToolCtx("s-no-svc");
+    const run = tools.get("run_terminal")!;
+    const out = tools.get("terminal_output")!;
+    const started = await run.execute(JSON.stringify({ command: "true" }), ctx);
+    const shellId = started.metadata?.get("shell_id")!;
+
+    // No bus to wake: the terminal simply stays pollable until it exits.
+    let final = await out.execute(JSON.stringify({ shell_id: shellId }), ctx);
+    for (let i = 0; i < 100 && final.metadata?.get("status") !== "exited"; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+      final = await out.execute(JSON.stringify({ shell_id: shellId }), ctx);
+    }
+    expect(final.metadata?.get("status")).toBe("exited");
+    expect(final.metadata?.get("exit_code")).toBe("0");
+    (ext.hooks as Record<string, (p: unknown) => unknown>)[HOOKS.SESSION_END]!({
+      sessionId: "s-no-svc",
+    });
   });
 });
 

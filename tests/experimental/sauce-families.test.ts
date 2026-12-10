@@ -533,6 +533,44 @@ describe("result flow: the assembled one-tool-result", () => {
     expect(evs).toContain("run_finished");
   });
 
+  it("a journal that rejects every write does not change the run's outcome", async () => {
+    const ws = seededWs();
+    const attempted: Record<string, unknown>[] = [];
+    // The injection seam exists for tests: a wedged journal whose every write
+    // rejects. The run must not stall on it -- the lifecycle appends are each
+    // guarded, and the assembled result is the block the journal would have
+    // carried. The digest is the audit trail the model sees; it rides the
+    // result, not the journal.
+    const wedged = {
+      async append(ev: Record<string, unknown>): Promise<void> {
+        attempted.push(ev);
+        throw new Error("journal is wedged");
+      },
+      async close(): Promise<void> {
+        throw new Error("close failed");
+      },
+    };
+    const r = await runSauce(`read_lines "note.txt" | head 2`, {
+      workspace: ws,
+      rules: ALLOW(),
+      runDir: join(ws.root, ".run-wedged"),
+      journal: wedged as unknown as SauceJournal,
+      broker: { fenceBinary: null },
+    });
+    expect(r.ok).toBe(true);
+    expect(r.result).toContain("line one");
+    expect(r.result).not.toContain("line three");
+    expect(r.result).toContain("Tool calls (host-recorded):");
+    // Every lifecycle record was attempted (and its failure swallowed): the
+    // run did not stall on the first wedged write, and the broker journaled
+    // its ops through the same dead journal.
+    const evs = attempted.map((l) => l.ev);
+    expect(evs).toContain("run_started");
+    expect(evs).toContain("op_started");
+    expect(evs).toContain("output");
+    expect(evs).toContain("run_finished");
+  });
+
   it("M3: an oversized final value journals truncated, marker present, effect unchanged", async () => {
     const ws = tmpWs();
     const runDir = join(ws.root, ".run-m3");

@@ -14,9 +14,19 @@ adds `@experimental` to `extensionPaths` (which **replaces** the default
 { "extensionPaths": ["@extensions", "@experimental"] }
 ```
 
-Loading is the outer opt-in; **enablement** is a chain: a profile's
-`codeMode` bool (front matter / in-config profile) beats the global
-`codeMode.enabled` config default (**true**), per agent. `enabled: false`
+**Deprecated in favor of sauce** (`docs/agents/sauce.md`). While sauce is
+enabled -- the sauce extension loaded and its `sauce.enabled` switch not
+false -- codemode is off for every agent in every configuration: the profile
+`codeMode` bool and `codeMode.enabled` cannot re-enable it. The rule's
+reason: with codemode enabled, its shadow subtracts sauce's tools off the
+wire, so both-on means sauce is hidden; no configuration may enable both.
+The gate lives in `enablement.ts` (the sauce tool name is mirrored there and
+drift-pinned by test).
+
+Loading is the outer opt-in; with sauce NOT enabled, **enablement** is a
+chain: a profile's `codeMode` bool (front matter / in-config profile) beats
+the global `codeMode.enabled` config default (**true**), per agent.
+`enabled: false`
 with no opting-in profile means the `codemode`/`head`/`tail`/`exec` defs leave the
 wire, no prompt chunk renders, and the shadow never fires -- per-request, so
 a profile switch lands on the next turn. Non-boolean profile values are

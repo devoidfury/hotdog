@@ -1208,7 +1208,7 @@ The `profiles` key allows you to define profile configurations directly in `defa
 | `whitelistTools` | `array` | `null` | If set, only these tools are available. `null` means no restriction. |
 | `manager` | `boolean` | `false` | Whether this profile enables subagent management. |
 | `aspects` | `array` | `[]` | Aspect names to activate. |
-| `codeMode` | `boolean` | — | Opt this profile in to (`true`) or out of (`false`) the codemode extension's global `codeMode.enabled` default. Experimental (`@experimental`); absent means the global default decides. Non-boolean values are ignored. |
+| `codeMode` | `boolean` | — | Opt this profile in to (`true`) or out of (`false`) the codemode extension's global `codeMode.enabled` default. Experimental (`@experimental`); absent means the global default decides. Non-boolean values are ignored. codemode is deprecated in favor of sauce: while sauce is enabled, codemode is hard-off for every agent and this bool has nothing to override (no configuration enables both); see [`codeMode`](#codemode). |
 
 ### Example Profiles Configuration
 
@@ -1380,9 +1380,11 @@ A per-extension key with richer meaning is unaffected and keeps working inside a
 
 [Codemode](../src/experimental/codemode) — **Experimental**: not loaded by default; add `@experimental` to `extensionPaths` (keeping `@extensions` too — the setting replaces the default). The `codemode` tool runs a model-authored JavaScript program whose `tools.<name>()` calls ride the ordinary tool pipeline; while enabled it shadows the direct tool set (keep-direct tools exempt). The caps are code constants, not config keys — see the extension README.
 
+**Deprecated in favor of [sauce](agents/sauce.md).** While sauce is enabled (the sauce extension loaded and its `sauce.enabled` switch not false), codemode is OFF for every agent in every configuration: neither the profile `codeMode` bool nor an explicit `codeMode.enabled` re-enables it, because codemode's shadow would subtract sauce's tools off the wire (both-on would hide sauce), so no configuration may enable both. With sauce not enabled, the chain below applies unchanged.
+
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `enabled` | `boolean` | `true` | Global default for the codemode surface (tool, shadow, prompt chunk). A profile's `codeMode` bool overrides it per agent, in both directions: `codeMode: false` opts one profile out of an on-by-default session, `codeMode: true` opts one profile back into a session with the global default off. Off per agent means the `codemode`/`head`/`tail`/`exec` defs leave the wire and no prompt chunk renders; resolved per request, so a profile switch lands immediately. |
+| `enabled` | `boolean` | `true` when sauce is not enabled; off while sauce is enabled | Sauce gate first (see above): while sauce is enabled this key is inert -- codemode is off for every agent. With sauce not enabled, `enabled` is the global default for the codemode surface (tool, shadow, prompt chunk). A profile's `codeMode` bool overrides it per agent, in both directions: `codeMode: false` opts one profile out of an on-by-default session, `codeMode: true` opts one profile back into a session with the global default off. Off per agent means the `codemode`/`head`/`tail`/`exec` defs leave the wire and no prompt chunk renders; resolved per request, so a profile switch lands immediately. |
 
 ```json
 { "codeMode": { "enabled": false } }

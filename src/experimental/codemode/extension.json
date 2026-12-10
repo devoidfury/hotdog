@@ -2,7 +2,7 @@
   "name": "codemode",
   "provides": [],
   "loadOrder": 10,
-  "description": "codemode (experimental, full-tilt): run a model-authored JavaScript program whose tools.<name>() calls ride the ordinary tool pipeline (gate, logs, caps); while enabled, shadows the direct tool set (keep-direct list exempt), with in-script discovery (searchTools/describeTool) and head/tail utilities. Opt-in tier: add @experimental to extensionPaths; then codeMode.enabled is the global default (on) and a profile's codeMode bool overrides it per agent.",
+  "description": "codemode (experimental, full-tilt): run a model-authored JavaScript program whose tools.<name>() calls ride the ordinary tool pipeline (gate, logs, caps); while enabled, shadows the direct tool set (keep-direct list exempt), with in-script discovery (searchTools/describeTool) and head/tail utilities. Opt-in tier: add @experimental to extensionPaths. DEPRECATED in favor of sauce: while sauce is enabled codemode is off for every agent in every configuration (no override re-enables it); with sauce not enabled, codeMode.enabled is the global default (on) and a profile's codeMode bool overrides it per agent.",
   "configSchema": {
     "codeMode": {
       "type": "object",
@@ -10,7 +10,7 @@
         "enabled": {
           "type": "boolean",
           "default": true,
-          "description": "Global default for the codemode surface (tool, shadow, prompt chunk); a profile's codeMode bool overrides it per agent"
+          "description": "While sauce is enabled codemode is off for every agent regardless of this key (deprecated in favor of sauce); with sauce not enabled, the global default for the codemode surface (tool, shadow, prompt chunk), overridden per agent by a profile's codeMode bool"
         }
       },
       "additionalProperties": false,

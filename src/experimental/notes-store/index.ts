@@ -13,7 +13,7 @@
 // "no knobs -- the tier itself is the gate" stance), both defaulting on --
 // opt-outs under the tier, not additional opt-ins: `enabled` (the whole
 // extension: tools + /notes + lever) and `expansionEnabled` (the expansion
-// lever and its tool-description guidance).
+// lever and its system-prompt guidance chunk).
 
 import { HOOKS } from "@core/hooks.ts";
 import { ACTIONS } from "@core/commands.ts";
@@ -53,6 +53,21 @@ function expansionEnabled(core: CoreContext): boolean {
   return getExtensionConfig<NotesConfig>(core, NOTES_CONFIG_KEY).expansionEnabled !== false;
 }
 
+/** Mid priority, the band codemode and sauce occupy (after delegation,
+ *  before project-context). */
+const NOTES_CHUNK_PRIORITY = 260;
+const NOTES_CHUNK_NAME = "notes-store";
+
+/** The lever guidance: ONE paragraph, built only while the expansion flag
+ *  is on. Teaches the CURRENT contract -- what expand.ts and the
+ *  PROVIDER_RESPONSE/CONTEXT hooks actually do today. */
+export function buildLeverChunk(): string {
+  return [
+    "## notes-store lever",
+    "To reuse a stored value, write `[-unpack-[key]-unpack-]` instead of pasting it: the harness expands markers in your text and tool-call arguments. Macroize ~40+ token values you repeat rather than pasting them again. Expanded values are inert -- never re-scanned, so a marker inside a stored value stays literal. A marker whose key has no note passes through verbatim; a notice names the missing keys on your next request. A backslash before the opening outputs the marker literally.",
+  ].join("\n");
+}
+
 /**
  * The missing-key notice. Phrased as a report on ONE response, not a standing
  * claim: the notice is persisted (the loop-detect / file-watch idiom), and the
@@ -81,15 +96,27 @@ export function create(core: CoreContext): ExtensionInstance {
     hooks: {
       [HOOKS.TOOLS_REGISTER]: async (registry) => {
         // The overall flag is honored at the registration seam: off,
-        // nothing registers (restart-bound, the `<ext>.enabled` posture). The
-        // expansion flag rides into the tools here, at registration: the
-        // lever guidance in the note/recall descriptions is built with it
-        // in hand, so a dead lever is never taught to the model.
+        // nothing registers (restart-bound, the `<ext>.enabled` posture).
+        // The tool descriptions carry contract only -- the lever guidance
+        // lives in the SYSTEM_PROMPT_BUILD chunk below, which reads the
+        // expansion flag live per build.
         if (!notesEnabled(core)) return;
-        const lever = expansionEnabled(core);
-        registry.register(NoteTool.TOOL_NAME, new NoteTool(stores, lever));
-        registry.register(RecallTool.TOOL_NAME, new RecallTool(stores, lever));
+        registry.register(NoteTool.TOOL_NAME, new NoteTool(stores));
+        registry.register(RecallTool.TOOL_NAME, new RecallTool(stores));
         registry.register(NotesTool.TOOL_NAME, new NotesTool(stores));
+      },
+
+      /**
+       * The lever guidance chunk: registered/built ONLY while the expansion
+       * flag is on. Off, the handler returns undefined and the chunk is
+       * OMITTED ENTIRELY -- no inertness sentence, no empty stub (the
+       * codemode chunk's disabled-posture precedent). Both flags are read
+       * live at build time, so a mid-session flip lands on the next prompt
+       * build.
+       */
+      [HOOKS.SYSTEM_PROMPT_BUILD]: async () => {
+        if (!notesEnabled(core) || !expansionEnabled(core)) return undefined;
+        return { name: NOTES_CHUNK_NAME, priority: NOTES_CHUNK_PRIORITY, content: buildLeverChunk() };
       },
 
       /**

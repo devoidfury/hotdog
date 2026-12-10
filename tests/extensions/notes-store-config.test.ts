@@ -1,12 +1,13 @@
 // notes-store config flags: `notesStore.enabled` (the whole extension) and
-// `notesStore.expansionEnabled` (the expansion lever + its tool-description
-// guidance), both owner-added (2026-12-10), both defaulting on -- opt-outs
-// under the @experimental tier. House pattern for config-gated extensions
-// (the ./testing kit header): createTestCore with the config bag + the real
-// ExtensionLoader; no mock.module. The command and lever hooks are driven
-// directly the way notes-store-expand.test.ts drives them (the loader puts
-// them on core.hooks; direct invocation keeps the assertions on the handler,
-// not the bus). HOTDOG_DATA_DIR is pinned like the sibling files.
+// `notesStore.expansionEnabled` (the expansion lever + its system-prompt
+// guidance chunk), both owner-added (2026-12-10), both defaulting on --
+// opt-outs under the @experimental tier. House pattern for config-gated
+// extensions (the ./testing kit header): createTestCore with the config bag
+// + the real ExtensionLoader; no mock.module. The command, lever and chunk
+// hooks are driven directly the way notes-store-expand.test.ts drives them
+// (the loader puts them on core.hooks; direct invocation keeps the
+// assertions on the handler, not the bus). HOTDOG_DATA_DIR is pinned like
+// the sibling files.
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -83,6 +84,14 @@ async function runLever(
   return handler({ response, modelConfig: {}, agent: { sessionId, cancelled: false } });
 }
 
+/** Drive the SYSTEM_PROMPT_BUILD handler directly: the chunk or undefined. */
+async function promptChunk(inst: Boot["inst"]): Promise<unknown> {
+  const handler = (inst.hooks as Record<string, (p: unknown) => unknown>)[
+    HOOKS.SYSTEM_PROMPT_BUILD
+  ]!;
+  return handler({ agent: {} });
+}
+
 function streamResult(fullText: string): StreamResult {
   return {
     fullText,
@@ -105,19 +114,18 @@ async function seed(sessionId: string, key: string, value: string): Promise<void
 }
 
 describe("notesStore.enabled -- the whole-extension flag (default on)", () => {
-  it("default config registers the full surface: three tools + /notes + lever guidance", async () => {
+  it("default config registers the full surface: three tools + /notes", async () => {
     const { core, inst } = await boot();
     expect(registeredTools(core)).toEqual(SURFACE);
     expect(await registerCommand(inst)).toBeDefined();
-    // The lever is on by default, so the descriptions teach it.
-    expect(description(core, "note")).toContain("[-unpack-[");
-    expect(description(core, "recall")).toContain("[-unpack-[");
   });
 
   it("enabled=false registers no note/recall/notes tools and no /notes command", async () => {
     const { core, inst } = await boot({ notesStore: { enabled: false } });
     expect(registeredTools(core)).toEqual([]);
     expect(await registerCommand(inst)).toBeUndefined();
+    // A dead extension teaches nothing: the guidance chunk is omitted too.
+    expect(await promptChunk(inst)).toBeUndefined();
   });
 
   it("enabled=false leaves the lever inert: a seeded marker stays literal, no refusal", async () => {
@@ -132,35 +140,49 @@ describe("notesStore.enabled -- the whole-extension flag (default on)", () => {
 });
 
 describe("notesStore.expansionEnabled -- the lever flag (default on)", () => {
-  it("default config teaches the lever in the note/recall descriptions", async () => {
-    const { core } = await boot();
-    expect(description(core, "note")).toContain("[-unpack-[key]-unpack-]");
-    expect(description(core, "recall")).toContain("[-unpack-[key]-unpack-]");
+  it("default config injects the guidance chunk: grammar, inertness, missing-key behavior, escape, when-to-use", async () => {
+    const { inst } = await boot();
+    const chunk = (await promptChunk(inst)) as {
+      name: string;
+      priority: number;
+      content: string;
+    };
+    expect(chunk.name).toBe("notes-store");
+    // The marker grammar, with exactly one example form.
+    expect(chunk.content).toContain("[-unpack-[key]-unpack-]");
+    // Values are inert, never re-scanned.
+    expect(chunk.content).toContain("never re-scanned");
+    // The CURRENT missing-key behavior: verbatim pass-through + a notice on
+    // the next request (no refusal).
+    expect(chunk.content).toContain("passes through verbatim");
+    expect(chunk.content).toContain("notice names the missing keys on your next request");
+    // The escape rule.
+    expect(chunk.content).toContain("backslash before the opening outputs the marker literally");
+    // The when-to-use rule.
+    expect(chunk.content).toContain("~40+ token values you repeat");
   });
 
-  it("the guidance splices into the description without eating its separator", async () => {
-    // The lever text is concatenated with the caps sentence, so a dropped
-    // space renders as "inert text.Caps:" on the wire -- every sentence
-    // boundary in a description is a real space, under either flag.
-    for (const config of [{}, { notesStore: { expansionEnabled: false } }]) {
-      const { core } = await boot(config);
-      for (const name of SURFACE) {
-        expect(description(core, name)).not.toMatch(/[a-z]\.[A-Z]/);
-      }
+  it("expansionEnabled=false omits the chunk entirely -- no inertness sentence, no stub, no leak", async () => {
+    const { core, inst } = await boot({ notesStore: { expansionEnabled: false } });
+    expect(await promptChunk(inst)).toBeUndefined();
+    // Nothing notes-specific leaks in through any other surface either.
+    for (const name of SURFACE) {
+      expect(description(core, name)).not.toContain("[-unpack-[");
+      expect(description(core, name)).not.toContain("marker");
+      expect(description(core, name)).not.toContain("lever");
     }
-  });
-
-  it("expansionEnabled=false keeps the tools but drops every hint of the lever from their descriptions", async () => {
-    const { core } = await boot({ notesStore: { expansionEnabled: false } });
-    expect(registeredTools(core)).toEqual(SURFACE);
-    for (const name of ["note", "recall"]) {
-      const desc = description(core, name);
-      expect(desc).not.toContain("[-unpack-[");
-      expect(desc).not.toContain("marker");
-      expect(desc).not.toContain("expands");
-    }
-    // The notes tool never carried lever guidance; it stays as-is.
     expect(description(core, "notes")).toContain("List this session's notes store");
+  });
+
+  it("the note/recall/notes descriptions are single-version: byte-identical across flag states", async () => {
+    const on = await boot();
+    const off = await boot({ notesStore: { expansionEnabled: false } });
+    for (const name of SURFACE) {
+      expect(description(on.core, name)).toBe(description(off.core, name));
+    }
+    // Contract-only wording: what the tools do, the caps, verbatim storage.
+    expect(description(on.core, "note")).toContain("Caps: value <= 65536 bytes");
+    expect(description(on.core, "recall")).toContain("verbatim");
   });
 
   it("expansionEnabled=false passes markers through literally: no expansion, no refusal", async () => {

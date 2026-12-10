@@ -10,7 +10,7 @@
         "expansionEnabled": {
           "type": "boolean",
           "default": true,
-          "description": "The [-unpack-[key]-unpack-] expansion lever and its note/recall tool-description guidance. false leaves markers literal in model output -- no expansion, no missing-key notice -- and the descriptions never teach the lever. Flat sibling of enabled, not a nested expansion object: the repo's extension schemas carry flat properties (the agents-md enabled+autoload shape); typed nested sub-objects appear nowhere. Owner-added (2026-12-10), opt-out like enabled."
+          "description": "The [-unpack-[key]-unpack-] expansion lever and its system-prompt guidance chunk. false leaves markers literal in model output -- no expansion, no missing-key notice -- and the guidance chunk is omitted from the system prompt entirely. Flat sibling of enabled, not a nested expansion object: the repo's extension schemas carry flat properties (the agents-md enabled+autoload shape); typed nested sub-objects appear nowhere. Owner-added (2026-12-10), opt-out like enabled."
         }
       },
       "additionalProperties": false,

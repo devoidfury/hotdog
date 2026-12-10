@@ -19,8 +19,8 @@ both default **on** -- opt-outs under the tier, not additional opt-ins):
 - `notesStore.enabled` -- the whole extension: the tools, the `/notes`
   command, and the expansion lever together. Off, nothing registers.
 - `notesStore.expansionEnabled` -- the expansion lever only: off, markers
-  pass through literally (no expansion, no notice) and the `note`/`recall`
-  descriptions never teach the marker.
+  pass through literally (no expansion, no notice) and the guidance chunk is
+  omitted from the system prompt entirely -- no stub, no inertness sentence.
 
 The caps below stay constants either way: tuning a cap needs a documented
 reason.
@@ -139,9 +139,13 @@ becomes an assistant message. The opening (`[-unpack-[`) and the closing
 (`]-unpack-]`) are distinct tokens -- a close can never be re-read as an
 opening -- and the bracketed trigger word is a combination no other
 convention uses, so accidental collisions in prose or code stay remote.
-The lever is taught through the `note`/`recall` tool descriptions: when a
-stored value is ~40+ tokens and would be repeated, write the marker
-instead of pasting the value.
+The lever is taught through a **system-prompt chunk** (one paragraph: the
+marker grammar, inertness, the missing-key behavior, the escape rule, and
+the when-to-use rule -- macroize ~40+ token values you repeat instead of
+pasting them), built only while `notesStore.expansionEnabled` is on; off,
+the chunk is omitted from the prompt entirely. The `note`/`recall` tool
+descriptions carry contract only -- no lever guidance, one version, no
+conditional text.
 
 - **Grammar.** A marker is `[-unpack-[` + a note key + `]-unpack-]`, where
   the key follows the exact `note()` grammar

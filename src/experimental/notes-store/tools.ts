@@ -42,24 +42,15 @@ export class NoteTool {
   // note() writes the session sidecar; recall/notes stay read-only.
   metadata: ToolMetadata = { sideEffects: true, difficulty: 1, tags: ["utility"] };
   #registry: NotesStoreRegistry;
-  // The expansion-lever guidance, gated on notesStore.expansionEnabled at
-  // registration time (index.ts passes the flag): off, the description
-  // never teaches the lever. Default on -- the shipped posture; the flag
-  // is an opt-out.
-  #leverGuidance: boolean;
 
-  constructor(registry: NotesStoreRegistry, leverGuidance = true) {
+  constructor(registry: NotesStoreRegistry) {
     this.#registry = registry;
-    this.#leverGuidance = leverGuidance;
   }
 
   toToolDef() {
     return toolDef(
       NoteTool.TOOL_NAME,
       "Store a string value under a key in this session's key-value notes store. Re-noting a key overwrites its value. Values are stored and returned verbatim. " +
-        (this.#leverGuidance
-          ? "To reuse a stored value in your output, write the marker [-unpack-[key]-unpack-] instead of typing it again: the harness expands it in your text output and tool-call arguments (best for values you would repeat, ~40+ tokens). The conversation log keeps the marker in your prose -- later rounds see the marker, not the value -- call recall if you need the value; a marker whose key has no note is left verbatim, and a notice names the missing key(s) on your next request. A stored value is never interpreted, so markers inside a value are inert text. "
-          : "") +
         "Caps: value <= 65536 bytes, <= 200 entries and <= 1 MiB total per session. " +
         "The store is per-session: entries survive a session resume/restart and are never visible to other sessions. " +
         "recall reads one value back; notes lists keys and sizes.",
@@ -112,23 +103,16 @@ export class RecallTool {
   static readonly TOOL_NAME = "recall";
   metadata: ToolMetadata = { sideEffects: false, difficulty: 1, tags: ["utility"] };
   #registry: NotesStoreRegistry;
-  // The expansion-lever guidance; same gate as NoteTool (index.ts, at
-  // registration). Default on -- the shipped posture.
-  #leverGuidance: boolean;
 
-  constructor(registry: NotesStoreRegistry, leverGuidance = true) {
+  constructor(registry: NotesStoreRegistry) {
     this.#registry = registry;
-    this.#leverGuidance = leverGuidance;
   }
 
   toToolDef() {
     return toolDef(
       RecallTool.TOOL_NAME,
       "Return the value stored under key in this session's notes store, verbatim. " +
-        "Errors when the key holds no note; use notes to list the stored keys." +
-        (this.#leverGuidance
-          ? " To reference the value in later output instead of pasting it, write the [-unpack-[key]-unpack-] marker -- the harness expands it in your text and tool-call arguments."
-          : ""),
+        "Errors when the key holds no note; use notes to list the stored keys.",
       {
         properties: { key: KEY_PARAM },
         required: ["key"],

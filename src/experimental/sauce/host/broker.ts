@@ -300,10 +300,18 @@ export class SauceBroker {
     const gate = await this.#gate("sauce.grep", gateValues);
     if (!gate.ok) return gate.result;
     const started = Date.now();
-    await this.#logStarted("grep", { pattern: v.pattern, path: gateValues.path });
+    // The core tool's own knobs ride the envelope (the exec op's kwargs
+    // idiom); they change what the tool reports, never what it may touch,
+    // so the gate sees the targets alone.
+    const knobs: Record<string, unknown> = {};
+    if (v.type !== undefined) knobs.type = v.type;
+    if (v.maxResults !== undefined) knobs.max_results = v.maxResults;
+    if (v.context !== undefined) knobs.context = v.context;
+    if (v.ignoreCase !== undefined) knobs.ignore_case = v.ignoreCase;
+    await this.#logStarted("grep", { pattern: v.pattern, path: gateValues.path, ...knobs });
     const outputs: string[] = [];
     for (const resolved of paths) {
-      const r = await this.#tools.grep.execute({ pattern: v.pattern, path: resolved }, this.#toolCtx);
+      const r = await this.#tools.grep.execute({ pattern: v.pattern, path: resolved, ...knobs }, this.#toolCtx);
       if (!r.success) return this.#logResult("grep", "sauce.grep", failure(r), started);
       outputs.push(r.output);
     }
@@ -330,13 +338,45 @@ export class SauceBroker {
   /** read / read_lines: the file's contents through the core read tool
    *  (3.1 maps both names to the same implementation -- read is the
    *  scalar/cat view, read_lines the lines view; the pipeline seams do the
-   *  text<->lines conversion either way). */
+   *  text<->lines conversion either way). The core tool's own paging rides
+   *  as optional kwargs (`limit`, `offset`); the default page is never
+   *  silent -- a truncated page with no explicit limit carries a marker. */
   async #opReadFile(args: unknown, name: "read" | "read_lines"): Promise<BrokerResult> {
-    const v = stringParams(args, ["path"], []);
+    const v = stringParams(args, ["path"], ["limit", "offset"]);
     if (!v.ok) return this.#refuse("denied", v.error, v.hint, {});
-    return this.#fsOp(`sauce.${name}`, name, { ...v.req, ...v.opt }, async (resolved) =>
-      textResult(await this.#tools.read.execute({ path: resolved }, this.#toolCtx)),
-    );
+    const limit = pagingParam(v.opt.limit, 1);
+    if (limit === null) {
+      return this.#refuse(
+        "denied",
+        `sauce: \`limit\` must be an integer >= 1 (the number of lines to return; got ${JSON.stringify(v.opt.limit)})`,
+        `limit is a keyword of the call form: read("f", limit: 500, offset: 1000)`,
+        {},
+      );
+    }
+    const offset = pagingParam(v.opt.offset, 0);
+    if (offset === null) {
+      return this.#refuse(
+        "denied",
+        `sauce: \`offset\` must be an integer >= 0 (the number of lines to skip; got ${JSON.stringify(v.opt.offset)})`,
+        `offset is a keyword of the call form: read("f", limit: 500, offset: 1000)`,
+        {},
+      );
+    }
+    return this.#fsOp(`sauce.${name}`, name, { ...v.req, ...v.opt }, async (resolved) => {
+      const input: Record<string, unknown> = { path: resolved };
+      if (limit !== undefined) input.limit = limit;
+      if (offset !== undefined) input.offset = offset;
+      const r = await this.#tools.read.execute(input, this.#toolCtx);
+      if (!r.success) return failure(r);
+      // An explicit limit is the caller's chosen window: no marker. The
+      // default page must never read as the whole file: when it truncated,
+      // the value carries an explicit marker and the row's meta reflects it.
+      if (limit === undefined) {
+        const marked = markedPage(r, name, v.req.path!, offset ?? 0);
+        if (marked !== null) return marked;
+      }
+      return textResult(r);
+    });
   }
 
   /** list_dir(path): a depth-1 directory listing through the same
@@ -659,6 +699,9 @@ export class SauceBroker {
     const noteParts: string[] = [];
     if (result.meta.exit_code !== undefined) noteParts.push(`-> exit ${result.meta.exit_code}`);
     if (result.meta.fence !== undefined) noteParts.push(`fence: ${result.meta.fence}`);
+    if (result.meta.truncated === "true") {
+      noteParts.push(`truncated: showing ${result.meta.shown} of ${result.meta.total} lines`);
+    }
     this.#digest.push({
       op,
       args: previewArgs(args),
@@ -731,24 +774,71 @@ function failure(r: ToolResult): BrokerResult {
   };
 }
 
+/** A read paging param: a number (the call form) or an integer string (a
+ *  sugar word is a string; the parser does not coerce). undefined = absent;
+ *  null = invalid. */
+function pagingParam(v: string | number | undefined, min: number): number | null | undefined {
+  if (v === undefined) return undefined;
+  const n = typeof v === "string" ? (/^\d+$/.test(v) ? Number(v) : NaN) : v;
+  if (!Number.isInteger(n) || n < min) return null;
+  return n;
+}
+
+/** The host page must never read as the whole file: when the default page
+ *  (no explicit limit) truncated, the value carries an explicit marker and
+ *  the row's meta reflects it in the digest. null when the page was whole --
+ *  the marker is absent when the file fits. The core read tool's entries
+ *  (total_lines, limit) are the truth; a value without them (a directory
+ *  listing, an image) is never a truncated page. */
+function markedPage(r: ToolResult, name: string, path: string, offset: number): BrokerResult | null {
+  const total = Number(r.metadata?.get("total_lines"));
+  const limit = Number(r.metadata?.get("limit"));
+  if (!Number.isFinite(total) || !Number.isFinite(limit) || total <= offset + limit) return null;
+  const end = offset + limit;
+  const marker = `--- [truncated: showing lines ${offset + 1}-${end} of ${total}; page with ${name}("${path}", limit: ${limit}, offset: ${end})] ---`;
+  const output = `${r.output}\n${marker}`;
+  return {
+    ok: true,
+    value: output,
+    output,
+    error: null,
+    hint: null,
+    kind: null,
+    meta: { truncated: "true", shown: `${offset + 1}-${end}`, total: String(total) },
+  };
+}
+
 // ── envelope validation (seam step 1) ────────────────────────────────────────
 
 type ParamValues = Record<string, string | number>;
 
 /** The grep envelope: pattern (required string), path (optional string OR
- *  list of strings -- the glob composition), nothing else. */
-type GrepParams = { ok: true; pattern: string; path?: string | string[] } | { ok: false; error: string; hint?: string };
+ *  list of strings -- the glob composition), and the core tool's own knobs
+ *  as optional kwargs (the exec op's `merge: true` idiom): type,
+ *  max_results, context, ignore_case. Unknown fields refuse (the envelope
+ *  doctrine). */
+type GrepParams = {
+  ok: true;
+  pattern: string;
+  path?: string | string[];
+  type?: string;
+  maxResults?: number;
+  context?: number;
+  ignoreCase?: boolean;
+} | { ok: false; error: string; hint?: string };
+
+const GREP_PARAMS = ["pattern", "path", "type", "max_results", "context", "ignore_case"] as const;
 
 function grepParams(args: unknown): GrepParams {
   if (typeof args !== "object" || args === null || Array.isArray(args)) {
     return { ok: false, error: "sauce: expected an object of parameters (required: pattern)" };
   }
   const obj = args as Record<string, unknown>;
-  const unknown = Object.keys(obj).filter((k) => k !== "pattern" && k !== "path");
+  const unknown = Object.keys(obj).filter((k) => !(GREP_PARAMS as readonly string[]).includes(k));
   if (unknown.length > 0) {
     return {
       ok: false,
-      error: `sauce: unknown parameter(s) ${unknown.map((k) => `\`${k}\``).join(", ")}; allowed: pattern, path.`,
+      error: `sauce: unknown parameter(s) ${unknown.map((k) => `\`${k}\``).join(", ")}; allowed: ${GREP_PARAMS.join(", ")}.`,
     };
   }
   const pattern = obj.pattern;
@@ -756,17 +846,44 @@ function grepParams(args: unknown): GrepParams {
     return { ok: false, error: "sauce: `pattern` is required and must be a string." };
   }
   const path = obj.path;
-  if (path === undefined) return { ok: true, pattern };
-  if (typeof path === "string") return { ok: true, pattern, path };
-  if (Array.isArray(path)) {
-    for (const item of path) {
-      if (typeof item !== "string") {
-        return { ok: false, error: "sauce: `path` list elements must be strings (a glob result arrives via lines)." };
+  if (path !== undefined) {
+    if (typeof path === "string") {
+      // fall through to the kwargs below
+    } else if (Array.isArray(path)) {
+      for (const item of path) {
+        if (typeof item !== "string") {
+          return { ok: false, error: "sauce: `path` list elements must be strings (a glob result arrives via lines)." };
+        }
       }
+    } else {
+      return { ok: false, error: `sauce: \`path\` must be a string or a list of strings (got ${typeof path}).` };
     }
-    return { ok: true, pattern, path: path as string[] };
   }
-  return { ok: false, error: `sauce: \`path\` must be a string or a list of strings (got ${typeof path}).` };
+  if (obj.type !== undefined && typeof obj.type !== "string") {
+    return { ok: false, error: `sauce: \`type\` must be a string (a file type, e.g. "ts").` };
+  }
+  if (obj.max_results !== undefined) {
+    if (typeof obj.max_results !== "number" || !Number.isInteger(obj.max_results) || obj.max_results < 1) {
+      return { ok: false, error: "sauce: `max_results` must be an integer >= 1." };
+    }
+  }
+  if (obj.context !== undefined) {
+    if (typeof obj.context !== "number" || !Number.isInteger(obj.context) || obj.context < 0) {
+      return { ok: false, error: "sauce: `context` must be an integer >= 0." };
+    }
+  }
+  if (obj.ignore_case !== undefined && typeof obj.ignore_case !== "boolean") {
+    return { ok: false, error: "sauce: `ignore_case` must be a boolean (true/false)." };
+  }
+  return {
+    ok: true,
+    pattern,
+    ...(path !== undefined ? { path: path as string | string[] } : {}),
+    ...(obj.type !== undefined ? { type: obj.type as string } : {}),
+    ...(obj.max_results !== undefined ? { maxResults: obj.max_results as number } : {}),
+    ...(obj.context !== undefined ? { context: obj.context as number } : {}),
+    ...(obj.ignore_case !== undefined ? { ignoreCase: obj.ignore_case as boolean } : {}),
+  };
 }
 
 interface ParamsOk {

@@ -274,6 +274,93 @@ describe("command table: argument arity (M1)", () => {
     const single = await sauce(ws, `grep "target" "a.txt"`);
     expect(single.ok).toBe(true);
   });
+
+  it("a flag-shaped surplus names the flag, not the path (test-flight-2)", async () => {
+    // `grep -n PAT FILE` used to name the PATH as the extra, reading as
+    // "your path is wrong". The surplus refusal now names the first
+    // flag-shaped argument and says builtins have no flags.
+    const ws = tmpWs({ "a.txt": "target\n" });
+    const r = await sauce(ws, `grep -n "target" "a.txt"`);
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain("grep takes 2 argument(s)");
+    expect(r.error).toContain(`extra: "-n"`);
+    expect(r.error).toContain("builtins take positional arguments only; there are no flags");
+    // The pure-surplus case (two paths) still names the path extra.
+    const pure = await sauce(ws, `grep "target" "a.txt" "b.txt"`);
+    expect(pure.ok).toBe(false);
+    expect(pure.error).toContain(`extra: "b.txt"`);
+    expect(pure.error).not.toContain("no flags");
+  });
+});
+
+// ── test-flight-2: reads page, and the host page is never silent ────────────
+//
+// A 1,211-line file read as 500 lines with no error, no marker, nothing in
+// the digest; `read_lines "f" | slice 501..1211` returned an empty list and
+// the model could mistake page 1 for the whole file. limit/offset now page
+// the core read tool, and a truncated DEFAULT page (no explicit limit)
+// carries an explicit marker.
+
+describe("read paging end to end (test-flight-2)", () => {
+  // 1211 lines, no trailing newline: the tool counts 1211 lines, and the
+  // pages below (500 + 500 + 211) tile the file exactly.
+  const big = Array.from({ length: 1211 }, (_, i) => `line ${i + 1}`).join("\n");
+
+  it("the last page's tail 1 is the TRUE last line", async () => {
+    const ws = tmpWs({ "big.txt": big });
+    const r = await sauce(ws, `read_lines("big.txt", limit: 211, offset: 1000) | tail 1`);
+    expect(r.ok).toBe(true);
+    expect(outputBlock(r.result)).toBe(`["line 1211"]`);
+  });
+
+  it("limit/offset paging covers the whole file end to end", async () => {
+    const ws = tmpWs({ "big.txt": big });
+    const r = await sauce(
+      ws,
+      `p1 = read_lines("big.txt", limit: 500); p2 = read_lines("big.txt", limit: 500, offset: 500); p3 = read_lines("big.txt", limit: 211, offset: 1000); join("\\n", [p1, p2, p3])`,
+    );
+    expect(r.ok).toBe(true);
+    // The three pages concatenated ARE the file: no line lost, none twice.
+    expect(outputBlock(r.result)).toBe(big);
+  });
+
+  it("the default page path carries the marker", async () => {
+    const ws = tmpWs({ "big.txt": big });
+    const r = await sauce(ws, `read "big.txt"`);
+    expect(r.ok).toBe(true);
+    const block = outputBlock(r.result);
+    expect(block).toContain("--- [truncated: showing lines 1-500 of 1211");
+    expect(block).toContain('page with read("big.txt", limit: 500, offset: 500)');
+    // The digest row reflects it too.
+    expect(r.result).toContain("truncated: showing 1-500 of 1211 lines");
+  });
+
+  it("the marker is absent when the file fits", async () => {
+    const r = await sauce(seededWs(), `read "note.txt"`);
+    expect(r.ok).toBe(true);
+    expect(outputBlock(r.result)).not.toContain("[truncated");
+    expect(r.result).not.toContain("truncated: showing");
+  });
+});
+
+// ── test-flight-2: grep carries the core tool's knobs end to end ────────────
+
+describe("grep kwargs end to end (test-flight-2)", () => {
+  it("ignore_case reaches the core tool through the envelope", async () => {
+    const ws = tmpWs({ "f.txt": "HELLO world\nhello again\n" });
+    const plain = await sauce(ws, `grep "hello" "f.txt"`);
+    const ic = await sauce(ws, `grep("hello", "f.txt", ignore_case: true)`);
+    expect(plain.ok && ic.ok).toBe(true);
+    expect(outputBlock(plain.result)).toContain("f.txt:2:hello again");
+    expect(outputBlock(ic.result)).toContain("f.txt:1:HELLO world");
+  });
+
+  it("an unknown kwarg refuses (the envelope doctrine)", async () => {
+    const ws = tmpWs({ "f.txt": "hello\n" });
+    const r = await sauce(ws, `grep("hello", "f.txt", bogus: 1)`);
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain("unknown parameter(s) `bogus`");
+  });
 });
 
 // ── the result flow (open item 4) ───────────────────────────────────────────

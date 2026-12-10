@@ -113,6 +113,28 @@ The `ev:"output"` journal line carries the program's final value capped at the r
 - Chunk size: 3441 chars before, 4041 after (the cap in the suite is 6000).
 - The parser's `CmdCall` node gained `rejoin`; the golden trees pin it.
 
+## Test-flight-2 fixes (2026-12-10)
+
+A second test flight found four defects in the P3 surface; all landed in the same tree (unstaged, for owner review).
+
+### Reads page, and the host page is never silent
+
+`read`/`read_lines` passed only `{ path }` to the core read tool, so a 1,211-line file read as 500 lines with no error, no marker and nothing in the digest -- `read_lines "f" | slice 501..1211` returned an empty list, and page 1 could pass for the whole file (top-10 family 2 became a silent wrong answer). The core read tool already supported the paging -- its schema carries `limit` (lines to return) and `offset` (lines to skip) -- so no core file changed: the sauce envelope now carries both as optional kwargs (the exec op's `merge: true` idiom). `read("f", limit: 500, offset: 1000)` returns at most 500 lines starting at line 1001; integer strings coerce (a sugar word is a string; the parser does not coerce). An explicit limit is the caller's chosen window: no marker. The default page is never silent: when it truncates and the caller gave no explicit limit, the value carries `--- [truncated: showing lines 1-500 of 1211; page with read("f", limit: 500, offset: 500)] ---` and the digest row's note reflects it (`truncated: showing 1-500 of 1211 lines`). The marker is absent when the file fits the page.
+
+### grep carries the core tool's own knobs
+
+Sauce's grep was strictly weaker than the core GrepTool it delegates to: `grepParams` refused `type`, `max_results`, `context`, `ignore_case`. The envelope now carries all four as optional kwargs, mapped onto the core tool's own params: `grep("PAT", "DIR", ignore_case: true)`. Every kwarg crosses to the broker's validate, so an unknown kwarg still refuses (the envelope doctrine: tighten, never loosen).
+
+### Surplus refusals name the flag, not the path
+
+`grep -n PAT FILE` refused but named the PATH as the extra, reading as "your path is wrong". The surplus refusal now names the first flag-shaped argument and appends "builtins take positional arguments only; there are no flags". The pure-surplus case (two paths) still names the extra path.
+
+### Chunk facts
+
+- New guidance lines (each an executed example in `SAUCE_CHUNK_EXAMPLES`): the no-flags rule + grep kwargs (`grep("PAT", "DIR", ignore_case: true)`); the last-statement rule + the join form (`a = read "f"; b = read "g"; join(",", [a, b])`); read paging at the host limit (`read("f", limit: 500, offset: 1000)`); the nesting rules (`lines = read_lines "f"; len(lines)`).
+- The two refusal forms the chunk names -- `len(read_lines "f")` (a sugar word carrying a quoted string does not fit a call's argument list) and `read_lines "f" | len` (a pipe feeds declared stages, not calls) -- are pinned by the suite to refuse with their current errors. The grammar is frozen post-P0, so the chunk teaches the bound form instead of changing the parser; a possible expression-position rule is recorded in the flight report, not implemented.
+- Chunk size: 4041 chars before, 5187 after (the cap in the suite is 6000).
+
 ## Loading and wiring
 
 Opt-in via `extensionPaths` (the `@experimental` tier). `create()` registers the `sauce` tool (`HOOKS.TOOLS_REGISTER`), the wire shadow handler (`HOOKS.PROVIDER_REQUEST`, see Shadow below) and the system-prompt chunk (`HOOKS.SYSTEM_PROMPT_BUILD`, constant-size, no per-agent state). The tool's inner-op rules resolve the way the user-gate resolves them at boot (the same `resolveAccessRules` utility, the same inputs); a run has no prompt surface, so an ask verdict fails closed. Run journals land under `<data-dir>/sauce/<runId>/run.jsonl`.
@@ -137,4 +159,5 @@ While sauce is loaded, the settled set {`bash`, `head`, `tail`, `grep`, `find`} 
 - `SauceParseError`/`SauceError` are not in `EXPECTED_ERROR_TYPES` (`src/core/error.ts`) -- a core-repo change flagged since P0, still open.
 - `program_not_found` covers a PLAIN spawn only. Under a fence (bwrap/seatbelt) a program missing inside the jail surfaces as the fence's own exit status, so it still reads as a non-zero exit rather than `program_not_found`.
 - The assembled result's elision marker says "full bytes: <journalPath>", but past the output budget the journal no longer holds the full bytes (see the journal output cap above), so that sentence over-promises. Either raise the journal cap to something honest (the exec plane's 1,000,000 chars is the obvious candidate) or reword the marker; owner's call.
+- The broker constructs the core read tool at the SHIPPED default page (500 lines, `DEFAULT_READ_LIMIT`); the live `coreTools.readToolLimit` config knob moves the standalone core tool's page but not sauce's. Paging around the page is `limit`/`offset` (see Test-flight-2 above), not config.
 - The shadow's settled-set slice ships (Shadow above); its P5 expansion (read/fetch/web_search/agent_browser/show_me/MCP), the prompt-chunk shadow inventory, and the `tool` op + discovery builtins are not started.

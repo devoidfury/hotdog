@@ -466,3 +466,139 @@ describe("seam: a failed journal write is counted, not swallowed (8e)", () => {
     expect(journal.failedWrites).toBeGreaterThan(counted);
   });
 });
+
+// ── test-flight-2: read paging + the loud host page ─────────────────────────
+//
+// read/read_lines passed only { path } to the core read tool, so a file
+// longer than the tool's default page (500 lines) read as page 1 with no
+// error, no marker, nothing in the digest. The envelope now carries the
+// core tool's own limit/offset, and the default page is never silent.
+
+describe("read paging (test-flight-2)", () => {
+  // 1211 lines, no trailing newline: the tool counts 1211 lines, and the
+  // pages below tile the file exactly.
+  const big = Array.from({ length: 1211 }, (_, i) => `line ${i + 1}`).join("\n");
+
+  it("limit/offset page through the core read tool", async () => {
+    const { ws } = tmpWs({ "big.txt": big });
+    const { broker } = await makeBroker(ws, ALLOW());
+    const p1 = await broker.handle("read_lines", { path: "big.txt", limit: 500 });
+    const p2 = await broker.handle("read_lines", { path: "big.txt", limit: 500, offset: 500 });
+    const p3 = await broker.handle("read_lines", { path: "big.txt", limit: 211, offset: 1000 });
+    expect(p1.ok && p2.ok && p3.ok).toBe(true);
+    expect((p1.value as string).startsWith("line 1\n")).toBe(true);
+    expect((p1.value as string).endsWith("\nline 500")).toBe(true);
+    expect((p2.value as string).startsWith("line 501\n")).toBe(true);
+    expect((p2.value as string).endsWith("\nline 1000")).toBe(true);
+    expect((p3.value as string).startsWith("line 1001\n")).toBe(true);
+    expect((p3.value as string).endsWith("line 1211")).toBe(true);
+    // An explicit limit is the caller's chosen window: no marker.
+    expect(p3.value).not.toContain("[truncated");
+  });
+
+  it("the default page truncates loudly: marker in the value, note in the digest", async () => {
+    const { ws } = tmpWs({ "big.txt": big });
+    const { broker } = await makeBroker(ws, ALLOW());
+    const r = await broker.handle("read_lines", { path: "big.txt" });
+    expect(r.ok).toBe(true);
+    const value = r.value as string;
+    expect(value).toContain("--- [truncated: showing lines 1-500 of 1211");
+    expect(value).toContain('page with read_lines("big.txt", limit: 500, offset: 500)');
+    expect(r.meta.truncated).toBe("true");
+    const [row] = broker.getDigest();
+    expect(row?.note ?? "").toContain("truncated");
+    expect(row?.note ?? "").toContain("1-500 of 1211");
+  });
+
+  it("the marker is absent when the file fits the page", async () => {
+    const { ws } = tmpWs({ "small.txt": "a\nb\n" });
+    const { broker } = await makeBroker(ws, ALLOW());
+    const r = await broker.handle("read_lines", { path: "small.txt" });
+    expect(r.ok).toBe(true);
+    expect(r.value).toBe("a\nb\n");
+    expect(r.meta.truncated).toBeUndefined();
+    const [row] = broker.getDigest();
+    expect(row?.note ?? "").not.toContain("truncated");
+  });
+
+  it("sugar-word integer strings coerce; a non-integer limit refuses", async () => {
+    const { ws } = tmpWs({ "big.txt": big });
+    const { broker } = await makeBroker(ws, ALLOW());
+    const r = await broker.handle("read_lines", { path: "big.txt", limit: "211", offset: "1000" });
+    expect(r.ok).toBe(true);
+    expect((r.value as string).endsWith("line 1211")).toBe(true);
+    const bad = await broker.handle("read_lines", { path: "big.txt", limit: "abc" });
+    expect(bad.ok).toBe(false);
+    expect(bad.error).toContain("`limit` must be an integer >= 1");
+    const neg = await broker.handle("read_lines", { path: "big.txt", offset: -1 });
+    expect(neg.ok).toBe(false);
+    expect(neg.error).toContain("`offset` must be an integer >= 0");
+  });
+});
+
+// ── test-flight-2: grep carries the core tool's own knobs ───────────────────
+
+describe("grep kwargs (test-flight-2)", () => {
+  const files = {
+    "a.ts": "const x = 1;\n// Target line\n",
+    "b.txt": "target lower\n",
+    "d.txt": "one\ntwo\nthree\n",
+  };
+
+  it("ignore_case widens the match set as the core tool does", async () => {
+    const { ws } = tmpWs(files);
+    const { broker } = await makeBroker(ws, ALLOW());
+    const plain = await broker.handle("grep", { pattern: "target", path: ws.root });
+    const ic = await broker.handle("grep", { pattern: "target", path: ws.root, ignore_case: true });
+    expect(plain.ok && ic.ok).toBe(true);
+    expect(plain.value as string).toContain("b.txt");
+    expect(plain.value as string).not.toContain("a.ts");
+    expect(ic.value as string).toContain("a.ts");
+    expect(ic.value as string).toContain("Target line");
+  });
+
+  it("context adds the surrounding lines", async () => {
+    const { ws } = tmpWs(files);
+    const { broker } = await makeBroker(ws, ALLOW());
+    const r = await broker.handle("grep", { pattern: "two", path: "d.txt", context: 1 });
+    expect(r.ok).toBe(true);
+    const value = r.value as string;
+    expect(value).toContain("d.txt:1:one");
+    expect(value).toContain("d.txt:2:two");
+    expect(value).toContain("d.txt:3:three");
+  });
+
+  it("max_results caps the displayed lines", async () => {
+    const { ws } = tmpWs({ "m.txt": "hit one\nhit two\nhit three\n" });
+    const { broker } = await makeBroker(ws, ALLOW());
+    const all = await broker.handle("grep", { pattern: "hit", path: "m.txt" });
+    const capped = await broker.handle("grep", { pattern: "hit", path: "m.txt", max_results: 1 });
+    expect(all.ok && capped.ok).toBe(true);
+    expect((all.value as string).split("\n").length).toBe(3);
+    expect((capped.value as string).split("\n").length).toBe(1);
+  });
+
+  it("type filters by extension", async () => {
+    const { ws } = tmpWs({ "a.ts": "needle here\n", "b.txt": "needle here\n" });
+    const { broker } = await makeBroker(ws, ALLOW());
+    const r = await broker.handle("grep", { pattern: "needle", path: ws.root, type: "ts" });
+    expect(r.ok).toBe(true);
+    expect(r.value as string).toContain("a.ts");
+    expect(r.value as string).not.toContain("b.txt");
+  });
+
+  it("unknown and badly typed kwargs refuse (the envelope doctrine)", async () => {
+    const { ws } = tmpWs(files);
+    const { broker } = await makeBroker(ws, ALLOW());
+    const unknown = await broker.handle("grep", { pattern: "target", path: "b.txt", bogus: 1 });
+    expect(unknown.ok).toBe(false);
+    expect(unknown.error).toContain("unknown parameter(s) `bogus`");
+    expect(unknown.error).toContain("type, max_results, context, ignore_case");
+    const badCase = await broker.handle("grep", { pattern: "target", path: "b.txt", ignore_case: "yes" });
+    expect(badCase.ok).toBe(false);
+    expect(badCase.error).toContain("`ignore_case` must be a boolean");
+    const badMax = await broker.handle("grep", { pattern: "target", path: "b.txt", max_results: 0 });
+    expect(badMax.ok).toBe(false);
+    expect(badMax.error).toContain("`max_results` must be an integer >= 1");
+  });
+});

@@ -3,9 +3,11 @@
 // The ergonomics bar (7.1): a model that has never seen sauce must write
 // correct sugar for the top-10 mined families FROM THIS CHUNK ALONE. The
 // chunk carries the grammar card (2.1-2.6 compressed), the sugar rule, the
-// frozen vocabulary, the top-10 pattern examples (6.3, canonical forms per
-// P0's normalization), and the door guidance. It is constant-size: no fleet
-// inventory, no per-agent state (the shadow inventory is P5's surface).
+// frozen vocabulary, the argument-discipline and nesting rules (no flags,
+// grep kwargs, read paging, bind-then-nest), the top-10 pattern examples
+// (6.3, canonical forms per P0's normalization), and the door guidance. It
+// is constant-size: no fleet inventory, no per-agent state (the shadow
+// inventory is P5's surface).
 //
 // H3 (chunk honesty): every sauce example in the chunk is a real program.
 // They live in SAUCE_CHUNK_EXAMPLES so the test suite can PARSE and EVALUATE
@@ -48,6 +50,14 @@ export const SAUCE_CHUNK_EXAMPLES: readonly string[] = [
   'read_lines "f" | head 20',
   "total = 0; for i in 1..5 { total = total + i }",
   'r = exec(["git", "status", "--short"]); str("exit " + str(r.exit_code))',
+  // The test-flight-2 guidance forms: each one the chunk's prose teaches is
+  // itself an executed example (the two REFUSAL forms the chunk names --
+  // `len(read_lines "f")` and `read_lines "f" | len` -- are pinned to refuse
+  // by the suite instead; an example that must fail is not an example).
+  'a = read "f"; b = read "g"; join(",", [a, b])',
+  'grep("PAT", "DIR", ignore_case: true)',
+  'read("f", limit: 500, offset: 1000)',
+  'lines = read_lines "f"; len(lines)',
   ...TOP_PATTERNS.map(([, sauce]) => sauce),
 ];
 
@@ -59,7 +69,7 @@ export function buildSauceChunk(): string {
     "",
     "Program shape: statements separated by newlines or `;`; `#` starts a comment. Pipelines move VALUES, not byte soup: `read_lines \"f\" | head 20`. Values: null, bool, number, string, bytes, list, record. Only `false` and `null` are falsy. Control flow: `if`/`elif`/`else`, `for x in <list> { }`, `while`, `break`, `continue`, `fn name(a) { }`, `try { } catch e { }`, `return`.",
     "",
-    "Variables: `n = 42` binds, and a bound name reads back as an expression -- `n`, `n + 1`, `r.exit_code` -- so an accumulator is what it looks like: `total = 0; for i in 1..5 { total = total + i }`. A pipeline ends in a VALUE, and a program ends in its last statement's value; `to_text` turns a stream into text (`read_lines \"f\" | head 20 | to_text`).",
+    "Variables: `n = 42` binds, and a bound name reads back as an expression -- `n`, `n + 1`, `r.exit_code` -- so an accumulator is what it looks like: `total = 0; for i in 1..5 { total = total + i }`. A pipeline ends in a VALUE, and a program ends in its LAST statement's value -- earlier statements run and their values are discarded, and the digest shows they ran. To see several results, make several calls or end with a join: `a = read \"f\"; b = read \"g\"; join(\",\", [a, b])`. `to_text` turns a stream into text (`read_lines \"f\" | head 20 | to_text`).",
     "",
     "Sugar (the dominant form): a statement whose first word is not a keyword is a command call -- each word is exactly one argument, quotes stripped, no expansion of any kind. `git status --short` runs git with argv [\"git\", \"status\", \"--short\"]. A word that names a builtin (`read`, `grep`, `head`, ...) is that builtin; any other word runs the external program (PATH-resolved, argv only, no shell). A bound name shadows a program of the same name -- a variable read is an expression, so reaching the program takes `exec`. Bracket characters inside a sugar word must be quoted. Quoting: `'...'` is fully literal; `\"...\"` allows `\\n \\t \\\\ \\\" \\uXXXX`; `\"\"\"...\"\"\"` is a multi-line block. There is no interpolation -- concatenation is explicit, and only `str()` makes a value into text: `r = exec([\"git\", \"status\", \"--short\"]); str(\"exit \" + str(r.exit_code))`.",
     "",
@@ -69,6 +79,10 @@ export function buildSauceChunk(): string {
     "  data:    lines \"text\" | count list | split \"text\" \",\" | join \",\" list | field \"s\" \" \" 1 | json \"text\" | len v | keys rec | has rec \"k\" | range 1 10 | str v | to_text v | to_bytes v",
     "  process: exec([\"prog\", \"arg\", ...]) | sleep 5",
     "  cd \"dir\" moves the working directory; relative paths and execs follow it.",
+    "",
+    "Argument discipline: builtins take positional arguments only -- there are no flags and no options; `grep -n PAT FILE` refuses (the surplus is the flag, and builtins have no flags to take). `grep` takes pattern and path, plus optional keywords: `grep(\"PAT\", \"DIR\", ignore_case: true)` (also `max_results: N`, `context: N`, `type: \"ts\"`). Reads page at the host limit: `read`/`read_lines` return at most 500 lines by default, and a truncated default page carries a `--- [truncated: ...] ---` marker -- that is page 1, not the whole file; `limit` and `offset` page it: `read(\"f\", limit: 500, offset: 1000)` returns at most 500 lines starting at line 1001.",
+    "",
+    "Nesting: a builtin call's argument list does not accept a sugar word carrying a quoted string -- `len(read_lines \"f\")` does not parse; bind first, then nest: `lines = read_lines \"f\"; len(lines)`. A pipe feeds declared stages, not calls -- `read_lines \"f\" | len` refuses, use the bound form.",
     "",
     "Top patterns (bash -> sauce; substitute your own names for the quoted ones):",
     patterns,

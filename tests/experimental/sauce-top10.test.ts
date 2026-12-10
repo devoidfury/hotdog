@@ -29,6 +29,7 @@ import { Workspace } from "@utils/workspace.ts";
 import { compileApprovalRules } from "@utils/approvals/rules.ts";
 import { runSauce } from "@experimental/sauce/index.ts";
 import { parse } from "@experimental/sauce/parser.ts";
+import { SauceParseError } from "@experimental/sauce/ast.ts";
 import { runAsync, type BuiltinDef } from "@experimental/sauce/evaluator.ts";
 import { SauceError } from "@experimental/sauce/errors.ts";
 import { pureCommands } from "@experimental/sauce/stdlib.ts";
@@ -268,6 +269,27 @@ describe("the prompt chunk (7.1/7.2)", () => {
     expect(chunk).toContain("A bound name shadows a program of the same name");
     // The old illustration is gone: it never ran as a statement.
     expect(chunk).not.toContain('"exit " + r.exit_code`');
+  });
+
+  // The chunk's nesting guidance names two forms that REFUSE (a sugar word
+  // with a quoted string inside a call's argument list; a pipe into a call).
+  // They are pinned here with their current errors, so the guidance stays
+  // honest: if either form ever parses or runs, the chunk line must change.
+  it("H3: the two refusal forms the chunk names do refuse, with their hints", async () => {
+    // Nested quoted arg: expression position reads a bare word as a variable,
+    // so the quoted string breaks the argument list.
+    expect(() => parse('len(read_lines "f")')).toThrow(SauceParseError);
+    try {
+      parse('len(read_lines "f")');
+      expect.unreachable("the nested sugar word must not parse");
+    } catch (e) {
+      expect((e as SauceParseError).info.message).toContain("expected ')' to close the call, got a quoted string");
+    }
+    // Pipe to a call: a pipe feeds declared stages, not calls.
+    const res = await runAsync(parse('read_lines "f" | len'), { commands: CHUNK_STUBS });
+    expect(res.ok).toBe(false);
+    expect(res.error?.message).toBe("len takes one argument");
+    expect(res.error?.hint).toBe("len(string|list|record)");
   });
 
   it("the chunk name and priority are fixed", () => {

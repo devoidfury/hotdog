@@ -26,18 +26,20 @@ export function brokerCommands(broker: SauceBroker): Record<string, BuiltinDef> 
   return {
     ...pureCommands(),
     grep: {
-      call: (args, _kw, ctx) =>
-        mediated(broker, "grep", objectFromArgs(args, ["pattern", "path"], "grep"), ctx),
+      call: (args, kwargs, ctx) =>
+        mediated(broker, "grep", envelopeWithKwargs(args, ["pattern", "path"], "grep", kwargs), ctx),
     },
     glob: {
       call: (args, _kw, ctx) =>
         mediated(broker, "glob", objectFromArgs(args, ["pattern", "path", "max_results"], "glob"), ctx),
     },
     read: {
-      call: (args, _kw, ctx) => mediated(broker, "read", objectFromArgs(args, ["path"], "read"), ctx),
+      call: (args, kwargs, ctx) =>
+        mediated(broker, "read", envelopeWithKwargs(args, ["path"], "read", kwargs), ctx),
     },
     read_lines: {
-      call: (args, _kw, ctx) => mediated(broker, "read_lines", objectFromArgs(args, ["path"], "read_lines"), ctx),
+      call: (args, kwargs, ctx) =>
+        mediated(broker, "read_lines", envelopeWithKwargs(args, ["path"], "read_lines", kwargs), ctx),
     },
     write: {
       call: (args, _kw, ctx) => mediated(broker, "write", objectFromArgs(args, ["path", "content"], "write"), ctx),
@@ -141,6 +143,18 @@ function objectFromArgs(
   name: string,
 ): Record<string, unknown> {
   if (args.length > keys.length) {
+    // A flag-shaped word is the real misdiagnosis: `grep -n PAT FILE` used
+    // to name the PATH as the extra ("your path is wrong") when the model
+    // was reaching for a flag. Name the flag-shaped word and say there are
+    // no flags; a pure surplus (several paths) still names the extra words.
+    const flag = args.find((v) => typeof v === "string" && v.startsWith("-"));
+    if (flag !== undefined) {
+      throw sauceError(
+        "type_error",
+        `${name} takes ${keys.length} argument(s) (${keys.map((k) => `\`${k}\``).join(", ")}), got ${args.length} -- extra: ${JSON.stringify(flag)} -- builtins take positional arguments only; there are no flags`,
+        `drop the flag-shaped word: builtins take positional arguments only (one argument per envelope field, in order: ${keys.join(", ")})`,
+      );
+    }
     const extra = args.slice(keys.length).map((v) => JSON.stringify(v) ?? String(v));
     throw sauceError(
       "type_error",
@@ -154,6 +168,22 @@ function objectFromArgs(
     if (v !== undefined && v !== null) out[keys[i]!] = v;
   }
   return out;
+}
+
+/** The op envelope with keyword arguments (the exec op's `merge: true`
+ *  idiom): positional args mapped onto the envelope's keys, plus EVERY
+ *  kwarg crossed over. An unknown name must reach the broker's validate
+ *  (which refuses it), never be dropped here -- the envelope doctrine:
+ *  tighten, never loosen. */
+function envelopeWithKwargs(
+  args: readonly SauceValue[],
+  keys: readonly string[],
+  name: string,
+  kwargs: Map<string, SauceValue>,
+): Record<string, unknown> {
+  const env = objectFromArgs(args, keys, name);
+  for (const [k, v] of kwargs) env[k] = v;
+  return env;
 }
 
 /**

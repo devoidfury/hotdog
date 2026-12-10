@@ -1,0 +1,140 @@
+# sauce (experimental): the shell language
+
+sauce is a designed shell language whose program plane is not a runtime: the model writes sauce, the harness parses it to an AST, and a tree-walking interpreter dispatches over AST nodes. No JavaScript is ever evaluated from model text, so there is no realm to fence -- capability hygiene is by construction (no eval, no import, no reflection, no ambient globals), and the only host effects are mediated operation events. The design doc is `shell-language-design-2026-12-09/DESIGN.md` (outside the repo); this page is the navigation index.
+
+**Status:** experimental prototype, phases P0-P3 built (parser, evaluator, operation bridge, stdlib + tool surface); the wire shadow's settled-set slice ships (see Shadow below). P4 (readiness evals + red-team corpus), P5's parity work (the `tool` op + discovery builtins + shadow expansion), P6 (codemode retirement) are not started. Loaded only when the user adds `@experimental` to `extensionPaths`; there are no config knobs -- the tier itself is the gate, and a non-loaded agent is byte-identical.
+
+## Where the pieces live
+
+| Path | Role |
+|---|---|
+| `src/experimental/sauce/ast.ts`, `lexer.ts`, `parser.ts` | P0: the frozen grammar (2.1-2.6) incl. the bare-command-word sugar and its seven parse rules; `parse()` returns a Program or throws `SauceParseError` |
+| `src/experimental/sauce/value.ts`, `errors.ts`, `limits.ts`, `stream.ts`, `regex.ts` | P1: the seven-value model, the error model (frozen kinds, fatal-vs-catchable), the budget table, the 2.3 seam conversions, the step-limited backtracking regex engine (5.5) |
+| `src/experimental/sauce/evaluator.ts` | P1/P2: the tree-walking interpreter -- statements, pipelines/seams, scoping, all budgets, the 2.3 future seam (dual-path), the 2.6.6 external-program door |
+| `src/experimental/sauce/stdlib.ts` | P3: the pure stdlib -- 2.4's pure vocabulary (line ops, data ops, sleep), no host surface |
+| `src/experimental/sauce/host/broker.ts` | P2/P3: the single mediation seam (4.1): validate -> resolveSafe -> decide() -> budgets -> existing implementations -> log |
+| `src/experimental/sauce/host/exec-plane.ts` | P2: the exec spawn plane -- argv only, agentSpawnEnv, planFor fence, process-group kill ladder, output cap |
+| `src/experimental/sauce/host/commands.ts` | P2/P3: the command table -- the mediated ops over the broker + the pure stdlib + the external door |
+| `src/experimental/sauce/host/journal.ts`, `digest.ts`, `run.ts` | P2: the run journal (fsync-before-effect), the digest/result assembly (codemode's shape), the end-to-end runner |
+| `src/experimental/sauce/host/tool.ts` | P3: the model-facing `sauce` tool -- envelope discipline, schema, execute() |
+| `src/experimental/sauce/prompt.ts` | P3: the system-prompt learning chunk (grammar card, sugar rule, vocabulary, top-10 patterns, door guidance) |
+| `src/experimental/sauce/shadow.ts` | the wire shadow: the settled set {bash, head, tail, grep, find} off the model wire while loaded (pure subtraction; keep-direct + pinned exempt) |
+| `tests/experimental/sauce-*.test.ts` | the suites: lexer/parser/sugar laws, evaluator/budgets/regex (+fuzz+differential), broker/gate-bypass/exec-plane/families, stdlib/tool/top10 |
+
+## The language at a glance
+
+Seven values (null, bool, number, string, bytes, list, record), no prototype chain, one truthiness rule (only `false` and `null` are falsy). Pipelines move values, not byte soup; the only conversions are the four documented seams (text<->lines, bytes<->text). Sugar: a statement whose first word is not a keyword is a command call -- each word exactly one argv element, no word splitting, no globbing, no `$VAR`. A word naming a builtin is that builtin; any other word runs the external program (PATH-resolved, argv only, no shell). Quoting: `'...'` literal, `"..."` with `\n \t \\ \" \uXXXX`, `"""..."""` multi-line. No interpolation, no heredocs, no redirects, no `&&`. A bound name shadows a program of the same name -- a variable read is an expression, so reaching the program takes `exec` (rule 2.6.8 below).
+
+The frozen vocabulary (2.4): files `read`/`read_lines`/`write`/`list_dir`/`glob`/`grep`; lines `head`/`tail`/`slice`/`fields`/`sort`/`uniq`/`count_by`/`trim`/`sub`/`suball`/`find_line`; data `lines`/`count`/`split`/`join`/`field`/`json`/`len`/`keys`/`has`/`range`/`str`/`to_text`/`to_bytes`; process `exec`/`sleep`; plus `cd`. Promotion candidates (line_count, hash, which, diff, each) are deliberately NOT in v1. Deferred (they need host surface): `append`, `exists`, `size`, `rm` (rides `exec`), `http`.
+
+## The seams that matter
+
+- **One mediation seam (4.1).** Every effect is one broker operation: validate (unknown fields refuse) -> resolveSafe (roots + denylist, lexical and realpath; refusal precedes the gate) -> decide() under the session's compiled rule-set (read-only ops pass under default rules; asks fail closed in a headless run) -> budgets -> the existing implementation (the core read/grep/find/overwrite tools, the exec spawn plane) -> journal (op_started fsync'd before the effect).
+- **exec is argv only (3.2).** No field holds a shell string; the SEC-01-style wrapper-evasion class evaporates for language-originated work. The exec op carries the argv `shellCall` descriptor, so bash-anchored rules decide it: `bash.cmd=rm` vetoes `exec(["rm", ...])` with no new rule vocabulary. The env gate is a hard spawn refusal for any non-allowlisted name. chmod is refused in v1 (settled open item 1).
+- **Budgets are fatal (5.x).** Step (50M), frame (1000), memory (64 MiB), output (16 MiB / 100k items), wall (60 s default / 300 s ceiling, clamp-down-never-honor), op cap (255). Budget errors are uncatchable; regex errors are catchable but recharged per attempt, so a catch-and-retry loop still dies of step_limit.
+- **The jail is the boundary.** A sauce-spawned program gets the real `planFor` fence (bwrap/seatbelt, probe-and-degrade, reported never silent) and the process-group kill ladder. sauce removes the realm; it does not remove the jail.
+
+## Pilot-review fixes (2026-12-10)
+
+A first-contact pilot (reading only this page and the system-prompt chunk) found one Critical and eight further defects in the P3 surface. The fixes landed in the same tree; the prose below is the fix worktree's `docs-sync-notes.md`, merged verbatim.
+
+### Rule 2.6.8: a command word that names a variable is that variable
+
+A term-start bare word dispatches to a command call (2.6.1), and the parser holds no symbol table -- so before C1, `x = 42` followed by a bare `x` ran a program named `x`, `n = n + 1` ran `["n","+","1"]`, and `r.exit_code` ran `["r.exit_code"]`. The evaluator now reinterprets at run time:
+
+- **(a)** a single-word command call whose word names a visible variable resolves to that variable's value;
+- **(b)** a multi-word command call whose head names a visible variable evaluates its **rejoin** as an expression;
+- **(c)** anything else is unchanged: an UNBOUND head is still a program, so `r = bun test` still binds the exec record (rule 2.6.7 survives);
+- **(d)** a bound name shadows a same-named program -- reaching the program takes `exec`.
+
+The **rejoin** is argv joined with single spaces in each word's ORIGINAL source form, recorded on the parse node (`CmdCall.rejoin`) by the sugar scanner. The source form is load-bearing: `x + 5` and `x + "5"` have the same argv and different meanings, and only the source tells them apart. The rejoin is parsed in EXPRESSION position (`parseExpression`), because term dispatch would send its leading bare word straight back to a command call.
+
+A quoted head is data, never a name: `"x" --flag` runs a program called `x` even when `x` is bound.
+
+A bound head whose words are not an expression is a `type_error`, not a spawn: `'ls' names a variable, so `ls --all` is not a program call`.
+
+A variable read is not a pipeline stage: `mklines | x` refuses instead of dropping the carried stream.
+
+**Collision rule (one sentence for the chunk and this doc):** a bound name shadows a command or program of the same name -- a variable read is an expression, so reaching the program takes `exec([...])` (and a builtin stays reachable through its call form, `read("f")`).
+
+Accumulators no longer need the literal-first workaround: `t = 0 + t + v` and `t = t + v` mean the same thing; the first only ever existed so the RHS did not start with a bare word.
+
+### Converting stages: to_text and to_bytes
+
+Every stage declares an input and produced a stream, so nothing turned a stream back into text: `read_lines "f" | head 5` ended in a JSON array and `| to_text` failed as "takes one argument" (a call does not consume streams).
+
+`to_text` and `to_bytes` are now **stages as well as calls**. Piped, they read the carried stream and produce a VALUE:
+
+| stage reads | produces |
+|---|---|
+| text | the same text |
+| lines | the lines joined with `\n` |
+| bytes | UTF-8 decoded with U+FFFD replacement |
+| records | one JSON text per record, joined with `\n` |
+
+`to_bytes` produces the same conversions encoded as UTF-8 (bytes pass through). Called without `|`, both behave exactly as before.
+
+The four documented value-seam conversions (2.3) are UNCHANGED and remain the only seam conversions. The records row is the stage's own conversion, not a fifth seam: a records-valued stage result (`count_by`) had nowhere else to go. A value that is not a stream (`42 | to_text`) is refused at the seam.
+
+So `read_lines "README.md" | head 5 | to_text` yields five lines of text, and `read_lines "f" | count_by | to_text` flows onward.
+
+### New error kind: program_not_found
+
+`program_not_found` -- the spawn itself failed with ENOENT. It is its own kind so a missing program never reads as an ordinary failed operation, and never as an exit-1 success record: the exec plane reports the errno, the broker mints `program_not_found`, and the digest row is an error row with no exit code.
+
+### Argument discipline: surplus positionals refuse
+
+A mediated command maps its positional arguments onto the envelope's keys in order and REFUSES a surplus, naming the keys and the extra arguments: `grep "PAT" "a" "b"` used to search one path and look complete; it now says `grep takes 2 argument(s) (`pattern`, `path`), got 3 -- extra: "b"`. Several paths are one argument: pass a list, or run the op once per path.
+
+Related language gotcha worth a line of its own:
+
+Inside a sugar word, `\n` is two characters -- content, not a newline. A real statement separator is a real newline. `write "f" "a\nb"` writes the two characters; anything after it on the same line is still that command's arguments.
+
+### Regex nesting cap
+
+`compileRegex` recurses per group. It now carries the source parser's `MAX_PARSE_DEPTH` (256, shared not mirrored): `((((...` 20k deep is a `regex_syntax` error, not a RangeError from the JS stack. It is a NESTING cap, not a group count -- 300 sibling groups compile fine.
+
+### Journal output cap
+
+The `ev:"output"` journal line carries the program's final value capped at the run's output budget (`max_output_chars`, default 40,000 chars), with an explicit marker: `--- [journal output truncated: N chars, kept B] ---`. Uncapped, one awaited append plus fsync could be the whole 64 MiB memory budget.
+
+### Low-severity batch
+
+- **(8a)** Every journal record carries `seq`, including `op_result` and the `op_refused` written after an effect. A journal reader can order results against the `op_started` that preceded them.
+- **(8b)** The exec plane's settle paths (close, timeout, cancel) append their final decoded chunk through the same cap check as every other chunk, so no path can push a result past `EXEC_MAX_OUTPUT_CHARS`.
+- **(8c)** The failure tail collapses identical CONSECUTIVE rows with a count (`read_lines(error: ...) x4`). Non-adjacent repeats stay separate: the order of the effects is the point of the tail.
+- **(8d)** `checkLineLengths` compares `line.length` against the cap first and UTF-8-encodes only near the boundary (UTF-8 is 1..3 bytes per code unit, so a line shorter than a third of the cap cannot reach it). Same verdicts, no encode per line on the common path.
+- **(8e)** A failed journal write is still swallowed by the caller (settle-once is the point of fsync-before-effect, not of blocking), but it is no longer invisible: `SauceJournal.failedWrites` counts them and the first failure logs one line through the house logger (`[sauce] journal write failed: ... -- the run continues; the journal is missing records`). The doc's claim can now say a dead journal is reported, not silent.
+
+### Chunk honesty and top-10 shapes
+
+- The top-10 suite asserts the output block EXACTLY. A lines-valued result renders as a JSON array (`["line one","line two"]`); that is the honest shape for a lines stream, and `| to_text` is the seam to text. The chunk's top-pattern rows still stop at the lines form; adding `| to_text` to the text-shaped families is an owner's call, not a fix.
+- The chunk's examples are programs: `SAUCE_CHUNK_EXAMPLES` is exported and the suite parses AND runs every one against a stubbed door. The illustration `"exit " + r.exit_code` is gone -- it was never a runnable statement (a term-start string is a command word, and `string + number` is a type error). What the chunk teaches instead: variables read back as expressions, and `total = total + i` is the accumulator; `str()` is the only way to make a value into text (`r = exec(["git", "status", "--short"]); str("exit " + str(r.exit_code))`); the collision rule; and `read_lines "f" | head 20 | to_text` as the text seam.
+- Chunk size: 3441 chars before, 4041 after (the cap in the suite is 6000).
+- The parser's `CmdCall` node gained `rejoin`; the golden trees pin it.
+
+## Loading and wiring
+
+Opt-in via `extensionPaths` (the `@experimental` tier). `create()` registers the `sauce` tool (`HOOKS.TOOLS_REGISTER`), the wire shadow handler (`HOOKS.PROVIDER_REQUEST`, see Shadow below) and the system-prompt chunk (`HOOKS.SYSTEM_PROMPT_BUILD`, constant-size, no per-agent state). The tool's inner-op rules resolve the way the user-gate resolves them at boot (the same `resolveAccessRules` utility, the same inputs); a run has no prompt surface, so an ask verdict fails closed. Run journals land under `<data-dir>/sauce/<runId>/run.jsonl`.
+
+## Shadow
+
+While sauce is loaded, the settled set {`bash`, `head`, `tail`, `grep`, `find`} comes off the MODEL WIRE: one `HOOKS.PROVIDER_REQUEST` handler (`src/experimental/sauce/shadow.ts`) subtracts exactly those five names from the request's tool defs -- pure subtraction (`out = defs.filter(...)`, so `out` is a subset of `in` by construction), running after the agent's policy chain (registry -> filterByMetadata -> whitelist -> blacklist -> shadow -> wire). The five are the verified registered names, not assumed strings: `bash` (bash-tool's `TOOL_NAME`), `grep`/`find` (core-tools' `TOOL_NAME`s), `head`/`tail` (codemode's files-tools).
+
+**Exemptions.** The keep-direct table (the conversation-contract + file-mutation list codemode's shadow uses; mirrored locally in sauce and drift-pinned against `src/experimental/codemode/catalog.ts` by `tests/experimental/sauce-shadow.test.ts`) and registry-`pinned` tools survive. The pinned exemption covers the hook leg only -- a def already dropped upstream by filterByMetadata never reaches the handler.
+
+**Enablement.** The handler is registered iff the sauce extension is loaded (the `@experimental` tier gate; there is no per-agent knob yet), so it is active for every agent of a loaded session and is INDEPENDENT of `codeMode.enabled` -- "sauce on, codemode off" still shadows. This intentionally diverges from DESIGN.md section 8's migration kill-switch sentence ("`codemode: { enabled: false }` flips sauce's surface (including shadow) off"), which is stale pending the P5 config migration; DESIGN.md is the owner's doc outside the repo and is not edited -- the divergence is recorded in `shadow.ts`'s header comment.
+
+**Wire-only doctrine.** A shadowed door is gone from the model wire only. Host-side reachability is untouched: sauce's builtins call the existing tool implementations directly (the broker constructs the core read/grep/find/overwrite tools at their shipped postures), and codemode scripts keep their own pre-shadow view. A shadowed direct call bounces as "not available" (dispatch availability inherits the request's adopted names, post-shadow).
+
+**P5 expansion (not started).** `read`, `fetch`, `web_search`, `agent_browser`, `show_me` and MCP/extension tools stay on the wire until the `tool` op + the deferred `http`/`append`/`exists`/`size` builtins land; the prompt-chunk shadow inventory is also P5's surface.
+
+## Known limits (P3 state)
+
+- The grep list fan-out (`grep("PAT", lines(glob("DIR/**/*.ts")))`) needs a ROOTED glob pattern: the find tool's results are relative to its search path, so a pattern that omits the directory resolves the fan-out's paths against the wrong base.
+- An empty glob result is the find tool's "No files found" message, not an empty list; feeding it to `lines` + the grep fan-out produces a confusing file-not-found error.
+- `sleep` clamps its wait to the wall deadline; a sleep-only program ends at the deadline instead of hanging.
+- `SauceParseError`/`SauceError` are not in `EXPECTED_ERROR_TYPES` (`src/core/error.ts`) -- a core-repo change flagged since P0, still open.
+- `program_not_found` covers a PLAIN spawn only. Under a fence (bwrap/seatbelt) a program missing inside the jail surfaces as the fence's own exit status, so it still reads as a non-zero exit rather than `program_not_found`.
+- The assembled result's elision marker says "full bytes: <journalPath>", but past the output budget the journal no longer holds the full bytes (see the journal output cap above), so that sentence over-promises. Either raise the journal cap to something honest (the exec plane's 1,000,000 chars is the obvious candidate) or reword the marker; owner's call.
+- The shadow's settled-set slice ships (Shadow above); its P5 expansion (read/fetch/web_search/agent_browser/show_me/MCP), the prompt-chunk shadow inventory, and the `tool` op + discovery builtins are not started.

@@ -1,0 +1,230 @@
+// sauce P2: the command table -- the interpreter's side-effect channel wired
+// to the broker (DESIGN 4.1, 4.2). The evaluator's only host reach is this
+// table; every name resolves to a mediated operation (the broker's seam) or
+// a pure stream builtin (head/tail/slice -- no host effect, 2.4's line-ops
+// group). A mediated command returns a future (2.3): the evaluator
+// auto-awaits it, and a failed operation throws the sauce error its kind
+// names (denied / op_error / op_limit), so a program can catch a refusal and
+// a budget exhaustion aborts the run.
+//
+// Output charging (5.3): every command charges its output through the
+// builtin context, so the streamed-output caps mean what they say.
+
+import { SauceError, sauceError } from "../errors.ts";
+import type { BuiltinContext, BuiltinDef, MaybeValue } from "../evaluator.ts";
+import { pureCommands } from "../stdlib.ts";
+import type { SauceValue } from "../value.ts";
+import { isList, isRecord } from "../value.ts";
+import type { SauceBroker } from "./broker.ts";
+
+/** The command table the P3 prototype runs: the mediated operations (the
+ *  broker's seam -- grep/glob search, read/read_lines, write, list_dir,
+ *  exec argv, cd) plus the frozen pure stdlib (2.4's pure vocabulary: the
+ *  line ops, the data ops, sleep). The evaluator sees one table; the seam
+ *  does not change (P2's contract). */
+export function brokerCommands(broker: SauceBroker): Record<string, BuiltinDef> {
+  return {
+    ...pureCommands(),
+    grep: {
+      call: (args, _kw, ctx) =>
+        mediated(broker, "grep", objectFromArgs(args, ["pattern", "path"], "grep"), ctx),
+    },
+    glob: {
+      call: (args, _kw, ctx) =>
+        mediated(broker, "glob", objectFromArgs(args, ["pattern", "path", "max_results"], "glob"), ctx),
+    },
+    read: {
+      call: (args, _kw, ctx) => mediated(broker, "read", objectFromArgs(args, ["path"], "read"), ctx),
+    },
+    read_lines: {
+      call: (args, _kw, ctx) => mediated(broker, "read_lines", objectFromArgs(args, ["path"], "read_lines"), ctx),
+    },
+    write: {
+      call: (args, _kw, ctx) => mediated(broker, "write", objectFromArgs(args, ["path", "content"], "write"), ctx),
+    },
+    list_dir: {
+      call: (args, _kw, ctx) => mediated(broker, "list_dir", objectFromArgs(args, ["path"], "list_dir"), ctx),
+    },
+    cd: {
+      call: (args, _kw, ctx) => mediated(broker, "cd", objectFromArgs(args, ["path"], "cd"), ctx),
+    },
+    exec: {
+      call: (args, kwargs, ctx) => mediated(broker, "exec", execEnvelope(args, kwargs), ctx),
+    },
+    // Pure line ops (2.4): they consume the pipeline's lines and produce
+    // lines. No host effect, so no mediation -- but they still charge the
+    // output caps (5.3) like any command.
+    head: {
+      input: "lines",
+      call: (args, _kw, ctx) => {
+        const n = intArg(args[0], "head");
+        const lines = ctx.stream as string[];
+        const out = lines.slice(0, Math.max(0, n));
+        chargeLines(ctx, out);
+        return out;
+      },
+    },
+    tail: {
+      input: "lines",
+      call: (args, _kw, ctx) => {
+        const n = intArg(args[0], "tail");
+        const lines = ctx.stream as string[];
+        const out = n <= 0 ? [] : lines.slice(Math.max(0, lines.length - n));
+        chargeLines(ctx, out);
+        return out;
+      },
+    },
+    slice: {
+      input: "lines",
+      call: (args, _kw, ctx) => {
+        const lines = ctx.stream as string[];
+        const [a, b] = sliceBounds(args, "slice");
+        // 1-based inclusive: the design maps `sed -n 'A,Bp' FILE` to
+        // `slice A..B` (6.3 row 2, 2.7), and sed's line numbers are 1-based.
+        if (a < 1) {
+          throw sauceError(
+            "index_error",
+            `slice is 1-based (sed's line numbers): the first line is 1, got ${a}`,
+            "write slice A..B with A, B the 1-based line numbers (sed -n 'A,Bp'); the first line is 1",
+          );
+        }
+        const lo = Math.min(a - 1, lines.length);
+        const hi = Math.min(Math.max(b, a - 1), lines.length);
+        const out = lines.slice(lo, hi);
+        chargeLines(ctx, out);
+        return out;
+      },
+    },
+  };
+}
+
+/** The external-program door (2.6.6, the builtins-vs-external resolution):
+ *  a sugar word that is not a builtin resolves to the broker's exec op --
+ *  argv[0] the program (PATH-resolved), the remaining words each exactly one
+ *  argv element. The result is the { exit_code, stdout, stderr } record
+ *  (2.6.7); in a pipeline the carried stream is its stdout (the evaluator's
+ *  seam rule). The exec op carries the argv shellCall descriptor, so
+ *  bash-anchored rules decide sugar runs exactly like explicit exec. */
+export function externalExecCommand(
+  broker: SauceBroker,
+): (argv: readonly string[], ctx: BuiltinContext) => MaybeValue {
+  return (argv, ctx) =>
+    mediated(broker, "exec", { command: argv[0] ?? "", args: argv.slice(1) }, ctx);
+}
+
+/** Run one mediated operation and fold the result: a failure throws the
+ *  sauce error its kind names; a success charges the output caps (5.3) and
+ *  returns the value. */
+async function mediated(broker: SauceBroker, op: string, args: unknown, ctx: BuiltinContext): Promise<SauceValue> {
+  const result = await broker.handle(op, args);
+  if (!result.ok) {
+    // The SauceError constructor takes an optional hint: a host-side failure
+    // may legitimately carry none (the sauceError minter requires one for
+    // interpreter-minted errors; this is not one).
+    throw new SauceError(
+      result.kind ?? "op_error",
+      result.error ?? "operation failed",
+      result.hint ?? undefined,
+    );
+  }
+  ctx.chargeOutput(Buffer.byteLength(result.output, "utf-8"), 1);
+  return result.value;
+}
+
+/** Positional args -> the op's envelope object (only present params).
+ *  M1: an op whose positional count EXCEEDS its envelope's arity refuses,
+ *  naming the keys and the extra words. Silently dropping them turned
+ *  `grep "PAT" "a" "b"` into a one-path search that looked complete. */
+function objectFromArgs(
+  args: readonly SauceValue[],
+  keys: readonly string[],
+  name: string,
+): Record<string, unknown> {
+  if (args.length > keys.length) {
+    const extra = args.slice(keys.length).map((v) => JSON.stringify(v) ?? String(v));
+    throw sauceError(
+      "type_error",
+      `${name} takes ${keys.length} argument(s) (${keys.map((k) => `\`${k}\``).join(", ")}), got ${args.length} -- extra: ${extra.join(", ")}`,
+      `one positional argument per envelope field, in order (${keys.join(", ")}); pass several paths as a LIST, or run the op once per path`,
+    );
+  }
+  const out: Record<string, unknown> = {};
+  for (let i = 0; i < keys.length && i < args.length; i++) {
+    const v = args[i];
+    if (v !== undefined && v !== null) out[keys[i]!] = v;
+  }
+  return out;
+}
+
+/**
+ * The exec envelope (DESIGN 3.2, 2.6.7). Two spellings reach the broker:
+ * the list form `exec(["git", "status"])` and the sugar form
+ * `exec "git" "status" "--short"` (each lexeme one argv element). Keyword
+ * arguments carry the envelope's optional fields: `merge: true`,
+ * `timeout_ms: N`, `env: {...}`, `cwd: "..."`.
+ */
+function execEnvelope(args: readonly SauceValue[], kwargs: Map<string, SauceValue>): Record<string, unknown> {
+  let command: SauceValue;
+  let rest: SauceValue[];
+  if (args.length === 1 && isList(args[0]!)) {
+    const list = args[0] as SauceValue[];
+    command = list[0] ?? null;
+    rest = list.slice(1);
+  } else {
+    command = args[0] ?? null;
+    rest = args.slice(1);
+  }
+  const env: Record<string, unknown> = { command, args: rest };
+  const merge = kwargs.get("merge");
+  if (merge !== undefined) env.merge = merge;
+  const timeout = kwargs.get("timeout_ms");
+  if (timeout !== undefined) env.timeout_ms = timeout;
+  const cwd = kwargs.get("cwd");
+  if (cwd !== undefined) env.cwd = cwd;
+  const opEnv = kwargs.get("env");
+  if (opEnv !== undefined) env.env = envRecord(opEnv);
+  return env;
+}
+
+/** The env kwarg crosses the language->host boundary: a sauce record (the
+ *  json builtin's output, or any record value) becomes a plain object so
+ *  the broker's envelope validation sees every entry -- a non-allowlisted
+ *  name is then a hard spawn refusal, never a silent drop (3.2). A Map left
+ *  unconverted would read as an empty object (Object.entries skips Map
+ *  internals), so the conversion is load-bearing, not cosmetic. */
+function envRecord(v: SauceValue): unknown {
+  if (isRecord(v)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, val] of v) out[k] = val;
+    return out;
+  }
+  return v;
+}
+
+function chargeLines(ctx: BuiltinContext, lines: readonly string[]): void {
+  let bytes = 0;
+  for (const l of lines) bytes += l.length + 1;
+  ctx.chargeOutput(bytes, lines.length);
+}
+
+/** An integer argument: a number literal (call form) or an integer string
+ *  (sugar form -- cmdcall argv elements are plain strings, 2.6 rule 2). */
+function intArg(v: SauceValue | undefined, name: string): number {
+  if (typeof v === "number" && Number.isInteger(v)) return v;
+  if (typeof v === "string" && /^-?\d+$/.test(v)) return Number(v);
+  throw sauceError(
+    "type_error",
+    `${name} takes an integer argument`,
+    `write ${name} N with N a whole number (sugar words are strings; the parser does not coerce)`,
+  );
+}
+
+/** slice bounds: two integers (`slice 1 120`) or one "a..b" string (the
+ *  sugar form the design's examples write, `slice 1..120`). */
+function sliceBounds(args: readonly SauceValue[], name: string): [number, number] {
+  if (args.length === 1 && typeof args[0] === "string") {
+    const m = /^(-?\d+)\.\.(-?\d+)$/.exec(args[0]);
+    if (m !== null) return [Number(m[1]), Number(m[2])];
+  }
+  return [intArg(args[0], name), intArg(args[1], name)];
+}

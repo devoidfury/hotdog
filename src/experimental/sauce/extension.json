@@ -1,0 +1,6 @@
+{
+  "name": "sauce",
+  "provides": [],
+  "loadOrder": 10,
+  "description": "sauce (experimental, P0-P3): the sauce shell language -- a designed language whose program plane is not a runtime. The model writes sauce; the harness parses it to an AST and interprets it (no eval, no shell string, no word splitting, no globbing). P3 ships the model-facing surface: the `sauce` tool (one call runs one program; operations ride the host's gates, caps and journal), the frozen stdlib (2.4's pure vocabulary), the sugar external-program door (a bare word that is not a builtin runs the external program, argv only), and the system-prompt learning chunk. Opt-in tier: add @experimental to extensionPaths; no config knobs yet -- the tier itself is the gate."
+}

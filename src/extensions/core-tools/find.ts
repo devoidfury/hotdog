@@ -151,7 +151,12 @@ export async function runFindFallback(pattern: string, fileType: string | null, 
   // find counts the start point as depth 0 and emits it, so -mindepth 1
   // drops the search root (fd never emits the root) and -maxdepth N keeps
   // fd's N-level bound exact.
-  const findArgs = ["-maxdepth", String(depth ?? 5), "-mindepth", "1"];
+  // The "." start point is EXPLICIT, not left to find's implicit default:
+  // GNU find defaults a missing path to ".", but BSD find (macOS/FreeBSD)
+  // errors when no path is given, which made every no-fd walk on the macOS
+  // leg answer "No files found". Path first also keeps -maxdepth/-mindepth
+  // in the expression position both finds accept.
+  const findArgs = [".", "-maxdepth", String(depth ?? 5), "-mindepth", "1"];
   if (pattern.includes("/")) {
     findArgs.push("-path", translatePatternForFind(pattern));
   } else {

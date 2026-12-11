@@ -2,200 +2,69 @@
 
 ## Unreleased
 
-- **extensions - one uniform `enabled` switch, injected by core, checked before any
-  extension code is imported.** Every extension now carries
-  `<camelCase(name)>.enabled` (boolean, default `true`) in its resolved config
-  schema, whether or not its manifest declares it: core injects the property at
-  manifest normalization, upstream of the unified-schema merge and of config
-  validation, so a manifest with `additionalProperties: false` accepts the key
-  like any other and a non-boolean value is a hard startup error instead of a
-  silently truthy string. Five extensions that declared no configSchema at all
-  (`aspects`, `role-mapping-default`, `wire-format-xml`, `desktop`, `sauce`) gain
-  the key and a settings row with it. A `false` drops the extension from the load
-  set before its module is imported: no hooks, no tools, no commands, no
-  import-time side effects. Restart-bound, like every extension knob. The 34
-  manifests that hand-rolled a pure on/off `enabled` -- the 32 shipped and
-  experimental ones plus the two bundled examples -- drop their copy; the
-  injected one covers them, and `gitStatus.enabled: false` and friends keep
-  validating and keep working. `agentBrowser`, which had no off switch, has one.
-  Keys with meaning beyond on/off stay hand-rolled: `codeMode.enabled` (the
-  global default under codemode's per-profile chain),
-  `notesStore.expansionEnabled`, `modelSwitch.toolEnabled`/`commandEnabled`.
-  Codemode's manifest spells its namespace `codeMode` while its name camel-cases
-  to `codemode`, so its core switch is the separate `codemode.enabled`.
 
-- **userGate - what the mode matrix means for your config, and where it is written down.**
-  The three mode rows changed under the existing keys, so this records the user-facing
-  change the three entries below build the machinery for: the dangerous six (`rm`, `curl`,
-  `wget`, `nc`, `sudo`, `dd`) PROMPT in allow and deny mode instead of hard-blocking, the
-  built-in safe set runs without a prompt in ask and deny mode, and an explicit `deny: []`
-  no longer means "the six run" -- it means no veto list, so the six prompt. A config that
-  never wrote `deny` keeps its old verdicts through the migration above. New:
-  `docs/access-control.md` (the matrix, the two builtin tiers and the SAFE analyzer's rules,
-  precedence, the rule-set file format, profile selection and REPLACE-merge overrides, the
-  migration's per-key disclosure, and the honest limits -- convenience triage, not
-  enforcement), the `userGate` and profile sections of `docs/config-reference.md` rewritten
-  to match, and the settings panel's rule-set save (`userGate.accessRules`) now attests
-  `live` in its reply instead of restart-required: the gate's hook recompiles the selection
-  on the swap, so the badge was understating what the transaction did.
+- **extensions - a uniform enable switch, and the new bundles.**
+    - one uniform `enabled` switch in every extension's config; `false` drops it from the load set before any of its code is imported.
+    - `notes-store` (`@experimental`): in-session keyed notes an agent writes and recalls, plus `$N$(key)$N$` markers in its output that expand against them before the text reaches you.
+    - `background-terminals`: `run_terminal`/`terminal_output`/`stop_terminal` keep a long-lived process alive past the call and its exit wakes the turn instead of being polled; ships off by default.
+    - `agent-browser` is promoted out of the experimental tier into the default extension set, so it loads on every boot.
 
-- **userGate - the first run migrates the pre-redesign deny default.** A config
-  carrying a `userGate` block with no explicit `deny` was relying on the
-  pre-redesign schema default: the dangerous six (rm, curl, wget, nc, sudo, dd)
-  hard-blocked. The first run that reads such a file writes the six into
-  `userGate.deny`, preserving what the config did -- the boot notice names the
-  file and the opt-out (`deny: []` is the new built-in posture, the six prompt).
-  The edit rides the settings editor's surgical locator, then temp + rename with
-  read-back verification and rollback on doubt; a failure is never fatal -- the
-  file stays untouched and the run continues on the built-in posture, warned.
-  An explicit `deny` (including `[]`) is the user's word and never touched, and
-  configs inside the package checkout (the bundled examples) are never rewritten.
-  `hotdog rescue` learns the access surface: the selected rule-set file is
-  diagnosed through the stage-2 loader's own located findings (`RULE SET:` lines;
-  `access-rule-set` findings in the `--json` envelope), and `fix` splices nothing
-  for them -- the fault is the selection's target, not the config's grammar.
+- **webui - workbench and editor polish.**
+    - word-wrap in the editor, and a selection-prefilled find with per-match regex `$`-references.
+    - the tab strip is drag-reorderable with ellipsizing labels, and editor tabs keep their scroll position.
+    - `file://` links open in the workbench.
+    - the fold toggle hides when the rendered content fits the clamp, instead of offering a chevron that does nothing.
+    - in the file tree, single-click opens a preview tab: italic, promoted in place by a double-click or any edit, one at a time, never restored on reload.
+    - the initial bundle stopped carrying every language: the 41 syntax scanners load per language on first use, plain until one lands.
 
-- **userGate - named rule sets in `config/access/`.** `userGate.accessRules`
-  selects a rule-set file -- `<configDir>/access/<name>.json`, holding
-  `{ mode, allow[], ask[], deny[] }` -- which supplies the mode and all three
-  lists wholesale. The active profile's `accessRules` field wins over the key
-  when both are present, and a profile may override individual lists
-  (`accessAllow`/`accessAsk`/`accessDeny`) on top of the selected set; every
-  override REPLACES the effective list, so "deny mode plus one allow rule"
-  stays exactly one command whatever the set holds. A cleanly loaded set
-  replaces the inline `userGate.allow/ask/deny` lists (a boot warning names
-  them); "allow and save rule" is withheld while a set or an override decides,
-  because it writes a list nothing would read. Rule-set files are strict JSON
-  -- comments, trailing commas, unknown fields and duplicate keys are refused
-  with located findings, never guessed -- and a selection that cannot be
-  honored (missing or broken file) refuses the set and runs the most
-  restrictive fallback (mode `deny` over the inline lists, safe set still
-  running, dangerous six still prompting) rather than guessing permissive or
-  bricking the gate.
+- **webui - chat, completions and session views.**
+    - a reasoning-effort picker in the composer, and attachments are highlighted.
+    - Ctrl+K `@` searches the workspace roots through an ignore layer (`hotdog.ignore`, nested `.gitignore`); Alt+I flips ignores per browser tab.
+    - a typed `@` query leads with files ranked by basename instead of answering 50 directories.
+    - a turn ending while you are on another tab marks that tab's title and favicon and fires one notification.
+    - a late permission grant no longer fires a "Reply complete" notification into a tab that is already visible.
+    - the subagents section becomes a deck of live cards with a settled badge and a live count, and the view joins worker panes too; the rows are status-tinted with per-card folds.
+    - `#/session/<id>` deep links, and a header stepper walks the compaction eras of a session.
 
-- **utils/approvals - SHIPPED_DENY_RULES renamed BUILT_IN_DANGEROUS, no alias.**
-  The shipped six left the user deny list for the builtin DANGEROUS tier
-  (builtins never deny), and the constant followed the semantics. No deprecated
-  re-export: the rename lands inside the unreleased cycle -- the constant was
-  added after the v0.17.1 tag and never shipped in one -- so no published
-  consumer could have imported it, and `./utils/*` (additive within a major)
-  loses nothing it ever promised. The same posture the file-search export pull
-  below used: the changelog records the move, not an alias.
+- **file-search - nested roots, ignore posture, and a bounded query.**
+    - a root nested under another root is dropped before the walk, so its files stop answering twice under two spellings.
+    - the lift test's substring match needs 3 chars in either direction, so one keystroke no longer lifts `node_modules`.
+    - `searchFiles` clamps the query to 512 chars at the seam instead of letting a frame-sized one block the walk.
+    - an owner-dropped `searchFiles` reply settles the files pane instead of leaving it stuck on "Searching...".
+    - `ownerOf`, `DEFAULT_IGNORE_PATTERNS` and `queryMatchesPath` go back to internal.
+    - a completion reply gathered under the old ignore posture no longer repaints a popup you have since flipped with Alt+I.
 
-- **cli - a popup reply that lands after an Alt+I flip stays out of the popup.**
-  The completer already keyed its provider cache by ignore posture, but the async
-  repaint only checked that the typed span still matched: a reply gathered under
-  the old posture could repaint a popup the user had since flipped, showing
-  `node_modules/...` rows under ignores-on. The repaint now also compares the
-  live posture with the one the request was made under and leaves the rows alone
-  on a mismatch; the cache write stands (it is keyed by the posture it was
-  gathered under, so only a same-posture request can serve it).
+- **userGate - the approvals gate was redesigned: default-on, deny-then-run, and named rule-sets.**
+    - the mode matrix changed meaning: the dangerous six (`rm`, `curl`, `wget`, `nc`, `sudo`, `dd`) prompt instead of hard-blocking, the builtin safe set runs unprompted, and `deny: []` now means no veto list.
+    - on by default at posture `allow`, so deny-then-run: only your `deny` list withholds a call and nothing prompts; `shellTools` maps one rule space across every shell door, `execEnvVars` gates command-position env demotions, and tool-name map keys stop being camelCased (they used to match nothing).
+    - the first run migrates the pre-redesign deny default by writing the dangerous six into `deny`, so an existing config keeps its verdicts; `deny: []` opts out.
+    - `accessRules` selects a named rule-set file under `<configDir>/access/` (mode plus allow/ask/deny), overridable per list by the profile, and a set that cannot be honored falls back to the most restrictive posture.
+    - the approval plumbing: every verdict rides a fsynced log row naming the matched rule, prompt queues are per session, a hold can deny with an instruction or cancel the turn, `allow and save rule` persists a safe rule, `askTimeoutSecs` bounds the wait, and RPC `revoke` drops session grants; the `question` tool is no longer gated.
+    - `SHIPPED_DENY_RULES` is now `BUILT_IN_DANGEROUS` with no alias, the shipped six having left the user deny list for the builtin DANGEROUS tier.
 
-- **file-search - a root nested under another root walks once.** Roots
-  `[outer, outer/inner]` used to answer every file in the inner subtree twice,
-  once per root with two different `path` spellings. Roots lexically under
-  another are now dropped before the walk (containment checked on resolved
-  roots, so relative and `..` spellings count), the outer root answers with its
-  own spelling whatever order the roots are listed in, and a duplicated root
-  walks once. Deny verdicts are unchanged: `resolveSafe` still gates every fs
-  touch on all configured roots.
+- **codemode and sauce - scripts get an argv-only program door; `sauce` deprecates codemode.**
+    - while enabled, shell tools leave the script surface and `exec` is the only program door; unknown names answer `unknown tool` with a `searchTools` pointer, and non-zero exits fold in as `[exit N]`.
+    - `exec` gives scripts an argv-only program door the model never sees, `execModelEnv` restricts what a model-set `exec` may carry, and `import`/`export` is refused before the child spawns (breaking, experimental).
+    - a script's `Bun.*`, `Worker` and `process.getBuiltinModule` references are refused before the child spawns.
+    - `sauce` (`@experimental`) is a shell language whose programs parse to an AST and run on an interpreter instead of a shell, so there is no realm to fence; enabling it hard-offs codemode, which it deprecates. (changes coming)
 
-- **utils/file-search - three accidental exports pulled off the public surface.**
-  `ownerOf`, `DEFAULT_IGNORE_PATTERNS` and `queryMatchesPath` had no reference
-  outside their own file, while `./utils/*` is additive-forever within a major.
-  At 0.x they go back to internal (the bindings stay -- all three are used by
-  the walk itself); the published surface gains nothing it never promised.
+- **tasks and workflows - orphaned delegated subagents come back, workers can file results, deadlocks are caught.**
+    - a restart re-dispatches orphaned tasks whose full brief the worker's durable log still holds, and buffers their completion until the session reattaches.
+    - queued messages are addressable: cancel or edit one from the floating queue box above the composer, and a subagent's follow-up rides the queue instead of vanishing.
+    - a `submit` tool lets a read-only worker file its result instead of only describing it.
+    - validation rejects wait-for deadlocks (producer -> judge -> producer) with the chain spelled out, instead of hanging the run.
 
-- **websocket - searchFiles query clamp.** The one file-facing C2S with an
-  uncapped string input now slices the query at the seam to
-  `MAX_SEARCH_QUERY_CHARS` (512) before the walk, the MAX_COMPLETE_LINE
-  posture: clamped, never refused -- the kept prefix answers with honest
-  match behavior and the empty-query error stands. A frame-sized query used
-  to buy ~1s of blocking lower+split+per-entry work, repeatable per frame
-  from any authenticated socket.
+- **tools and skills - oversized input is handled instead of refused.**
+    - an oversized edit executes with a warning instead of being refused, and `edit`'s trimmed-line `replace_all` fallback splices every match window instead of only the first.
+    - an oversized skill description is truncated at parse instead of logged as "truncating" and shipped whole into every system prompt.
 
-- **file-search - the lift test has a substring floor.** A query segment
-  lifts an ignored entry by exact segment equality (any length, including a
-  one-character sidecar name) or by case-insensitive substring IN EITHER
-  DIRECTION only from 3 chars up: a single keystroke ("d") used to lift
-  node_modules and spend the whole walk budget inside noise. "nod" still
-  lifts deliberately; equality still lifts whatever it names.
+- **core - startup and fetch hygiene.**
+    - bun's `.env` autoloading is off and nothing auto-installs dependencies (even for stray unknown imports).
+    - auth and cookie headers no longer ride a cross-origin redirect, and the whole chain shares one timeout.
 
-- **webui - a late permission grant never notifies a visible tab.** The
-  deferred `requestPermission()` resolve re-checks `isHidden()` before
-  firing: when the user returns while the prompt sits (the ask was spent
-  hidden, the sinks were cleared), the stale "Reply complete" Notification
-  no longer lands in a tab that can already read it.
+- **git workspace status in the webui - read-only decorations: status letters in the tree and tab labels, gutter marks in the editor, `gitStatus.refreshIntervalSecs` applies live; on by default, needs git 2.11+ on PATH.**
 
-- **webui - an owner-dropped searchFiles reply unfreezes the palette.**
-  The drop cleared the pane's only unfreeze mechanism (the search timeout)
-  before returning, so a reply from a swapped-out owner left the files pane
-  on "Searching..." forever; the drop now settles it non-loading, the same
-  posture as the timeout branch's swap-drop.
-
-- **workflows - wait-for cycle rejection in validation.** Validation now models
-  the engine's real waits -- every node waits for its dependsOn and data refs, a
-  gated producer additionally waits for its judge's verdict, and a judge waits
-  for its deps minus the gated owner -- and rejects any cycle in that graph with
-  the chain spelled out node by node (`deadlock cycle: p1 -> judge j1 -> p2 ->
-  judge j2 -> p1`). Cross-judge shapes where each judge waits on the other's
-  gated producer used to pass validation and hang the run with zero judge
-  spawns; one-way judge ordering across gated producers stays legal.
-
-- **codemode script surface: shell-door supersession, exit codes,
-  enumeration.** While codemode is enabled, every tool declaring a
-  `shellCall` descriptor (and every `userGate.shellTools` overlay name)
-  leaves the script surface -- absent from the callable table,
-  `searchTools`/`describeTool` and the domain index -- with `exec` the
-  exempt door and the script's only program route. Table-external names
-  answer a catchable `unknown tool` with a `searchTools` pointer, a
-  non-zero `exit_code` folds into the script text as `[exit N]` and the
-  digest row as `-> exit N`, and the `tools` proxy stays non-thenable so
-  `return tools;` completes.
-
-- **userGate - on by default, deny-then-run.**
-    - **behavior change**: the gate now ships `enabled: true` with posture `default: "allow"` (was off / `ask`). That posture means **deny, then run**: the shipped `deny` list (`bash.cmd=rm`, `curl`, `wget`, `nc`, `sudo`, `dd`) is the only thing that withholds a call, and nothing prompts -- not a command the bash analyzer bailed on, not a newly connected MCP tool, not model-authored code (`agent_browser` evaluate, `codemode`). Veto what you do not want with a `deny` rule (`"deny": ["codemode"]`, `["mcp__*"]`); `default: "ask"` makes the allow list the capability list and prompts for whatever it omits, `"deny"` blocks that same set without prompting, and `enabled: false` loads nothing at all. Ready-made postures ship in `examples/posture-presets` (locked-down / baseline / headless-automated).
-    - One rule space for every shell door: a tool carrying a `shellCall` descriptor (bash is text-shaped, codemode's `exec` is argv-shaped) is decided by bash-anchored rules, so the shipped `bash.cmd=rm` vetoes a direct `exec {command:"rm"}` and `allow: ["bash.cmd=git"]` admits it. A shell tool whose registry you do not own (an MCP runner) joins that space with one `userGate.shellTools` entry naming its command/args/env params; an env channel you do not name there is invisible to approvals. The aliasing is one-directional (naming the bash anchor never leaks rules onto siblings), an argv call is never rejoined into shell text (an argument containing `;` stays one argument), and a bare cmd allow at either door is still not consent to inline code (`sh -lc`, `node -e`, tar's `-x*`) -- those step back to a hold.
-    - Which command-position env assignments (`LD_PRELOAD`, `NODE_OPTIONS`, `PATH`, `GIT_SSH_COMMAND`, ...) demote a bare tool/cmd allow is now the `userGate.execEnvVars` list; its default is the shipped set, replacing it replaces the base, and `[]` turns the demotion off.
-    - Fix: config loading no longer camelCases the map keys of `userGate.tools` / `userGate.shellTools`, which are tool-name globs -- the documented `{ "mcp__db__query": [...] }` used to resolve as `mcp_Db_Query` and match nothing at runtime.
-
-- **userGate - the approval plumbing.**
-    - Asks are visible and durable: the webui shows the approval card on first hold (the `question` event carries the real tool-call id), and every verdict rides an fsynced `approval` row in the session log naming the matched rule and the layer it came from -- a crash mid-hold leaves an ask row with no verdict row, which is detectable.
-    - Prompt queues are per session: one abandoned hold no longer stalls every other session's approvals, and two parallel identical calls answer once.
-    - The prompt can talk back: free text denies WITH an instruction, a `cancel turn` option raises the real run interrupt instead of a synthetic denial, and a hold that settles with no human answer (disconnect, timeout) is recorded honestly as such, never as a human veto.
-    - A new `allow and save rule` option appends the suggested rule into `userGate.allow` through the config write chain (compile-before-write, verify, rollback) and applies it live -- offered only for rules safe to persist (never model-authored code, never a bare rule for a banned interpreter or `sudo`/`env`, never compound command lines). A failed save still runs the approved call once and says so.
-    - `userGate.askTimeoutSecs` (new key, default 0 = hold forever) bounds the human wait; expiry denies with its own reason and writes no grant.
-    - Over the machine RPC, `status.sessionGrants` lists the live "allow for session" memos and the new `revoke` command drops one or all of them.
-    - The `question` tool is no longer gated: the approval-about-a-prompt is gone.
-
-- **codemode - the exec door, the env gate, the import gate.**
-    - codemode registers `exec`: an argv-only program spawn (`{ command, args?, env? }`, no shell, no assembled command line, combined output plus an exit code, killed on timeout), shadowed from the model wire exactly like `head`/`tail` -- invisible to the model, fully callable from scripts. While codemode is enabled both shell doors leave the model's wire (the text door `bash` and the argv door `exec`), so the model reaches programs only through a script; with codemode off, the direct `bash` door stays.
-    - `execModelEnv` (new top-level key) is the env gate: its `allow` list (default `["LANG","LC_ALL","TZ","NO_COLOR"]`) names the ONLY environment a model-set `exec` call may carry; any other name is a hard spawn refusal with an error, never a silent drop.
-    - The import gate (breaking, experimental tier): `import`/`export` statements and dynamic `import(...)` in a script are refused before the child spawns, with an actionable error ("imports are not available in codemode; use tools.read/tools.exec"). The scan is syntax-level, so the word inside a string or comment runs clean, and a real syntax bug still reaches the runner's own located error.
-    - The fenced jail pins `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`, so runs no longer pile ~85 KB of never-reusable bun transpiler cache into every run's scratch dir; leftover junk lives in `.bun` dirs under the codemode data dir.
-
-- **git workspace status in the webui.** Read-only git decorations in the workbench, like the editor you already know: it never stages, commits, or touches the repo. Shipped in the default extension set, on by default; the server needs git 2.11+ on its PATH, and without it everything looks exactly as before. Docs: `docs/git-status.md`.
-    - A new extension polls `git status` per repo -- discovering repos nested under your configured workspace paths, bounded and deterministic -- and pushes snapshots over the websocket; nothing is polled or serialized while no client is connected.
-    - The file tree pins a status letter (M / A / D / U / conflict / submodule) to the panel edge and tints the name; folder markers bubble up from their contents, and open tab labels take the status color. A marker means "reported changed"; absence never promises the file is clean.
-    - The editor gutter marks your buffer against the last commit: a rail on changed lines and a marker where content was deleted, using git's own line identity (a trailing-newline edit marks exactly what git would mark).
-    - `gitStatus.refreshIntervalSecs` (default 3) applies live; `0` stops automatic checks but focusing the window or hitting Refresh still updates. `gitStatus.enabled` needs a restart.
-
-- **webui - the initial bundle stopped carrying every language.** All 41 syntax tokenizers are no longer inlined into the client: scanners ship as per-language chunks the page fetches on first use, and surfaces render plain immediately then repaint once a scanner lands. The terminal is untouched.
-
-- **webui - workbench and chat.**
-    - A reasoning-effort picker joins the composer controls: pick `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or `unset` for the session (it sends the `/reasoning` command), and the display follows server-side changes.
-    - The editor gained a word-wrap toggle (off by default, remembered per browser), and the goto-line chip's jump survives the focus handoff instead of snapping back to the stale caret row.
-    - `file://` links in markdown and the path header on tool calls now open the file in the workbench -- still gated by the server's path safety check -- instead of the browser chasing `file:`.
-    - File attachment boxes in chat are syntax-highlighted.
-    - Sidebar subagent rows: the label tints by status (accent means moving or needing attention, completed fades, failed reddens), and a "?" pill marks a row waiting on your answer.
-    - The Subagents section folds per card: collapsing one session's list no longer collapses the others, and the choice is remembered per session.
-    - Ctrl/Cmd+F prefills the find query from a non-empty single-line selection, verbatim -- a caret or a multi-line selection leaves the running query exactly alone.
-    - Regex replaces expand `$`-references against each match's own captures (`$1`/`$12`, `${1}`, `$&`, `` $` ``, `$'`, `$$`), so replace-all grows every occurrence from its own match; literal mode keeps `$` dead, and both replaces stay one undo step.
-    - Workbench tabs drag-reorder: the dragged tab lands on the target's slot, the files tab is the fixed far-left anchor (never draggable, never a drop target), and the order rides the existing session record.
-    - The tab hover wash covers the whole tab, close-button strip included; the active tab keeps its lifted surface.
-    - A squeezed workbench tab strip floors each tab at 66px: labels ellipsize instead of crushing, and the hover, close, and drop affordances stay reachable.
-    - An inactive workbench tab hides its close button only while the label is actually ellipsizing -- the filename gains the reclaimed width -- and hovering the tab, tabbing into it, or activating it brings the × back.
-    - Clicking into a switched-to editor tab no longer jumps the view: the remounted viewport re-plants at its retained scroll position, and click-focus no longer teleports to the parked caret.
+- **config/profiles - a profile can pin `reasoningEffort`; the chain is `/reasoning` override, profile pin, model entry, unset.**
 
 **Full Changelog**: https://github.com/devoidfury/hotdog/compare/v0.17.1...main
 

@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
 import util from "node:util";
 import { toolDef, param, ToolResult, truncateOutput, parseToolInput, resolveToolPath } from "@core/extensions/tool-utils.ts";
 import type { ToolMetadata } from "@core/extensions/tool-registry.ts";
@@ -100,23 +102,60 @@ function buildFdArgs(args: FindArgs): string[] {
   return fdArgs;
 }
 
-async function runFindFallback(pattern: string, fileType: string | null, cwd: string, depth: number | undefined): Promise<string> {
-  // glob change ** -> * for find compatibility
-  let namePattern = pattern;
-  if (namePattern.includes("**")) {
-    namePattern = namePattern.replace("**", "*");
+/**
+ * fd marks directories with a trailing "/"; find does not. Match fd's shape:
+ * lstat (never follow -- fd lists a symlink as itself, unmarked) each result
+ * against the search path. A line that vanished between the walk and the stat
+ * stands as emitted; fd lists those too.
+ */
+function markDirectory(cwd: string, rel: string): string {
+  if (!rel) return rel;
+  try {
+    return lstatSync(join(cwd, rel)).isDirectory() ? `${rel}/` : rel;
+  } catch {
+    return rel;
   }
+}
 
-  // If pattern contains `/`, use -path instead of -name (matches
-  // against the full relative path).
-  const usePath = namePattern.includes("/") && namePattern !== pattern;
+/**
+ * Translate a glob to a find -path pattern. find's -path wildcards cross "/"
+ * (unlike -name), so the glob's directory-spanning "**" collapses into find's
+ * own "*": a middle globstar span becomes one "/", a leading one becomes a
+ * bare "*" (find's "*" spans directory separators and matches empty, which
+ * preserves fd's zero-directory semantics). The "./" anchor matches the start
+ * point the walk runs from (see runFindFallback).
+ */
+function translatePatternForFind(pattern: string): string {
+  return "./" + pattern.replaceAll("/**/", "/").replaceAll("**/", "*");
+}
 
+/**
+ * The no-fd walk: find, run with the search path as the child cwd and "." as
+ * the start point, so it emits search-path-relative paths (the "./" prefix
+ * stripped) -- the shape fd emits. The old form passed the absolute search
+ * path as an argument, so find matched -path against ABSOLUTE paths and a
+ * relative pattern never matched: the CI "No files found" defect.
+ *
+ * Patterns without "/" go to -name: find matches the basename at any depth,
+ * the same reach fd's name matching has (the tool contract: a bare "*.ext"
+ * matches at any depth).
+ *
+ * Exported for the fallback's own tests -- it shipped broken once already
+ * (the fd path was the only one exercised). Known residual ceilings, both
+ * pre-existing: no .gitignore respect (find never had it), and the
+ * fallback's own depth cap when the caller gives none (fd recurses
+ * unbounded).
+ */
+export async function runFindFallback(pattern: string, fileType: string | null, cwd: string, depth: number | undefined): Promise<string> {
   // The caller's depth bound when given, else the fallback's own cap.
-  let findArgs = [cwd, "-maxdepth", String(depth ?? 5)];
-  if (usePath) {
-    findArgs.push("-path", namePattern);
+  // find counts the start point as depth 0 and emits it, so -mindepth 1
+  // drops the search root (fd never emits the root) and -maxdepth N keeps
+  // fd's N-level bound exact.
+  const findArgs = ["-maxdepth", String(depth ?? 5), "-mindepth", "1"];
+  if (pattern.includes("/")) {
+    findArgs.push("-path", translatePatternForFind(pattern));
   } else {
-    findArgs.push("-name", namePattern);
+    findArgs.push("-name", pattern);
   }
 
   if (fileType === "f" || fileType === "file") {
@@ -129,13 +168,21 @@ async function runFindFallback(pattern: string, fileType: string | null, cwd: st
 
   try {
     const { stdout } = await execFileAsync("find", findArgs, {
+      cwd,
       maxBuffer: 10 * 1024 * 1024,
     });
-    return stdout;
+    return stdout
+      .split("\n")
+      .map((line) => (line.startsWith("./") ? line.slice(2) : line))
+      .map((line) => markDirectory(cwd, line))
+      .join("\n");
   } catch (e: unknown) {
-    // find returns exit code 1 when no matches found
-    const err = e as { code?: number; status?: number };
-    if (err.code === 1 || err.status === 1) {
+    // find exits 1 on errors (an unreadable path); a search path that does
+    // not exist surfaces as the spawn's ENOENT (the cwd option). Both are
+    // the old argument-form's "no results" outcome; the caller renders
+    // "No files found".
+    const err = e as { code?: number | string; status?: number };
+    if (err.code === 1 || err.status === 1 || err.code === "ENOENT") {
       return "";
     }
     throw e;

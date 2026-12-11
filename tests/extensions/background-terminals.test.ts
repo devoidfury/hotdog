@@ -544,12 +544,17 @@ describe("run_terminal / terminal_output / stop_terminal", () => {
     const out = new TerminalOutputTool(deps);
     const stop = new StopTerminalTool(deps);
     const ctx = makeToolCtx("s-orphan", tasks);
-    // The orphan leaves the process group (setsid) but keeps the capture pipe
-    // open: the ladder cannot reach it and the record cannot settle while the
-    // pipe is open, so the stop report must say "stopping" -- not a lie.
+    // The orphan leaves the process group but keeps the capture pipe open:
+    // the ladder cannot reach it and the record cannot settle while the pipe
+    // is open, so the stop report must say "stopping" -- not a lie. The
+    // escape is bash job control -- `set -m` puts each background job in its
+    // own process group, which is all the kill ladder's reach (-pgid) needs
+    // to miss -- rather than setsid: setsid is a Linux util-linux tool macOS
+    // does not ship, and with it absent the orphan never starts at all (the
+    // macOS CI run timed out here waiting for the ORPHAN marker).
     const started = await run.execute(
       JSON.stringify({
-        command: 'setsid sh -c \'echo "ORPHAN=$$"; exec sleep 20\' & echo started',
+        command: 'set -m; sh -c \'echo "ORPHAN=$$"; exec sleep 20\' & echo started',
       }),
       ctx,
     );

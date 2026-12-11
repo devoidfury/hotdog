@@ -1,0 +1,170 @@
+/* ── House ghost-glyph standard ─────────────────────────────────────────────
+   The header/toolbox icon buttons all wear ONE box: 28px, radius-sm, no
+   fill, muted ink, a 1px border merely transparent at rest (width kept so
+   hover/focus shift no layout), accent-soft pop on hover, and focus-visible
+   with the house inset outline (1px accent, offset -1px). Local deltas stay
+   with the components: .search-btn paints .active instead of a focus ring;
+   the fence chip keeps its degraded-ink hover. The sibling grammars below
+   spread the idiom: fill-less focus, disabled tell, row wash, wash+ink
+   lift, copy affordances, chevron flip, field-focus. Members (inline SVG
+   glyphs tinted by currentColor, icons.tsx): .search-btn .logs-toggle
+   (flip: .logs-toggle-glyph-up) .file-reload-btn (settings rider disables
+   mid-snapshot; .file-reload-glyph = identity hook) .theme-btn
+   .tool-exec-status (fence-* tints) .settings-open-btn .thinking-toggle
+   .workbench-toggle/.sidebar-toggle (mirrored columns; on phones the
+   sidebar one is the drawer's only opener) .editor-mode-toggle
+   .subsession-step (text chevrons, not SVG; disables at the log's bounds) */
+.search-btn,
+.logs-toggle,
+.file-reload-btn,
+.theme-btn,
+.tool-exec-status,
+.settings-open-btn,
+.thinking-toggle,
+.workbench-toggle,
+.sidebar-toggle,
+.editor-mode-toggle,
+.subsession-step {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-muted);
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: all 0.2s;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+/* The message-surface fold/load toggles (.tool-box-fold-toggle,
+   .tool-box-load, .user-fold-toggle) wear the same quiet idiom at text
+   scale (rules in markdown.css / messages.css): borderless, accent-soft
+   wash + accent ink on hover/focus, the house inset outline on
+   focus-visible -- no seat ever falls back to default button chrome or
+   a bright fill. */
+
+.search-btn:hover,
+.logs-toggle:hover,
+.file-reload-btn:hover:not(:disabled),
+.theme-btn:hover,
+.tool-exec-status:hover:not(.tool-exec-degraded),
+.settings-open-btn:hover,
+.thinking-toggle:hover,
+.workbench-toggle:hover,
+.sidebar-toggle:hover,
+.editor-mode-toggle:hover,
+.subsession-step:hover:not(:disabled) {
+    color: var(--accent);
+    background: var(--accent-soft);
+}
+
+/* .logs-toggle keeps its outline-only focus with the fill-less grammar
+   below; .search-btn shows its state through .active instead. */
+.file-reload-btn:focus-visible,
+.theme-btn:focus-visible,
+.tool-exec-status:focus-visible,
+.settings-open-btn:focus-visible,
+.thinking-toggle:focus-visible,
+.workbench-toggle:focus-visible,
+.sidebar-toggle:focus-visible,
+.editor-mode-toggle:focus-visible,
+.subsession-step:focus-visible {
+    background: var(--accent-soft);
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+}
+
+/* House inset-outline focus WITHOUT the accent-soft fill, for controls whose
+   rest state already owns its surface (the sidebar chevron, the goto pair,
+   the subagents disclosure). */
+.logs-toggle:focus-visible,
+.editor-goto-btn:focus-visible,
+.editor-goto-input:focus-visible,
+.subagents-toggle:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+}
+
+/* House disabled grammar: dimmed, cursor stops promising. Riders: the
+   read-only log view, the composer's attach/mic locks, the Reload trio (the
+   ghost hover must not fake an affordance disabled refuses) and dialog
+   buttons with no pending save. */
+.input-area.read-only .chat-input,
+.input-area.read-only .send-btn,
+.attach-btn:disabled,
+.mic-btn:disabled,
+.file-reload-btn:disabled,
+.settings-btn:disabled,
+.subsession-step:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+/* Row hover wash: the list/tab/menu highlight (and the tab strip's blank
+   tail, which wears it permanently). The workbench wash rides the WRAPPER
+   so the whole tab lights -- label and close button are transparent, the
+   wrapper's background shows through. */
+.session-item:hover,
+.sidebar-header-resize:hover,
+.log-item:hover,
+.combobox-option:hover,
+.md-content table.md-table tbody tr:hover,
+.workbench-tab:hover,
+.ws-trail,
+.context-menu-item:hover {
+    background: var(--bg-hover);
+}
+
+/* The same wash with an ink lift, for controls riding quiet chrome. */
+.workbench-empty-btn:hover,
+.ft-row-btn:hover,
+.file-view-lang:hover,
+.file-view-btn:hover,
+.settings-cat:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+/* Copy affordances (session-id chip, message footer, tool parts): quiet at
+   rest, full ink on hover, success for the confirmed tick. The check
+   glyphs' display rules ride their components. */
+.current-session-id:hover,
+.message-assistant-footer .footer-copy:hover,
+.part-copy:hover {
+    opacity: 1;
+    color: var(--text-primary);
+}
+
+.current-session-id.copied,
+.message-assistant-footer .footer-copy.copied,
+.part-copy.copied {
+    opacity: 1;
+    color: var(--success);
+}
+
+/* Chevron flip for the disclosure family (open == rotated). The flip
+   classes ride the SAME svgs, so the names the tests pin survive. */
+.logs-toggle-glyph-up,
+.subagents-toggle-glyph-up,
+.user-fold-toggle[aria-expanded="true"] .fold-chevron,
+.tool-box-fold-toggle[aria-expanded="true"] .fold-chevron {
+    transform: rotate(180deg);
+}
+
+/* House field-focus grammar: text inputs and textareas drop the default
+   ring and answer with the accent border (the border exists at rest -- the
+   focus change is color only, so nothing shifts). */
+.search-input:focus,
+.message.question .q-text:focus,
+.settings-search:focus,
+.settings-edit-input:focus,
+.settings-list-add-input:focus,
+.settings-provider-add-input:focus {
+    outline: none;
+    border-color: var(--accent);
+}
+

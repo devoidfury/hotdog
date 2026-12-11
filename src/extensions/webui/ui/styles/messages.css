@@ -1,0 +1,279 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   MESSAGES
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+#message-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: var(--space-xl) var(--space-xl) var(--space-lg);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-xs);
+}
+
+/* ── Message Bubbles ──────────────────────────────────────────────────────── */
+
+.message {
+    display: flex;
+    gap: 10px;
+    animation: messageIn 0.3s var(--ease-out) both;
+}
+
+@keyframes messageIn {
+    from {
+        opacity: 0;
+        transform: translateY(8px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.message.user {
+    align-self: flex-end;
+    flex-direction: row-reverse;
+}
+
+.message.assistant {
+    align-self: flex-start;
+}
+
+/* Assistant messages (live and replay) render unadorned -- no .bubble --
+   so carry the word-break guard .bubble used to provide. */
+.message.assistant .content {
+    overflow-wrap: break-word;
+    word-break: break-word;
+}
+
+.message .bubble {
+    padding: 0;
+    border-radius: var(--radius-sm);
+    line-height: 1.55;
+    font-size: 1.045rem;
+    position: relative;
+    overflow-wrap: break-word;
+    word-break: break-word;
+}
+
+.message.user .bubble {
+    background: linear-gradient(
+        135deg,
+        var(--accent) 0%,
+        var(--accent-hover) 100%
+    );
+    color: var(--accent-ink);
+}
+
+/* Durable-send outbox rows: persisted, waiting for the wire -- never a
+   sent lie. */
+.message.user.queued .bubble {
+    opacity: 0.75;
+    border: 1px dashed var(--accent);
+}
+.message.user.queued .queued-note {
+    font-size: 0.8em;
+    padding: 0 12px 8px;
+    opacity: 0.9;
+}
+
+.message .content {
+    white-space: pre-wrap;
+    padding: 8px 12px;
+}
+
+/* Long user prompts fold to ~4 rendered lines. USER_PROMPT_FOLD_LINES
+   (user-prompt.tsx) is the SOURCE-line creation rule; a post-paint
+   measurement hides the toggle and this clamp when the rendered content
+   fits inside them. A clamp, not a truncation: the text stays in the DOM
+   and revealMatch opens the fold on a hit inside. The search scan reads the
+   RENDERED text, so a needle spanning a source newline no longer matches.
+   max-height is the no-line-clamp fallback, matching the bubble's 1.55
+   line-height. */
+.message.user .content.prompt-folded {
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    max-height: calc(4 * 1.55em);
+}
+
+/* The fold disclosure: a quiet full-width chevron strip under the clamped
+   text, above the images/attachment boxes; the header-chevron size and shape
+   (#logs-toggle). The same ghost-glyph grammar as the tool boxes' fold/load
+   toggles: accent-soft wash + accent ink on hover/focus, the house inset
+   outline on focus-visible (180° rotation attested by aria-expanded) -- no
+   bright fill that sticks after a click. */
+.user-fold-toggle {
+    display: block;
+    border: none;
+    background: none;
+    padding: 4px;
+    margin: 0;
+    width: 100%;
+    color: inherit;
+    opacity: 0.7;
+    line-height: 0;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s, opacity 0.15s;
+}
+
+.user-fold-toggle:hover,
+.user-fold-toggle:focus-visible {
+    opacity: 1;
+    background: var(--accent-soft);
+    color: var(--accent);
+}
+
+.user-fold-toggle:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+}
+
+.user-fold-toggle .fold-chevron {
+    margin-left: 0;
+}
+
+/* ── Edit / Resend (message-list) ───────────────────────────────────────────
+   The pencil on an id-carrying user row; quiet until touched, like the fold
+   toggle it shares the row with. */
+.edit-resend {
+    align-self: center;
+    border: none;
+    background: none;
+    color: var(--text-muted);
+    opacity: 0.55;
+    padding: 5px;
+    line-height: 0;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s, opacity 0.15s;
+}
+
+.edit-resend:hover,
+.edit-resend:focus-visible {
+    opacity: 1;
+    background: var(--accent-ink);
+    color: var(--accent);
+}
+
+/* The editor owns the row while it is open: the bubble (and the affordance
+   that opened it) stand down, so cancel is just the row coming back. */
+.message.user.editing {
+    display: block;
+}
+
+.message.user.editing .bubble,
+.message.user.editing .edit-resend {
+    display: none;
+}
+
+.edit-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    width: 100%;
+}
+
+.edit-input {
+    flex: 1 1 100%;
+    font: inherit;
+    line-height: 1.55;
+    color: var(--text-primary);
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 8px 10px;
+    resize: vertical;
+}
+
+.edit-input:focus {
+    outline: none;
+    border-color: var(--accent);
+}
+
+.edit-save,
+.edit-cancel,
+.retry-resend {
+    align-self: flex-start;
+    border: 1px solid var(--border);
+    background: var(--bg-surface-2);
+    color: var(--text-secondary);
+    border-radius: var(--radius-full);
+    padding: 4px 12px;
+    font-size: 0.875rem;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.edit-save {
+    color: var(--accent);
+    border-color: var(--accent);
+}
+
+.edit-save:hover,
+.edit-cancel:hover,
+.retry-resend:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+/* The accepted edit's provenance: the row now runs the edited text, and says
+   it came from an edit rather than pretending to be the original send. */
+.edited-marker {
+    display: inline-block;
+    padding: 0 12px 8px;
+    font-size: 0.8em;
+    opacity: 0.75;
+}
+
+/* A failed turn's result row: the error tint the error lane already uses, plus
+   the retry chip (only ever painted while the row is last and idle). */
+.message.command-result.run-error .bubble {
+    border-color: color-mix(in srgb, var(--error) 45%, var(--border));
+    color: var(--error);
+}
+
+/* ── Assistant Message Footer ───────────────────────────────────────────────
+   Muted meta row after a completed assistant message (finish time, ctx
+   gauge, duration, copy affordance) -- quiet; copy lifts on hover, green. */
+.message-assistant-footer {
+    align-self: center;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--text-muted);
+    font-size: 0.875rem;
+    line-height: 1.4;
+    opacity: 0.75;
+    padding: 4px 2px 16px;
+}
+
+/* The `used/total` ctx segment in mono; its native title carries the hover
+   breakdown (house tooltip idiom) and tabIndex lets keyboard focus it. */
+.message-assistant-footer .footer-ctx {
+    font-family: var(--font-mono);
+    cursor: default;
+    white-space: nowrap;
+}
+
+/* The per-call duration segment: same quiet mono, one line; when there is
+   no gauge its derived-ness rides the native title. */
+.message-assistant-footer .footer-call {
+    font-family: var(--font-mono);
+    white-space: nowrap;
+}
+
+.message-assistant-footer .footer-copy {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border: none;
+    background: none;
+    color: inherit;
+    cursor: pointer;
+    border-radius: 4px;
+    opacity: 0.55;
+    transition: opacity 0.15s, color 0.15s;
+}
+

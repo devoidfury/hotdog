@@ -452,6 +452,13 @@ body {
     flex-shrink: 0;
 }
 
+/* The message-surface fold/load toggles (.tool-box-fold-toggle,
+   .tool-box-load, .user-fold-toggle) wear the same quiet idiom at text
+   scale (rules in markdown.css / messages.css): borderless, accent-soft
+   wash + accent ink on hover/focus, the house inset outline on
+   focus-visible -- no seat ever falls back to default button chrome or
+   a bright fill. */
+
 .search-btn:hover,
 .logs-toggle:hover,
 .file-reload-btn:hover:not(:disabled),
@@ -2074,9 +2081,10 @@ body.logs-resizing .sidebar-header-resize {
 
 /* The fold disclosure: a quiet full-width chevron strip under the clamped
    text, above the images/attachment boxes; the header-chevron size and shape
-   (#logs-toggle). Hover/focus swaps the bubble's ink and surface: a band in
-   the text color with an accent glyph (180° rotation attested by
-   aria-expanded). */
+   (#logs-toggle). The same ghost-glyph grammar as the tool boxes' fold/load
+   toggles: accent-soft wash + accent ink on hover/focus, the house inset
+   outline on focus-visible (180° rotation attested by aria-expanded) -- no
+   bright fill that sticks after a click. */
 .user-fold-toggle {
     display: block;
     border: none;
@@ -2094,8 +2102,13 @@ body.logs-resizing .sidebar-header-resize {
 .user-fold-toggle:hover,
 .user-fold-toggle:focus-visible {
     opacity: 1;
-    background: var(--accent-ink);
+    background: var(--accent-soft);
     color: var(--accent);
+}
+
+.user-fold-toggle:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
 }
 
 .user-fold-toggle .fold-chevron {
@@ -2652,10 +2665,45 @@ body.logs-resizing .sidebar-header-resize {
         color 0.15s var(--ease-out);
 }
 
-/* The result box's foot: one seamless icon cluster at the right edge.
-   Folded it holds a single expand chevron; unfolded with more left it
-   splits into [ collapse | expand-further ], the second of which does
-   the load. Same footprint either way, so the seat never jumps. */
+/* Fold/load toggles wear ONE quiet ghost-glyph grammar on every surface
+   (the house standard's wash+ink lift, not chrome): borderless, muted ink,
+   hover/focus swaps the ink to accent over the accent-soft wash, and
+   focus-visible adds the house inset outline. Never a bright fill -- a
+   text-primary background reads as chrome and sticks after a click. */
+.tool-box-fold-toggle,
+.tool-box-load {
+    border: none;
+    background: none;
+    color: var(--text-muted);
+    padding: 4px 8px;
+    margin: 0;
+    cursor: pointer;
+    line-height: 0;
+    transition: background 0.15s, color 0.15s;
+}
+
+.tool-box-fold-toggle:hover,
+.tool-box-load:hover,
+.tool-box-fold-toggle:focus-visible,
+.tool-box-load:focus-visible {
+    background: var(--accent-soft);
+    color: var(--accent);
+}
+
+.tool-box-fold-toggle:focus-visible,
+.tool-box-load:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+}
+
+/* The chevron rides the toggle's own seat: no stray left margin. */
+.tool-box-fold-toggle .fold-chevron {
+    margin-left: 0;
+}
+
+/* The result box's foot: the toggles seat as one right-aligned cluster,
+   adjacent, same footprint folded or split -- no border, no radius; the
+   quiet grammar above is the whole look. */
 .tool-result-foot {
     display: flex;
     justify-content: flex-end;
@@ -2664,39 +2712,15 @@ body.logs-resizing .sidebar-header-resize {
 }
 
 .tool-result-foot > button {
-    border: 1px solid var(--border);
-    background: none;
-    color: var(--text-muted);
-    padding: 3px 8px;
-    margin: 0;
-    cursor: pointer;
     display: flex;
     align-items: center;
-    line-height: 0;
-    transition: background 0.15s, color 0.15s;
 }
 
-.tool-result-foot > button + button {
-    /* the neighbour's right border is the hairline divider */
-    border-left: none;
-}
-
-.tool-result-foot > button:first-child {
-    border-radius: 6px 0 0 6px;
-}
-
-.tool-result-foot > button:last-child {
-    border-radius: 0 6px 6px 0;
-}
-
-.tool-result-foot > button:only-child {
-    border-radius: 6px;
-}
-
-.tool-result-foot > button:hover,
-.tool-result-foot > button:focus-visible {
-    background: var(--text-primary);
-    color: var(--accent);
+/* The file part's toggle sits OUTSIDE the foot (the box's own last row):
+   its original seat, a full-width quiet band under the body. */
+.tool-file > .tool-box-fold-toggle {
+    display: block;
+    width: 100%;
 }
 
 .tool-result-box.tool-result-error .tool-box-fold-toggle {

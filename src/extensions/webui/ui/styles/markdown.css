@@ -1,0 +1,1290 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   MARKDOWN RENDERED CONTENT (.md-content)
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* Base: md-content uses normal flow (not pre-wrap) */
+.message .content.md-content {
+    white-space: normal;
+}
+
+.md-content h1,
+.md-content h2,
+.md-content h3,
+.md-content h4,
+.md-content h5,
+.md-content h6 {
+    margin: 0.6em 0 0.4em;
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--text-primary);
+}
+
+.md-content h1 {
+    font-size: 1.4em;
+}
+.md-content h2 {
+    font-size: 1.2em;
+}
+.md-content h3 {
+    font-size: 1.1em;
+}
+.md-content h4 {
+    font-size: 1em;
+}
+.md-content h5 {
+    font-size: 0.95em;
+}
+.md-content h6 {
+    font-size: 0.9em;
+    color: var(--text-secondary);
+}
+
+.md-content > h1:first-child,
+.md-content > h2:first-child,
+.md-content > h3:first-child,
+.md-content > h4:first-child,
+.md-content > h5:first-child,
+.md-content > h6:first-child {
+    margin-top: 0;
+}
+
+.md-content p {
+    margin: 0.8em 0;
+}
+
+.md-content p:first-child {
+    margin-top: 0;
+}
+
+.md-content p:last-child {
+    margin-bottom: 0;
+}
+
+.md-content code.inline-code {
+    background: var(--bg-surface-4);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 1px 5px;
+    font-family: var(--font-mono);
+    font-size: 0.88em;
+    color: var(--accent);
+}
+
+.md-content pre.code-block {
+    background: var(--bg-canvas);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px 14px;
+    margin: 0.6em 0;
+    overflow-x: auto;
+    font-size: 0.85em;
+    line-height: 1.5;
+}
+
+.md-content pre.code-block code {
+    font-family: var(--font-mono);
+    color: var(--text-secondary);
+    background: none;
+    border: none;
+    padding: 0;
+    white-space: pre-wrap;
+}
+
+.md-content ul,
+.md-content ol {
+    margin: 0.4em 0;
+    padding-left: 1.5em;
+}
+
+.md-content ul {
+    list-style-type: disc;
+}
+
+.md-content ol {
+    list-style-type: decimal;
+}
+
+.md-content li {
+    margin: 0.2em 0;
+    line-height: 1.6;
+}
+
+.md-content li + li {
+    margin-top: 0.3em;
+}
+
+.md-content blockquote {
+    border-left: 3px solid var(--accent);
+    margin: 0.4em 0;
+    padding: 4px 0 4px 12px;
+    color: var(--text-secondary);
+}
+
+.md-content blockquote p {
+    margin: 0.2em 0;
+}
+
+.md-content hr {
+    border: none;
+    border-top: 1px solid var(--border);
+    margin: 1em 0;
+}
+
+.md-content a {
+    color: var(--accent);
+    text-decoration: none;
+    border-bottom: 1px solid transparent;
+    transition: border-color 0.15s;
+}
+
+.md-content a:hover {
+    border-bottom-color: var(--accent);
+}
+
+.md-content strong {
+    font-weight: 600;
+}
+
+.md-content em {
+    font-style: italic;
+}
+
+.md-content del {
+    text-decoration: line-through;
+    color: var(--text-muted);
+}
+
+.md-content table.md-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 0.6em 0;
+    font-size: 0.9em;
+    line-height: 1.5;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+}
+
+.md-content table.md-table thead {
+    background: var(--bg-surface-4);
+}
+
+.md-content table.md-table th {
+    padding: 8px 12px;
+    text-align: left;
+    font-weight: 600;
+    color: var(--text-primary);
+    border-bottom: 2px solid var(--border-strong);
+    white-space: nowrap;
+}
+
+.md-content table.md-table td {
+    padding: 7px 12px;
+    color: var(--text-secondary);
+    border-bottom: 1px solid var(--border);
+}
+
+.md-content table.md-table tbody tr:last-child td {
+    border-bottom: none;
+}
+
+/* ── User bubble: md-content rides the accent card ───────────────────────────
+   The user prompt runs through this same engine, but its bubble is an
+   accent-gradient card (.message.user .bubble), not the assistant lane's dark
+   surface: --accent-ink is the card's body ink. The text and washes below ride
+   it, so they flip with ink polarity (purple and solarized-light carry light
+   ink). Fenced code is the deliberate exception: it stays on the
+   --bg-canvas slab, where the tok-* syntax hues are tuned, so it does not
+   re-ride the ink. Scoped to the bubble; the assistant lane keeps the rules
+   above. */
+
+.message.user .bubble .md-content h1,
+.message.user .bubble .md-content h2,
+.message.user .bubble .md-content h3,
+.message.user .bubble .md-content h4,
+.message.user .bubble .md-content h5,
+.message.user .bubble .md-content h6 {
+    color: var(--accent-ink);
+}
+
+/* A tinted panel moves toward the ink and drops the text below the card's body
+   baseline, so the chip stays clear and its text rides full ink. */
+.message.user .bubble .md-content code.inline-code {
+    background: transparent;
+    border-color: color-mix(in srgb, var(--accent-ink) 25%, transparent);
+    color: var(--accent-ink);
+}
+
+/* --border matches the assistant-lane slab, so the code reads as the same chip
+   deliberately parked on the accent card. */
+.message.user .bubble .md-content pre.code-block {
+    background: var(--bg-canvas);
+    border-color: var(--border);
+}
+
+.message.user .bubble .md-content blockquote {
+    border-left-color: var(--accent-ink);
+    color: var(--accent-ink);
+}
+
+.message.user .bubble .md-content hr {
+    border-top-color: color-mix(in srgb, var(--accent-ink) 30%, transparent);
+}
+
+/* The accent hue IS the card, so an accent link is invisible by construction.
+   Ink text plus a permanent underline carries link-ness on any accent; hover
+   deepens the underline to full ink. */
+.message.user .bubble .md-content a {
+    color: var(--accent-ink);
+    border-bottom-color: color-mix(in srgb, var(--accent-ink) 50%, transparent);
+}
+
+.message.user .bubble .md-content a:hover {
+    border-bottom-color: var(--accent-ink);
+}
+
+.message.user .bubble .md-content del {
+    color: var(--accent-ink);
+}
+
+.message.user .bubble .md-content table.md-table {
+    border-color: color-mix(in srgb, var(--accent-ink) 25%, transparent);
+}
+
+.message.user .bubble .md-content table.md-table thead {
+    background: transparent;
+}
+
+.message.user .bubble .md-content table.md-table th {
+    color: var(--accent-ink);
+    border-bottom-color: color-mix(in srgb, var(--accent-ink) 35%, transparent);
+}
+
+.message.user .bubble .md-content table.md-table td {
+    color: var(--accent-ink);
+    border-bottom-color: color-mix(in srgb, var(--accent-ink) 16%, transparent);
+}
+
+.message.user .bubble .md-content table.md-table tbody tr:hover {
+    background: color-mix(in srgb, var(--accent-ink) 7%, transparent);
+}
+
+/* ── Tool Call Blocks ───────────────────────────────────────────────────────
+   A generic interpreter for the declared display DSL (ToolDisplayWire):
+   parts render in declaration order, posture decided by the spec, never by
+   the tool name. Single-surface rule: the BLOCK is the only surface -- one
+   quiet fill, no border/shadow; the header is a quiet typographic row;
+   declared-path parts open with a path header (muted dir + primary
+   basename). Only an expandable body gets an inner treatment; only diff
+   rows carry a fill (--diff-*). Color stays semantic (diff, error, tok-*). */
+
+.tool-call-block {
+    background: var(--bg-surface-2);
+    border-radius: var(--radius);
+    margin: 4px 0 4px var(--space-sm);
+    overflow: hidden;
+    animation: messageIn 0.25s var(--ease-out) both;
+    /* #message-list is a flex column; `overflow: hidden` makes the flexbox
+       automatic minimum size zero, so a block is the only shrinkable row in
+       a tall transcript and gets crushed to 0px once content overflows the
+       viewport (only its margins keep pushing). Visible overflow rows never
+       shrink; this block must not either. */
+    flex-shrink: 0;
+}
+
+/* Prose posture: reads as an agent message row, so the surface goes too. */
+.tool-call-block.posture-prose {
+    background: transparent;
+    overflow: visible;
+}
+
+.tool-call-header {
+    padding: 2px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.945rem;
+    /* Static typographic row: the name carries the emphasis (primary), the
+       path summary stays the muted mono badge. Muted remainder, so a
+       pending block is already the resting state. */
+    color: var(--text-muted);
+    font-weight: 500;
+    gap: var(--space-md);
+}
+
+/* The name keeps the primary ink: it is the row's emphasis. */
+.tool-call-name {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
+    color: var(--text-primary);
+}
+
+.tool-call-display {
+    font-family: var(--font-mono);
+    font-size: 0.875rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: 1;
+    text-align: right;
+    min-width: 0;
+}
+
+.tool-call-status {
+    flex-shrink: 0;
+    font-weight: 700;
+}
+
+.tool-call-status.status-pending { color: var(--text-muted); }
+.tool-call-status.status-ok { color: var(--success); }
+.tool-call-status.status-error { color: var(--error); }
+
+/* ── In-flight Tool Call (live-only streamingToolCall frame) ───────────────
+   The committed block's posture carries the frame and header, so the
+   in-progress tell is the shared .spinner in the status slot (currentColor,
+   no hue of its own) plus the accumulating wire args. The accent rail says
+   "not committed yet" in the thinking-block grammar; the final toolCall
+   frame replaces the block, so the rail disappears with the posture. */
+.tool-call-block.tool-call-streaming {
+    border-left: 2px solid var(--accent);
+    border-radius: 0 var(--radius) var(--radius) 0;
+}
+
+/* The partial args, shown as-is: mid-stream this is usually NOT valid JSON,
+   so no folding, no highlighting, no prettifying; the ceiling keeps a huge
+   write call from growing the transcript without limit (the committed frame
+   carries the complete args and renders them properly). */
+.tool-call-stream-preview {
+    margin: 0;
+    padding: 0 12px 8px;
+    font-family: var(--font-mono);
+    font-size: 0.875rem;
+    color: var(--text-muted);
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 6rem;
+    overflow: hidden;
+}
+
+/* The generic result posture's head: one muted centered summary line, static
+   text now -- the toggle moved to the box's foot (.tool-box-fold-toggle) and
+   the collapsed body clamps to its first lines instead of vanishing.
+   NOT a box: the block behind is the surface. */
+.tool-file,
+.tool-path,
+.tool-result-box {
+    margin: var(--space-xs);
+}
+
+.tool-box-summary {
+    display: block;
+    width: 100%;
+    text-align: center;
+    padding: 6px 10px;
+    font-family: var(--font-mono);
+    font-size: 0.875rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Expand/collapse affordance: a chevron svg (.fold-chevron, icons.tsx)
+   rides the tool boxes' foot fold rows (currentColor, so the error
+   posture's red carries in; the fold toggle's hover band owns the accent
+   lift). Open state rides the foot toggle's aria-expanded. */
+.fold-chevron {
+    flex: 0 0 auto;
+    margin-left: 6px;
+    vertical-align: -1px;
+    transition:
+        transform 0.15s var(--ease-out),
+        color 0.15s var(--ease-out);
+}
+
+/* Fold/load toggles wear ONE quiet ghost-glyph grammar on every surface
+   (the house standard's wash+ink lift, not chrome): borderless, muted ink,
+   hover/focus swaps the ink to accent over the accent-soft wash, and
+   focus-visible adds the house inset outline. Never a bright fill -- a
+   text-primary background reads as chrome and sticks after a click. */
+.tool-box-fold-toggle,
+.tool-box-load {
+    border: none;
+    background: none;
+    color: var(--text-muted);
+    padding: 4px 8px;
+    margin: 0;
+    cursor: pointer;
+    line-height: 0;
+    transition: background 0.15s, color 0.15s;
+}
+
+.tool-box-fold-toggle:hover,
+.tool-box-load:hover,
+.tool-box-fold-toggle:focus-visible,
+.tool-box-load:focus-visible {
+    background: var(--accent-soft);
+    color: var(--accent);
+}
+
+.tool-box-fold-toggle:focus-visible,
+.tool-box-load:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+}
+
+/* The chevron rides the toggle's own seat: no stray left margin. */
+.tool-box-fold-toggle .fold-chevron {
+    margin-left: 0;
+}
+
+/* The result box's foot: the toggles seat as one right-aligned cluster,
+   adjacent, same footprint folded or split -- no border, no radius; the
+   quiet grammar above is the whole look. */
+.tool-result-foot {
+    display: flex;
+    justify-content: flex-end;
+    align-items: stretch;
+    margin: 4px 8px 6px;
+}
+
+.tool-result-foot > button {
+    display: flex;
+    align-items: center;
+}
+
+/* The file part's toggle sits OUTSIDE the foot (the box's own last row):
+   its original seat, a full-width quiet band under the body. */
+.tool-file > .tool-box-fold-toggle {
+    display: block;
+    width: 100%;
+}
+
+.tool-result-box.tool-result-error .tool-box-fold-toggle {
+    color: var(--error);
+}
+
+/* Part header (declared-path parts -- read's file box and both diff
+   postures): path verbatim on the LEFT, directory muted, basename primary
+   (what makes a long path scannable); copy-path beside it; FAR RIGHT the
+   meta -- line counts or "+N −M" (a zero-del side renders nothing). No
+   fill, no border -- only a hairline where an open body starts. File parts
+   toggle here; the diff header does not. Copy stops propagation. */
+.part-head {
+    display: flex;
+    align-items: center;
+    gap: var(--space-xs);
+    min-width: 0;
+    padding: 5px 0;
+    font-family: var(--font-mono);
+    font-size: 0.875rem;
+    color: var(--text-secondary);
+}
+
+.tool-diff .part-head,
+.tool-file .part-head,
+.tool-path .part-head {
+    border-bottom: 1px solid var(--border);
+}
+
+/* The path: dir then basename, one mono string that re-joins byte-identical to
+   the arg. A long directory loses characters (ellipsis) before the basename
+   does -- the name is the part worth reading. The path is a BUTTON (the open
+   affordance rides data-open-path to the click sink): chrome off, pointer on,
+   basename underlines on hover. */
+.part-path {
+    display: flex;
+    min-width: 0;
+    flex: 0 1 auto;
+    overflow: hidden;
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: none;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.part-path:hover .part-path-base {
+    text-decoration: underline;
+}
+
+.part-path-dir {
+    color: var(--text-muted);
+    white-space: pre;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex: 0 1 auto;
+}
+
+.part-path-base {
+    color: var(--text-primary);
+    white-space: pre;
+    flex: none;
+}
+
+/* Copy-path button: the footer-copy family at header scale -- quiet, lifts on
+   hover, and flashes green ONLY on an acknowledged copy (the check is a real
+   receipt, never a promise). The two glyphs swap on the same .copied state. */
+.part-copy {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    padding: 1px;
+    border: none;
+    background: none;
+    color: inherit;
+    cursor: pointer;
+    border-radius: var(--radius-sm);
+    opacity: 0.5;
+    transition: opacity 0.15s, color 0.15s;
+}
+
+.part-copy-check {
+    display: none;
+}
+
+.part-copy.copied .part-copy-icon {
+    display: none;
+}
+
+.part-copy.copied .part-copy-check {
+    display: inline-block;
+}
+
+.part-meta {
+    margin-left: auto;
+    flex: none;
+    color: var(--text-muted);
+    white-space: nowrap;
+    padding-left: var(--space-md);
+}
+
+/* The ONE inner treatment: an expandable body gets a single recessed fill so
+   its extent is legible inside the block. No border, no radius slab. */
+.tool-file-pre,
+.tool-result-pre {
+    margin: 0;
+    padding: 8px 10px;
+    background: var(--bg-canvas);
+    font-family: var(--font-mono);
+    font-size: 0.905rem;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: var(--text-secondary);
+    max-height: 70vh;
+    overflow-y: auto;
+}
+
+/* Collapsed box bodies (generic result and file parts): clamps to the first
+   lines (the user-prompt fold grammar) instead of vanishing; the foot row
+   opens them. */
+.tool-result-pre.result-folded,
+.tool-file-pre.file-folded {
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    max-height: calc(4 * 1.5em);
+}
+
+/* Quiet envelope line under an args-sourced body (append/overwrite
+   return a size confirmation) and under an all-add diff body; it is meta,
+   so it shows folded or open. */
+.tool-file-meta {
+    margin: 0;
+    padding: 4px 10px 6px;
+    font-family: var(--font-mono);
+    font-size: 0.825rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Error posture: semantic only -- the open body carries the soft error tint
+   and the text names itself in the error color. No extra frame. */
+.tool-result-box.tool-result-error .tool-box-summary {
+    color: var(--error);
+}
+
+.tool-result-box.tool-result-error .tool-result-pre {
+    background: var(--error-soft);
+    color: var(--error);
+}
+
+.tool-raw-toggle {
+    margin-top: 8px;
+    background: none;
+    border: none;
+    padding: 2px 0;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 0.825rem;
+    cursor: pointer;
+}
+
+.tool-raw-toggle:hover {
+    color: var(--text-secondary);
+    text-decoration: underline;
+}
+
+/* The result meta strip: one muted line under the result block in the
+   assistant-footer register (quiet mono, no surface). Curated envelope
+   facts only; a failing fact (nonzero exit) takes the house error tint;
+   the FULL raw envelope stays behind the "raw metadata" disclosure. */
+.tool-result-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: 0 var(--space-lg) var(--space-xs);
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    line-height: 1.4;
+    opacity: 0.75;
+}
+
+.tool-result-meta .tool-meta-fact {
+    white-space: nowrap;
+}
+
+/* A declared path in the strip (workflow `file` / `run_dir`): the same
+   muted fact, clickable (chrome off, hover underline). */
+.tool-result-meta .tool-meta-link {
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: none;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+}
+
+.tool-result-meta .tool-meta-link:hover {
+    color: var(--text-secondary);
+    text-decoration: underline;
+}
+
+.tool-result-meta .tool-meta-err {
+    color: var(--error);
+}
+
+.tool-result-meta .tool-raw-toggle {
+    margin-top: 0;
+}
+
+/* Separator in front of the disclosure: a mid-dot dividing it from the
+   curated facts that precede it. inline-block keeps the button's hover
+   underline from propagating across the dot. */
+.tool-result-meta .tool-raw-toggle::before {
+    content: "·";
+    display: inline-block;
+    margin-right: 8px;
+}
+
+.tool-result-meta .tool-meta-envelope {
+    flex-basis: 100%;
+    margin: 2px 0 0;
+    white-space: pre-wrap;
+    word-break: break-all;
+}
+
+/* DIFF part: the GitHub body -- [old-no][new-no][sign][text]. A whisper of
+   tint spans the FULL row (gutters included), the number columns step
+   near-identically so the rail never breaks (big deltas read as bricks),
+   the line text stays near-default (whole-line tint reads as noise). */
+.tool-diff {
+    margin: var(--space-xs);
+    font-family: var(--font-mono);
+    font-size: 0.905rem;
+    overflow: hidden;
+}
+
+.diff-row {
+    display: flex;
+    /* stretch, NOT flex-start: an empty-side cell (the old number on an add
+       row) is a blockified span with zero content height -- under flex-start
+       it painted only its padding as a little box mid-row, reading as a
+       border between rows. Stretched, its whisper paint covers the row box. */
+    align-items: stretch;
+}
+
+/* The number columns: right-aligned tabular mono, muted, never selectable
+   (copy should copy the code, not the line numbers). An empty side keeps
+   painting its whisper cell -- rail continuity is the point. */
+.diff-ln {
+    flex: none;
+    width: 3.6em;
+    padding: 1px 5px;
+    text-align: right;
+    color: var(--diff-num);
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+}
+
+.diff-sign {
+    flex: none;
+    width: 1.5em;
+    padding: 1px 0 1px 4px;
+    text-align: center;
+    user-select: none;
+}
+
+.diff-text {
+    flex: 1;
+    min-width: 0;
+    padding: 1px 8px 1px 2px;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.diff-add { background: var(--diff-add-fill); }
+.diff-del { background: var(--diff-del-fill); }
+.diff-add .diff-ln { background: var(--diff-add-gutter); }
+.diff-del .diff-ln { background: var(--diff-del-gutter); }
+.diff-ctx .diff-ln { background: var(--diff-ctx-gutter); }
+.diff-add .diff-sign { color: var(--success); }
+.diff-del .diff-sign { color: var(--error); }
+.diff-ctx .diff-text { color: var(--text-muted); }
+
+/* The per-side cap placeholder ("… N more removed"): hunk-header flavor -- it
+   speaks about the diff, not about a line, so it has no sign, no numbers and no
+   semantic hue of its own. */
+.diff-info {
+    background: var(--diff-info-fill);
+    color: var(--diff-info-ink);
+}
+
+.diff-info .diff-text {
+    color: inherit;
+    padding-left: 6px;
+}
+
+.diff-stat-add { color: var(--success); }
+.diff-stat-del { color: var(--error); margin-left: 6px; }
+
+.diff-expand {
+    margin: 6px 8px 8px;
+    /* Icon seat, right-aligned: the maximize glyph carries the affordance,
+       the count lives in the title/aria-label, so the row stays quiet. */
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding: 2px 4px;
+}
+
+.diff-expand:hover {
+    /* the inherited text-toggle underline would draw through the glyph */
+    text-decoration: none;
+}
+
+/* CODE part: the whole command, unfolded, wrapping long lines -- typographic
+   content on the block surface, no frame of its own (the tok-* colors and the
+   mono face are its identity). */
+.tool-code {
+    margin: var(--space-xs) var(--space-lg);
+    padding: 4px 10px;
+    font-family: var(--font-mono);
+    font-size: 0.905rem;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: var(--text-secondary);
+}
+
+/* ── Token vocabulary, BOTH sinks ───────────────────────────────────────────
+   The shared @utils/syntax registry colors two sinks: tool-block.tsx
+   renders `tok-<type>` spans, file-view.tsx `tk tk-<type>` spans. One
+   reading, one hue: each class defined ONCE with both selector forms;
+   unknown types render unstyled, "default" has no rule on purpose. The
+   viewer's deltas are styled in the file-view section below. */
+
+/* Shell: the command word is the structure you scan (green), operators are
+   scaffolding, muted so they never compete with keywords. */
+.tok-command { color: var(--success); }
+.tok-operator, .tk-operator { color: var(--text-muted); }
+
+/* YAML: one hue family per reading -- keys accent (the structure you scan),
+   strings warm, scalar literals (number/boolean/null) one cool family,
+   comments muted italic, anchor/alias/tag the reference hue, doc markers
+   loud (they divide the file). Shell keeps tok-command. */
+.tok-key { color: var(--accent); }
+.tok-string, .tk-string { color: var(--warning); }
+.tok-comment, .tk-comment { color: var(--text-muted); font-style: italic; }
+.tok-number, .tok-boolean, .tok-null,
+.tk-number, .tk-boolean, .tk-null { color: var(--diff-info-ink); }
+.tok-anchor, .tk-anchor { color: var(--success); }
+.tok-alias, .tk-alias { color: var(--success); }
+.tok-tag, .tk-tag { color: var(--error); }
+.tok-marker, .tk-marker { color: var(--text-primary); font-weight: 600; }
+
+/* JSON shares the yaml families (same reading, same hues); operators are
+   the structural scaffolding. */
+
+/* CSS: selectors and declarations' properties take the accent (the
+   scannable structure, like yaml keys); values secondary; literals shared;
+   custom properties the reference hue; at-rules loud (like doc markers). */
+.tok-selector { color: var(--accent); }
+.tok-property { color: var(--accent); }
+.tok-value, .tk-value { color: var(--text-secondary); }
+.tok-color, .tk-color { color: var(--success); }
+.tok-variable, .tk-variable { color: var(--success); }
+.tok-atrule, .tk-atrule { color: var(--text-primary); font-weight: 600; }
+
+/* HTML: tag names ("name", not the yaml tag class) carry the accent as the
+   structure; attributes secondary (present on almost every tag, one notch
+   down); doctype loud; entities the reference hue. */
+.tok-name { color: var(--accent); }
+.tok-attribute, .tk-attribute { color: var(--text-secondary); }
+.tok-entity, .tk-entity { color: var(--success); }
+.tok-doctype, .tk-doctype { color: var(--text-primary); font-weight: 600; }
+
+/* JavaScript/TypeScript (shared vocabulary AND scanner; jsx/tsx ride these).
+   Keywords accent (control flow); types secondary, one notch down; call/
+   declaration names (.tok-fn) the reference hue; templates and regexes the
+   warm family (string-shaped); decorators the reference hue, bolder.
+   Strings, comments, numbers, bools/null and object keys reuse the shared
+   families. */
+.tok-keyword { color: var(--accent); }
+.tok-type, .tk-type { color: var(--text-secondary); }
+.tok-fn, .tk-fn { color: var(--success); }
+.tok-template, .tk-template { color: var(--warning); }
+.tok-regexp, .tk-regexp { color: var(--warning); font-style: italic; }
+.tok-decorator, .tk-decorator { color: var(--success); font-weight: 600; }
+
+/* Markdown: delimiters -- fences AND frontmatter rules -- recede like the
+   terminal's md_fence (frontmatter itself is the yaml class set). Headings
+   accent bold, strong bold only, inline code warm, fenced lines the wash. */
+.tok-heading, .tk-heading { color: var(--accent); font-weight: 600; }
+.tok-fence, .tk-fence { color: var(--text-muted); }
+.tok-code_block, .tk-code_block { color: var(--text-secondary); }
+.tok-strong, .tk-strong { font-weight: 600; }
+.tok-code, .tk-code { color: var(--warning); }
+
+/* TOML/INI (one shared scanner, two dialects): section headers are the loud
+   dividers (like yaml doc markers and css at-rules); the rest reuses the
+   shared families -- dotted keys accent, strings warm, numbers/booleans
+   scalar literals (TOML datetimes ride number), comments muted italic. */
+.tok-section, .tk-section { color: var(--text-primary); font-weight: 600; }
+
+/* XML rides the HTML class set above (one scanner, two dialect configs);
+   processing instructions ride doctype (loud, the file's declarations) and
+   CDATA rides string (raw literal text). No new classes. */
+
+/* Python rides the JavaScript/TypeScript class set above (keywords, calls,
+   decorators, strings, True/False/None as scalar literals, dict keys all
+   match). No new classes. */
+
+/* C rides the JavaScript/TypeScript class set too (standalone scanner,
+   matching readings). One new class: preproc -- the line-leading #
+   directives (#include, #define, #ifdef) are the file's loud declarations,
+   the divider family again. */
+.tok-preproc, .tk-preproc { color: var(--text-primary); font-weight: 600; }
+
+/* Dockerfile reuses the classes above: instruction words keyword, comments
+   muted italic, quoted args warm, $VAR the variable hue; RUN shell bodies
+   ride the wash (no shell-in-RUN parsing -- the documented ceiling). */
+
+/* Go rides the JavaScript/TypeScript set too: all three string forms warm
+   -- raw backtick strings ride string, not template, Go interpolates
+   nothing -- :=/<- operators. Comments muted italic. No new classes. */
+
+/* SQL: keywords accent (case-insensitive), NULL/TRUE/FALSE scalar literals,
+   both quote forms warm (quoted identifiers too -- the MySQL leniency),
+   comments muted italic; the operator accent is the structural ; . , only,
+   so arithmetic and comparison stay prose. No new classes. */
+
+/* Make reuses the classes above: directives keyword, target/variable names
+   the key accent, # comments muted italic (in recipes too -- make strips
+   them there), $(VAR)/$@ the variable hue; recipe shell bodies ride the
+   wash (same ceiling as Dockerfile RUN). No new classes. */
+
+/* PROSE part: a quiet agent-message row with a left icon gutter. */
+.tool-prose {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-sm);
+    padding: 2px var(--space-sm);
+}
+
+.tool-prose-icon {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    padding-top: 4px;
+    color: var(--text-muted);
+}
+
+.tool-prose-chip {
+    font-family: var(--font-mono);
+    font-size: 0.845rem;
+    color: var(--text-muted);
+    padding: 1px 0;
+}
+
+/* Assistant-bubble typography for the sanitizer-backed markdown body. */
+.tool-prose-md {
+    flex: 1;
+    min-width: 0;
+    white-space: normal;
+    font-size: 0.975rem;
+    color: var(--text-primary);
+}
+
+/* ── Thinking Blocks ──────────────────────────────────────────────────────── */
+
+.thinking-block {
+    border-left: 2px solid var(--accent);
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    margin: 4px 0 4px 8px;
+    padding: 8px 14px;
+    font-size: 0.945rem;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    white-space: pre-wrap;
+    word-break: break-word;
+    animation: messageIn 0.25s var(--ease-out) both;
+    line-height: 1.5;
+}
+
+.thinking-block.md-content {
+    white-space: normal;
+}
+
+/* ── Live "Thinking" Row (the chat-log busy tell) ─────────────────────────
+   One quiet line at the bottom of the live log while a model call waits
+   (text, a tool bubble or a SHOWN reasoning block retires it). `order` pins
+   it last in the flex column though later rows land above it in DOM order.
+   The dots change no text (aria-live set once, dots aria-hidden): readers
+   hear "Thinking" once per call. */
+
+.thinking-live {
+    order: 1;
+    align-self: flex-start;
+    display: flex;
+    align-items: baseline;
+    gap: 1px;
+    margin: 4px 0 0 8px;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 0.945rem;
+    animation: messageIn 0.25s var(--ease-out) both;
+}
+
+.thinking-live-dot {
+    animation: thinkingPulse 1.2s var(--ease-out) infinite;
+}
+
+/* Staggered: the three dots read as a sequence travelling right, not a blink. */
+.thinking-live-dot:nth-child(2) {
+    animation-delay: 0.18s;
+}
+
+.thinking-live-dot:nth-child(3) {
+    animation-delay: 0.36s;
+}
+
+@keyframes thinkingPulse {
+    0%,
+    60%,
+    100% {
+        opacity: 0.2;
+    }
+    30% {
+        opacity: 1;
+    }
+}
+
+/* ── Special Message Types ────────────────────────────────────────────────── */
+
+/* Centered system rows (compact notice, slash-command echo, task progress,
+   compaction summary): hug the middle, never outstretch the list. */
+.message.compacting,
+.message.command-result,
+.message.task-progress,
+.message.compaction-result {
+    align-self: center;
+    max-width: 100%;
+}
+
+.message.compacting .bubble {
+    background: var(--accent-soft);
+    /* Theme-aware tint: color-mix over the active palette's --accent. */
+    border: 1px solid color-mix(in srgb, var(--accent) 15%, transparent);
+    color: var(--accent);
+    font-size: 0.945rem;
+    font-weight: 500;
+    text-align: center;
+    padding: 6px 16px;
+    border-radius: var(--radius-full);
+    display: inline-block;
+}
+
+.message.command-result .bubble {
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    font-size: 0.945rem;
+    font-family: var(--font-mono);
+    padding: 6px 14px;
+    border-radius: var(--radius-sm);
+    display: inline-block;
+}
+
+.message.system-message {
+    align-self: center;
+    max-width: 100%;
+    animation: none;
+}
+
+.message.system-message .bubble {
+    background: color-mix(in srgb, var(--accent) 15%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+    color: var(--accent);
+    font-size: 0.975rem;
+    padding: 8px 16px;
+    border-radius: var(--radius-full);
+    display: inline-block;
+}
+
+.message.system-message .message-role {
+    display: none;
+}
+
+.attachment-box {
+    background: var(--bg-surface-2);
+    /* The box owns a dark surface inside a parent whose ink may be
+       inverse-oriented (the user bubble's --accent-ink): inheriting it put
+       near-black ink on near-black. The surface carries its own ink. */
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: var(--radius, 8px);
+    padding: 4px 2px;
+    margin: 1px;
+    font-size: 0.975rem;
+}
+
+.attachment-box summary {
+    cursor: pointer;
+    color: var(--accent);
+    padding: 0 4px;
+}
+
+.attachment-box .attachment-content {
+    margin: 8px 0 4px;
+    padding: 8px;
+    background: var(--bg-surface-1);
+    border-radius: 4px;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    height: 40vh;
+    overflow-y: auto;
+    resize: vertical;
+}
+
+.message.question {
+    align-self: flex-start;
+}
+
+.message.question .bubble {
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border);
+}
+
+.message.question .bubble strong {
+    color: var(--accent);
+    display: block;
+    margin-bottom: 6px;
+    font-size: 0.975rem;
+}
+
+.message.question .question-card {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin-top: 4px;
+}
+
+.message.question .q-item {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.message.question .q-prompt {
+    font-weight: 600;
+    font-size: 1.025rem;
+}
+
+.message.question .q-options {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.message.question .q-option {
+    background: var(--bg-surface-1);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: var(--radius-full);
+    padding: 3px 12px;
+    font-size: 0.945rem;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+}
+
+.message.question .q-option:hover:not(:disabled) {
+    border-color: var(--accent);
+}
+
+.message.question .q-option.selected {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+}
+
+.message.question .q-text {
+    background: var(--bg-surface-1);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: var(--radius);
+    padding: 4px 10px;
+    font-size: 0.975rem;
+    min-width: 180px;
+}
+
+.message.question .q-error {
+    color: var(--danger);
+    font-size: 0.905rem;
+    min-height: 0.9em;
+}
+
+.message.question .q-submit {
+    align-self: flex-start;
+    background: var(--accent);
+    color: #fff;
+    border: none;
+    border-radius: var(--radius);
+    padding: 6px 16px;
+    font-size: 0.975rem;
+    cursor: pointer;
+}
+
+.message.question .q-submit:hover:not(:disabled) {
+    filter: brightness(1.1);
+}
+
+.message.question .q-option:disabled,
+.message.question .q-text:disabled,
+.message.question .q-submit:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+
+.message.question .q-answers {
+    font-size: 0.945rem;
+    color: var(--text-secondary);
+    border-top: 1px solid var(--border);
+    padding-top: 8px;
+}
+
+.message.task-progress .bubble {
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    font-size: 0.925rem;
+    padding: 4px 14px;
+    border-radius: var(--radius-full);
+    display: inline-block;
+}
+
+.message.compaction-result .bubble {
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    font-size: 0.925rem;
+    padding: 6px 14px;
+    border-radius: var(--radius-sm);
+    display: inline-block;
+}
+
+.message.error {
+    align-self: flex-start;
+}
+
+.message.error .bubble {
+    background: var(--error-soft);
+    border: 1px solid rgba(248, 113, 113, 0.2);
+    color: var(--error);
+}
+
+/* Honest failed-subagent-attach card: a NEUTRAL notice, not an error row --
+   the worker may be fine, only the live tail is unreachable. Two real
+   actions, never a dead end. */
+.message.attach-fallback .bubble {
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border);
+    color: var(--text-primary);
+}
+
+.attach-fallback-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.attach-fallback-btn {
+    background: none;
+    border: 1px solid var(--border);
+    color: inherit;
+    border-radius: var(--radius-sm);
+    padding: 4px 12px;
+    font-size: 0.85rem;
+    cursor: pointer;
+}
+
+.attach-fallback-btn:hover {
+    border-color: var(--warning);
+}
+
+/* Client/daemon build-skew strip (ui/build-info.ts): warning chrome, one
+   sentence, and a real close glyph (a button, focusable like every close
+   affordance since the a11y batch). */
+.version-skew-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex: 0 0 auto;
+    padding: 6px 14px;
+    background: rgba(251, 191, 36, 0.1);
+    border-bottom: 1px solid rgba(251, 191, 36, 0.3);
+    color: var(--warning);
+    font-size: 0.85rem;
+}
+
+.version-skew-banner button {
+    background: none;
+    border: none;
+    color: var(--warning);
+    cursor: pointer;
+    font-size: 1.025rem;
+    line-height: 1;
+    padding: 0 2px;
+    opacity: 0.7;
+    transition: opacity 0.15s;
+}
+
+.version-skew-banner button:hover {
+    opacity: 1;
+}
+

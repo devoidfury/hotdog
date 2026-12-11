@@ -223,6 +223,12 @@ interface WorkbenchPanelProps {
   /** Double-click on a PREVIEW tab: promote it (see promoteTab). Only
    *  preview tabs ever fire it; absent = no promote gesture. */
   onPromoteTab?: (id: string) => void;
+  /** Right-click (and Menu / Shift+F10) on a FILE tab: the app arms the
+   *  shared row ContextMenu (files/files.ts onWorkbenchTabMenu). The sticky
+   *  "files" seat never raises one -- it is config, not content, and its own
+   *  rows carry the tree menu. Optional wire like the rest: an unwired strip
+   *  carries no menu at all. */
+  onTabContextMenu?: (e: MouseEvent | KeyboardEvent, tab: WorkbenchTab, tabEl: HTMLElement) => void;
   /** Drag-reorder: drop the dragged tab onto the target tab's slot (see
    *  moveTab). Optional wire: no handler = nothing is draggable (a strip
    *  that cannot honor the gesture never offers it). */
@@ -330,9 +336,23 @@ function tabsRef(el: DomElement | null): void {
  * Manual-activation tab grammar: arrows (and Home/End) move FOCUS among the
  * tab buttons -- roving tabindex travels with it -- and Enter or a click
  * activates. The close buttons are plain tab stops outside that ring.
+ * Menu / Shift+F10 raises the tab's context menu instead (the tree row
+ * idiom, see tree.tsx rowEvents); `undefined` = this tab carries no menu.
  */
-function onTabKeydown(e: KeyboardEvent, tabs: WorkbenchTab[], index: number, activate: (id: string) => void): void {
+function onTabKeydown(
+  e: KeyboardEvent,
+  tabs: WorkbenchTab[],
+  index: number,
+  activate: (id: string) => void,
+  onTabContextMenu?: WorkbenchPanelProps["onTabContextMenu"],
+): void {
   const btn = e.currentTarget as HTMLElement | null;
+  if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+    if (!onTabContextMenu || !btn) return;
+    e.preventDefault();
+    onTabContextMenu(e, tabs[index]!, btn);
+    return;
+  }
   // button -> .workbench-tab wrapper -> #workbench-tabs tablist. children is
   // elements-only in both the browser and the test DOM, so wrappers index
   // exactly like the tab array.
@@ -498,6 +518,9 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
             // The anchor rule (see the header): only file tabs drag, and an
             // unwired strip drags nothing at all.
             const droppable = !isFiles && p.onReorder !== undefined;
+            // The menu rule: the files seat is config, not content, so it
+            // never raises one (its rows carry the tree menu).
+            const menu = isFiles ? undefined : p.onTabContextMenu;
             return (
             <div
               key={t.id}
@@ -567,7 +590,15 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
                 onDblclick={
                   t.preview === true && p.onPromoteTab ? () => p.onPromoteTab!(t.id) : undefined
                 }
-                onKeydown={(e: KeyboardEvent) => onTabKeydown(e, stripTabs, i, activate)}
+                onContextmenu={
+                  menu
+                    ? (e: MouseEvent) => {
+                        e.preventDefault();
+                        menu(e, t, e.currentTarget as unknown as HTMLElement);
+                      }
+                    : undefined
+                }
+                onKeydown={(e: KeyboardEvent) => onTabKeydown(e, stripTabs, i, activate, menu)}
               >
                 {isFiles ? <IconTreeRoot /> : tone ? (
                   <span className={`ws-tone-${tone}`}>{t.label}</span>

@@ -39,6 +39,8 @@ import {
   workbenchStore,
 } from "@extensions/webui/ui/files/workbench.tsx";
 import { STASH_KEY_PREFIX, STASH_TAB_ID_KEY } from "@extensions/webui/ui/files/editor/editor-stash.ts";
+import { bufferFromContent } from "@extensions/webui/ui/files/editor/editor-buffer.ts";
+import { editorSessionsAtom } from "@extensions/webui/ui/files/files.ts";
 
 const SID = "s-ui-0001";
 const L1 = "l-ui-0001";
@@ -8801,6 +8803,155 @@ describe("workbench file-tree row menu (write ops)", () => {
     expect(anchor.href).toContain("token=");
     expect(anchor.download).toBe("run.sh");
     expect(sent("deletePath")).toHaveLength(0); // a download touches no other wire
+  });
+});
+
+// ── Workbench TAB context menu (real app wiring) ────────────────────────────
+// The strip's right-click raises the SAME overlay the tree rows raise (one
+// contextMenuAtom, one ContextMenu component, one dismiss): the tab's action
+// set is Close over the tree's FILE grammar, because a file tab's id IS the
+// path. Left-click and double-click stay the strip's own (pinned in
+// workbench.test.tsx / workbench-preview.test.tsx) and this section proves
+// the menu never touches them.
+
+describe("workbench tab context menu (real app wiring)", () => {
+  const FILE_TAB = "/rootA/run.sh";
+  const tabIds = (): string[] => workbenchStore.get().tabs.map((t) => t.id);
+  const closeTabs = async (): Promise<void> => {
+    for (const t of [...workbenchStore.get().tabs]) workbenchStore.close(t.id);
+    await tick();
+  };
+
+  /** The strip open with one FILE tab (the tree's roots are irrelevant here:
+   *  a tab is right-clicked by its own seat, not through a row). */
+  async function openFileTab(path = FILE_TAB): Promise<HTMLElement> {
+    await attach();
+    if (!document.querySelector("#workbench-panel")) {
+      el("#workbench-toggle").click();
+      await tick();
+    }
+    await closeTabs();
+    workbenchStore.open({ id: path, kind: "file", label: path.split("/").pop()!, dirty: false });
+    await tick();
+    return (els(".workbench-tab-label").find((b) => b.getAttribute("id") === `wtab-${path}`) as HTMLElement)!;
+  }
+
+  const menuLabels = (): (string | null)[] => els(".context-menu-item").map((b) => b.textContent);
+
+  async function tabMenu(btn: HTMLElement): Promise<void> {
+    btn.dispatchEvent({ type: "contextmenu", currentTarget: btn, clientX: 40, clientY: 40 } as unknown as Event);
+    await tick();
+  }
+
+  async function pickMenuItem(label: string): Promise<void> {
+    els(".context-menu-item").find((b) => b.textContent === label)!.click();
+    await tick();
+  }
+
+  afterEach(async () => {
+    await closeTabs();
+    editorSessionsAtom({});
+    confirmAnswer = true;
+    confirmSeen = [];
+    promptAnswer = "renamed";
+  });
+
+  it("right-click: Close leads, then the tree's FILE grammar; Delete wears the danger paint", async () => {
+    const btn = await openFileTab();
+    await tabMenu(btn);
+    expect(menuLabels()).toEqual(["Close", "Rename", "Download", "Copy path", "Delete"]);
+    expect(els(".context-menu-item").map((b) => b.classList.contains("context-menu-item-danger"))).toEqual([
+      false,
+      false,
+      false,
+      false,
+      true,
+    ]);
+    // Escape dismisses through the shared overlay (the tree's own door).
+    key(el(".context-menu"), "Escape");
+    await tick();
+    expect(document.querySelector(".context-menu")).toBeNull();
+  });
+
+  it("Menu and Shift+F10 are the keyboard twins; a stranger key raises nothing", async () => {
+    const btn = await openFileTab();
+    key(btn, "ContextMenu");
+    await tick();
+    expect(menuLabels()).toEqual(["Close", "Rename", "Download", "Copy path", "Delete"]);
+    key(el(".context-menu"), "Escape");
+    await tick();
+    key(btn, "F10", { shiftKey: true });
+    await tick();
+    expect(els(".context-menu-item")).toHaveLength(5);
+    key(el(".context-menu"), "Escape");
+    await tick();
+    key(btn, "x");
+    await tick();
+    expect(document.querySelector(".context-menu")).toBeNull();
+  });
+
+  it("the sticky Files seat raises NO menu (config, not content)", async () => {
+    await openFileTab();
+    workbenchStore.open({ id: "files", kind: "files", label: "Files", dirty: false });
+    await tick();
+    const seat = els(".workbench-tab-label").find((b) => b.getAttribute("id") === "wtab-files") as HTMLElement;
+    await tabMenu(seat);
+    expect(document.querySelector(".context-menu")).toBeNull();
+  });
+
+  it("Close is the strip's gated close: a clean tab dies, a dirty one asks first", async () => {
+    const btn = await openFileTab();
+    await tabMenu(btn);
+    await pickMenuItem("Close");
+    expect(tabIds()).not.toContain(FILE_TAB);
+    expect(confirmSeen).toEqual([]); // nothing unsaved: no door
+
+    await openFileTab();
+    const buffer = bufferFromContent("echo hi\n");
+    editorSessionsAtom({ [FILE_TAB]: { path: FILE_TAB, buffer: { ...buffer, dirty: true }, baseMtimeMs: 1, saving: false } });
+    await tick();
+    confirmAnswer = false;
+    await tabMenu(els(".workbench-tab-label").find((b) => b.getAttribute("id") === `wtab-${FILE_TAB}`) as HTMLElement);
+    await pickMenuItem("Close");
+    expect(confirmSeen.join()).toContain("unsaved changes");
+    expect(tabIds()).toContain(FILE_TAB); // refused: the tab lives
+    confirmAnswer = true;
+    await tabMenu(els(".workbench-tab-label").find((b) => b.getAttribute("id") === `wtab-${FILE_TAB}`) as HTMLElement);
+    await pickMenuItem("Close");
+    expect(tabIds()).not.toContain(FILE_TAB);
+  });
+
+  it("the file actions ride the tree's ops on the TAB's path (rename retargets the tab in place)", async () => {
+    await openFileTab();
+    clearSent();
+    promptAnswer = "start.sh";
+    await tabMenu(els(".workbench-tab-label").find((b) => b.getAttribute("id") === `wtab-${FILE_TAB}`) as HTMLElement);
+    await pickMenuItem("Rename");
+    const frame = sent<{ requestId: number; oldPath: string; newPath: string }>("renamePath").pop()!;
+    expect(frame.oldPath).toBe(FILE_TAB);
+    expect(frame.newPath).toBe("/rootA/start.sh");
+    clearSent();
+    ws.fireMessage({ type: "fileOpResult", requestId: frame.requestId, path: "/rootA/start.sh" });
+    await tick();
+    expect(tabIds()).toEqual(["/rootA/start.sh"]); // MOVED in place: same seat, new identity
+  });
+
+  it("Copy path puts the tab's absolute path on the clipboard seam", async () => {
+    await openFileTab();
+    const copied: string[] = [];
+    const prevNav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { clipboard: { writeText: async (t: string) => { copied.push(t); } } },
+    });
+    try {
+      await tabMenu(els(".workbench-tab-label").find((b) => b.getAttribute("id") === `wtab-${FILE_TAB}`) as HTMLElement);
+      await pickMenuItem("Copy path");
+      expect(copied).toEqual([FILE_TAB]);
+    } finally {
+      if (prevNav) Object.defineProperty(globalThis, "navigator", prevNav);
+      else delete (globalThis as Record<string, unknown>).navigator;
+    }
   });
 });
 

@@ -171,6 +171,7 @@ import {
   onOpenFilePath,
   onPreviewFilePath,
   onFilePathMenu,
+  onWorkbenchTabMenu,
   onTreeUploadPicked,
   treeUploadRef,
   fileImageUrl,
@@ -1367,6 +1368,7 @@ function App() {
           onActivate={(id) => onActivateWorkbenchTab(id)}
           onCloseTab={(id) => onCloseWorkbenchTab(id)}
           onPromoteTab={(id) => workbenchStore.promote(id)}
+          onTabContextMenu={onWorkbenchTabMenu}
           onReorder={(dragId: string, targetId: string) => workbenchStore.move(dragId, targetId)}
           onResizeStart={workbenchPanel.onPointerDown}
           onResizeMove={workbenchPanel.onPointerMove}

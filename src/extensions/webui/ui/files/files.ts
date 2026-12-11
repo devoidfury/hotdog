@@ -30,6 +30,7 @@ import {
   type ReadFileResultWire,
 } from "@extensions/websocket/protocol.ts";
 import { workbenchStore } from "./workbench.tsx";
+import type { WorkbenchTab } from "./workbench-state.ts";
 import {
   emptyFileTree,
   openFileTree,
@@ -916,6 +917,38 @@ export function onFilePathMenu(
   }));
   contextMenuAtom({ x, y, items });
   armContextMenu(rowEl);
+}
+
+/** Workbench TAB menu: the tree's FILE grammar (a tab id IS the path, so
+ *  rename/download/copy-path/delete are the very same ops) behind one
+ *  tab-level action -- Close, which carries the editor's discard gate exactly
+ *  like the strip's × button. Nothing close-others/close-all: the codebase
+ *  has no such convention and an invented item is a dead end. */
+export function onWorkbenchTabMenu(
+  e: MouseEvent | KeyboardEvent,
+  tab: WorkbenchTab,
+  tabEl: HTMLElement,
+): void {
+  const { x, y } = rowMenuPoint(e, tabEl);
+  const items: ContextMenuItem[] = [
+    {
+      label: "Close",
+      onSelect: () => {
+        dismissContextMenu();
+        onCloseWorkbenchTab(tab.id);
+      },
+    },
+    ...fileTreeMenuPlan("file").map((plan) => ({
+      label: plan.label,
+      ...(plan.danger ? { danger: true } : {}),
+      onSelect: () => {
+        dismissContextMenu();
+        runFileTreeMenuAction(plan.id, tab.id, "file");
+      },
+    })),
+  ];
+  contextMenuAtom({ x, y, items });
+  armContextMenu(tabEl);
 }
 
 /** The app's onSessionCreated wires this the moment the wire is alive.

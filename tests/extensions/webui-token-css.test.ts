@@ -19,15 +19,11 @@
 // the pin and the CSS in the same change.
 
 import { describe, it, expect } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readWebuiStyles } from "./webui-styles.ts";
 import { getTokenizer } from "@utils/syntax/index.ts";
 import { hasFrontmatter, tokenizeMarkdownDoc } from "@utils/syntax/markdown.ts";
 
-const CSS = readFileSync(
-  join(import.meta.dir, "../../src/extensions/webui/ui/styles.css"),
-  "utf8",
-);
+const CSS = readWebuiStyles();
 
 function hasRule(cls: string): boolean {
   // Selector-list aware: the class may sit anywhere in a list (`.tok-x, .tk-x {`).

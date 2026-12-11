@@ -1,0 +1,51 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   END RESPONSIVE COLLAPSE
+   ───────────────────────────────────────────────────────────────────────────
+   Deliberately at the FOOT of the sheet: the collapse rules must win over
+   every base rule above (cascade order is their whole mechanism), and the
+   structural test helpers read FIRST-MATCH selector bodies -- a collapse
+   body must never shadow a base body.
+
+   Foot bars (container = .editor / .file-view) collapse light to heavy:
+   optional toggles, the syntax chooser, the caret readout. The status
+   segment (save state) is NEVER hidden; Save stays reachable at any width.
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+@container (max-width: 440px) {
+    .file-view-bar .editor-ws-btn,
+    .file-view-bar .file-view-ws,
+    .file-view-bar .file-bar-reload {
+        display: none;
+    }
+}
+
+@container (max-width: 340px) {
+    .file-view-bar .file-view-lang {
+        display: none;
+    }
+}
+
+@container (max-width: 250px) {
+    .file-view-bar .editor-goto-btn {
+        display: none;
+    }
+}
+
+/* Composer phone tiers: the row gives up its OPTIONAL segments before it
+   becomes a garbled pile -- the mic first (its "● Recording" text is the
+   widest transient), then the profile and reasoning pills. Survivors at
+   the floor: attach, the model pill (value ellipsizes through
+   .combobox-value), Stop/Send -- the message path itself never collapses. */
+@media (max-width: 480px) {
+    .composer-actions .mic-btn {
+        display: none;
+    }
+}
+
+@media (max-width: 400px) {
+    .composer-actions .reasoning-selector,
+    .composer-actions .profile-selector {
+        display: none;
+    }
+}
+

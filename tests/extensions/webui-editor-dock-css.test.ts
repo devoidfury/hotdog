@@ -18,13 +18,9 @@
 //    longer needs its own wrap.
 
 import { describe, it, expect } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readWebuiStyles } from "./webui-styles.ts";
 
-const CSS = readFileSync(
-  join(import.meta.dir, "../../src/extensions/webui/ui/styles.css"),
-  "utf8",
-);
+const CSS = readWebuiStyles();
 
 /** The body of the rule whose selector line is exactly `sel {` (any indent,
  *  first match). Indent-tolerant: the editor-mode rules ride an @media. */

@@ -1,0 +1,22 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   SPINNER (shared: composer .cancel-btn and the sidebar's Stop button)
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* currentColor-tracked ring so it survives the button's hover flip
+   (--error on soft -> --accent-ink on error) without a second rule. */
+.spinner {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    border: 2px solid color-mix(in srgb, currentColor 30%, transparent);
+    border-top-color: currentColor;
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+

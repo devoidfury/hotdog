@@ -8,6 +8,7 @@
 import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { readWebuiStyles } from "./webui-styles.ts";
 import {
   DEFAULT_THEME_ID,
   EDITABLE_TOKENS,
@@ -219,10 +220,7 @@ describe("registry", () => {
   it("every registry entry renders once a block ships for it (data-driven check)", () => {
     // The recipe promises one CSS block per id; drive that off the registry
     // itself so a new entry without a block fails here, not on a blank tab.
-    const css = readFileSync(
-      join(import.meta.dir, "../../src/extensions/webui/ui/styles.css"),
-      "utf8",
-    );
+    const css = readWebuiStyles();
     for (const theme of THEME_REGISTRY) {
       if (theme.id === DEFAULT_THEME_ID) continue; // bare :root, no attribute
       expect(css).toContain(`:root[data-theme="${theme.id}"]`);
@@ -505,10 +503,7 @@ describe("pre-paint theme bootstrap (zero-flash)", () => {
 });
 
 describe("styles.css token split", () => {
-  const css = readFileSync(
-    join(import.meta.dir, "../../src/extensions/webui/ui/styles.css"),
-    "utf8",
-  );
+  const css = readWebuiStyles();
   const ruleRange = (open: string): [number, number] => {
     const start = css.indexOf(open);
     if (start < 0) throw new Error(`missing rule: ${open}`);
@@ -567,10 +562,7 @@ describe("editor selection wash", () => {
   // --accent-soft wash measured +5.1 (purple) to +8.7 (hotdog) -- below all
   // three, which is the report this pins.
 
-  const css = readFileSync(
-    join(import.meta.dir, "../../src/extensions/webui/ui/styles.css"),
-    "utf8",
-  );
+  const css = readWebuiStyles();
   const rgb = (h: string): number[] => {
     const n = parseInt(h.slice(1), 16);
     return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];

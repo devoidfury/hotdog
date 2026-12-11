@@ -40,7 +40,7 @@
 }
 
 /* Assistant messages (live and replay) render unadorned -- no .bubble --
-   so carry the word-break guard .bubble used to provide. */
+   so they carry the word-break guard themselves. */
 .message.assistant .content {
     overflow-wrap: break-word;
     word-break: break-word;

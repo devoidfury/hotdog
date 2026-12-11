@@ -1,0 +1,178 @@
+/* ── Theme palettes ─────────────────────────────────────────────────────────
+   RECIPE. A built-in theme is EXACTLY two things:
+   1. one `:root[data-theme="<id>"]` block here defining the per-theme color
+      set (--bg-canvas/surface-1..4/hover/active, --text-primary/secondary/
+      muted, --accent + accent-ink + hover/active/soft/glow, --border/
+      --border-strong, --success/--warning/--error) and nothing else:
+      unlisted tokens fall back to the bare :root; the status -soft washes,
+      --border-focus/--shadow-glow follow their base var, never restate it;
+   2. one {id, label, colors} entry in THEME_REGISTRY in ui/theme-pref.ts
+      (first = default, rendered from the bare :root with NO attribute),
+      whose `colors` mirror the block's 17 editable tokens VERBATIM -- the
+      theme editor's swatches render from the mirror, and the CSS-sync test
+      in webui-theme-pref.test.ts fails if the two drift.
+   CUSTOM themes (saved in the theme editor) never touch this file: they
+   live in localStorage and apply as data-theme + inline custom properties
+   on <html> (inline wins over every block here; the index.html pre-paint
+   script mirrors that write).
+   ACCENT: a good dark-base accent sits around L50-70. A dark accent fails
+   as a line/border color (#704920 measured ~2.4:1 vs the bg). A BRIGHT
+   accent must flip --accent-ink to dark ink (hotdog: #161312) so
+   filled-button text stays readable; darker keeps #ffffff. The editor
+   applies that rule automatically for customs (inkForAccent, by relative
+   luminance; the ink row stays user-editable). */
+
+:root[data-theme="purple"] {
+    /* Darker accent: keeps #ffffff ink on filled buttons (guidance above). */
+
+    /* Background layers */
+    --bg-canvas: #0d0d0f;
+    --bg-surface-1: #121216;
+    --bg-surface-2: #18181e;
+    --bg-surface-3: #1e1e26;
+    --bg-surface-4: #262630;
+    --bg-hover: #2a2a36;
+    --bg-active: #32323f;
+
+    /* Text */
+    --text-primary: #e8e8ed;
+    --text-secondary: #9a9ab0;
+    --text-muted: #a9a9a9;
+    --accent-ink: #ffffff;
+
+    /* Accent — refined purple */
+    --accent: #7c5cff;
+    --accent-hover: #6b4de0;
+    --accent-active: #5a3dc4;
+    --accent-soft: rgba(124, 92, 255, 0.12);
+    --accent-glow: rgba(124, 92, 255, 0.25);
+
+    /* Borders */
+    --border: #2a2a38;
+    --border-strong: #36364a;
+
+    /* Status -- same hues as the default palette here; a themed fork may
+       retune them. The -soft washes inherit from the bare :root. */
+    --success: #34d399;
+    --warning: #fbbf24;
+    --error: #f87171;
+}
+
+:root[data-theme="solarized-dark"] {
+    /* Solarized dark (base03 canvas). Filled buttons keep base03 ink: the
+       blue accent caps at 4.08:1 with base03 (white would only reach 3.68),
+       so this built-in deviates from the luminance heuristic on purpose. */
+
+    /* Background layers -- base03 canvas, then a ramp toward base01 (which
+       stays reserved for the borders). Rungs 1..4 and the hover/active fills
+       run under the canonical ramp: the grey inks rode those bright blues
+       washed out, and the chat pane rides surface-1. */
+    --bg-canvas: #002b36;
+    --bg-surface-1: #05333e;
+    --bg-surface-2: #0d3944;
+    --bg-surface-3: #14414b;
+    --bg-surface-4: #1b4953;
+    --bg-hover: #23515b;
+    --bg-active: #2c5963;
+
+    /* Text -- base1 primary; secondary/muted lifted off base0/base00 for contrast. */
+    --text-primary: #93a1a1;
+    --text-secondary: #8b9d9e;
+    --text-muted: #7b8f91;
+    --accent-ink: #002b36;
+
+    /* Accent — solarized blue; hover/active scale the base toward black
+       (~0.86 / ~0.72). */
+    --accent: #268bd2;
+    --accent-hover: #2178b5;
+    --accent-active: #1b6497;
+    --accent-soft: rgba(38, 139, 210, 0.12);
+    --accent-glow: rgba(38, 139, 210, 0.25);
+
+    /* Borders -- base01: the 0.8-scaled hairline, full base01 for strong. */
+    --border: #46585e;
+    --border-strong: #586e75;
+
+    /* Status -- canonical solarized hues (green/yellow read 4.6-4.7:1 on the
+       canvas, red 3.25 on the dark base, like upstream). A retuned base must
+       restate its -soft wash; the bare :root wash is the hotdog hue. */
+    --success: #859900;
+    --success-soft: rgba(133, 153, 0, 0.12);
+    --warning: #b58900;
+    --error: #dc322f;
+    --error-soft: rgba(220, 50, 47, 0.12);
+}
+
+:root[data-theme="solarized-light"] {
+    /* Solarized light (base3 canvas). Blue fails the ink rule on the light
+       bases (best ink only 3.53:1, and it sits at the 3.0 edge vs surface-1),
+       so the accent is solarized orange: white ink 4.61:1, 3.76:1 vs
+       surface-1, 4.27:1 vs canvas. */
+
+    /* Background layers -- base2 first lift, then a 1/8..5/8 ramp toward
+       base01, stopping clear of the text inks. */
+    --bg-canvas: #fdf6e3;
+    --bg-surface-1: #eee8d5;
+    --bg-surface-2: #dbd9c9;
+    --bg-surface-3: #c9cabd;
+    --bg-surface-4: #b6bab1;
+    --bg-hover: #a3aba5;
+    --bg-active: #909c99;
+
+    /* Text -- base02 primary; secondary/muted pushed from base01/base00
+       toward base02 (base01 reached only 3.8:1 on the sidebar surface). */
+    --text-primary: #073642;
+    --text-secondary: #445a61;
+    --text-muted: #52666d;
+    --accent-ink: #ffffff;
+
+    /* Accent — solarized orange; hover/active scale toward black. */
+    --accent: #cb4b16;
+    --accent-hover: #af4113;
+    --accent-active: #923610;
+    --accent-soft: rgba(203, 75, 22, 0.12);
+    --accent-glow: rgba(203, 75, 22, 0.25);
+
+    /* Borders -- base1 hairline, base01 for strong. */
+    --border: #93a1a1;
+    --border-strong: #586e75;
+
+    /* Status -- solarized hues shared with the dark fork (red 4.29:1 on
+       canvas; yellow is the canonical light pair), except green: retuned to
+       #26a269, following the chip/icon idiom at ~3:1 like the canonical hue.
+       Restated -soft washes, as above. */
+    --success: #26a269;
+    --success-soft: rgba(38, 162, 105, 0.12);
+    --warning: #b58900;
+    --error: #dc322f;
+    --error-soft: rgba(220, 50, 47, 0.12);
+}
+
+html,
+body {
+    height: 100%;
+    font-family: var(--font-sans);
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    font-size: 16px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow: hidden;
+}
+
+/* Screen-reader-only content: present to assistive tech, invisible on screen.
+   clip (not display:none/visibility:hidden, which readers skip). */
+.visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+}
+

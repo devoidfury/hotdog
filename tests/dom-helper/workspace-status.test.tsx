@@ -27,7 +27,7 @@ import { createChat, type ChatController } from "@extensions/webui/ui/chat/chat.
 import { setToken } from "@extensions/webui/ui/session.ts";
 import { FakeWebSocket, useFakeWebSocket } from "../dom-helper/index.ts";
 import { mount, type DomNode, type Mounted } from "@utils/jsx";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 
 const noop = (): void => {};
 
@@ -674,6 +674,11 @@ describe("tab tones", () => {
 // ── The core bundle never names the provider ─────────────────────────────
 
 describe("vocabulary hygiene", () => {
+  // The stylesheet split: rules live in ui/styles/*.css behind the
+  // styles.css entry -- the pin scans the rule files, not the index.
+  const cssFiles = readdirSync("src/extensions/webui/ui/styles")
+    .filter((f) => f.endsWith(".css"))
+    .map((f) => `src/extensions/webui/ui/styles/${f}`);
   const files = [
     "src/extensions/webui/ui/files/status.ts",
     "src/extensions/webui/ui/files/tree.tsx",
@@ -681,7 +686,7 @@ describe("vocabulary hygiene", () => {
     "src/extensions/webui/ui/files/files.ts",
     "src/extensions/webui/ui/chat/chat.ts",
     "src/extensions/webui/ui/chat/chat-messages.ts",
-    "src/extensions/webui/ui/styles.css",
+    ...cssFiles,
   ];
   for (const file of files) {
     it(`${file} names no provider and carries no provider-named class`, () => {

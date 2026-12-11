@@ -1,0 +1,387 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   INPUT AREA
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+.input-area {
+    display: flex;
+    /* Floating composer: .input-area and .chat-form carry no fill and no
+       box -- the field sits directly on the pane's --bg-surface-1, which is
+       what #message-list already renders on. Position is the scrim anchor. */
+    position: relative;
+    padding: 16px 20px;
+    gap: 10px;
+    flex-shrink: 0;
+}
+
+/* Transcript seam. The bottom area is a flex sibling of #message-list (its
+   own scroll box), so text never scrolls under the field, but without the
+   slab the last lines would stop dead at the composer edge. A
+   pointer-transparent gradient scrim hangs above the seam so rows fade into
+   the pane background -- depth, never a collision (under .completion-menu). */
+.input-area::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 100%;
+    height: 8px;
+    background: linear-gradient(to bottom, transparent, var(--bg-surface-1));
+    pointer-events: none;
+}
+
+/* Jump-to-end (message-list's jumpHost button): hangs over the seam's right
+   edge (same bottom: calc(100% + 6px) anchor as .completion-menu).
+   z-index 10: over the scrim, under the completion popup (20). */
+.jump-to-bottom {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    right: 30px;
+    z-index: 10;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 5px 0 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-full);
+    background: var(--bg-surface-4);
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+}
+
+.jump-to-bottom:hover {
+    border-color: var(--accent);
+    background: var(--bg-hover);
+}
+
+.jump-to-bottom:active {
+    background: var(--bg-active);
+}
+
+/* Author display beats the UA [hidden] rule, so the hide is spelled out
+   (the manager toggles the .hidden property, reflecting to the attribute). */
+.jump-to-bottom[hidden] {
+    display: none;
+}
+
+.chat-form {
+    position: relative;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    /* Transparent layout box; the 1px border keeps its WIDTH
+       color-invisible at rest so the drag-over posture swaps in without
+       shifting anything (the composer blend idiom). */
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: var(--radius-lg);
+    padding: 12px 14px 10px;
+    transition:
+        border-color 0.2s,
+        box-shadow 0.2s;
+}
+
+/* File drag hovering the composer (onComposerDragenter in app.tsx): the
+   ONLY resting border the form wears, and it appears with the drag. */
+.chat-form.drag-over {
+    border-style: dashed;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.chat-input {
+    width: 100%;
+    padding: 2px 4px;
+    /* Borderless/transparent field on the page background. The hairline
+       under it is the quietest honest posture carrier: "there is a field
+       here" at rest without a box, and it is what focus recolors. */
+    border: none;
+    border-bottom: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 1.045rem;
+    font-family: var(--font-sans);
+    outline: none;
+    resize: none;
+    min-height: 22px;
+    max-height: 160px;
+    line-height: 1.5;
+    transition: border-color 0.2s;
+}
+
+.chat-input:focus {
+    border-bottom-color: var(--accent);
+}
+
+.chat-input::placeholder {
+    color: var(--text-muted);
+}
+
+/* Tab-completion popup: sits directly above the composer. */
+.completion-menu {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 0;
+    right: 0;
+    max-height: 180px;
+    overflow-y: auto;
+    background: var(--bg-surface-4);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-lg);
+    z-index: 20;
+}
+
+/* Queued-messages box: an in-flow composer child, the .attachment-chips
+   idiom one DOM away. It JOINS the transcript's flex budget instead of
+   floating over it: #message-list is flex:1, so the box growing SHRINKS
+   the pane and the streaming rows stay visible. */
+.queue-box {
+    max-height: 180px;
+    overflow-y: auto;
+    background: var(--bg-surface-4);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-lg);
+    padding: 6px 0;
+}
+
+.queue-box-title {
+    padding: 2px 12px 4px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+}
+
+.queue-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 3px 12px;
+    font-size: 0.9rem;
+}
+
+.queue-mode {
+    flex-shrink: 0;
+    font-size: 0.68rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    padding: 1px 6px;
+    border-radius: var(--radius-full);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+}
+
+.queue-mode-steer {
+    color: var(--accent);
+    border-color: var(--accent);
+}
+
+.queue-preview {
+    flex: 1;
+    min-width: 0;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.queue-row button {
+    flex-shrink: 0;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 0.85rem;
+    padding: 1px 4px;
+    border-radius: var(--radius);
+}
+
+.queue-row button:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.queue-row-editing {
+    gap: 6px;
+}
+
+.queue-edit-input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    border-bottom: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 0.9rem;
+    font-family: var(--font-sans);
+    outline: none;
+    padding: 2px 4px;
+}
+
+.queue-edit-input:focus {
+    border-bottom-color: var(--accent);
+}
+
+.queue-edit-save {
+    color: var(--accent) !important;
+}
+
+.completion-item {
+    padding: 4px 12px;
+    font-family: var(--font-mono);
+    font-size: 0.975rem;
+    color: var(--text-primary);
+    white-space: pre;
+    cursor: pointer;
+}
+
+.completion-item.active {
+    background: var(--bg-active);
+    color: var(--accent);
+}
+
+/* Ctrl+K command palette: same anchor as the Tab-completion popup above it,
+   its own higher layer. Rows reuse the .completion-item/.active grammar. */
+.command-palette {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 0;
+    right: 0;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-surface-4);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-lg);
+    overflow: hidden;
+}
+
+.command-palette-input {
+    border: none;
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+    background: transparent;
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 0.975rem;
+    padding: 6px 12px;
+    outline: none;
+}
+
+.command-palette-input:focus {
+    border-bottom-color: var(--accent);
+}
+
+.command-palette-list {
+    max-height: 220px;
+    overflow-y: auto;
+}
+
+/* Rows carry the command name plus its description riding to the right in
+   dim ink; the description takes the overflow ellipsis, never the name. */
+.command-palette-list .completion-item {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+}
+
+.command-item-description {
+    color: var(--text-muted);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.composer-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    /* Wrapping is the BASE rule's job: every column can get narrower than
+       this row of pills (the editor dock floors the chat at 280px), and
+       .send-btn's margin-left:auto collapses on a full row, so without wrap
+       the send button rides off-screen. */
+    flex-wrap: wrap;
+}
+
+/* Min-width discipline: the wrap lands on UNIT boundaries, never
+   mid-control. Icon buttons and the Send/Stop pair never squeeze below
+   their hit areas; the two pills are the ONLY shrinkable segments and
+   degrade through their own value ellipsis (.combobox-value idiom); the
+   disconnected stamp never folds its two words. */
+.composer-actions .attach-btn,
+.composer-actions .mic-btn,
+.composer-actions .cancel-btn,
+.composer-actions .send-btn,
+.composer-actions .connection-status {
+    flex-shrink: 0;
+}
+
+.composer-actions .connection-status {
+    white-space: nowrap;
+}
+
+.chat-form {
+    min-width: 0;
+}
+
+/* Phone tier (below the existing 768 pill-shrink tier): see the collapse
+   tiers at the foot of this sheet (END RESPONSIVE COLLAPSE). */
+
+/* The composer's action pills: one chrome, two intents (Send filled with
+   the accent, Stop/Cancel danger-toned). */
+.send-btn,
+.cancel-btn {
+    margin-left: auto;
+    padding: 6px 18px;
+    border: none;
+    border-radius: var(--radius-sm);
+    font-size: 0.975rem;
+    font-weight: 600;
+    font-family: var(--font-sans);
+    cursor: pointer;
+    transition: all 0.2s;
+    white-space: nowrap;
+    height: 32px;
+}
+
+.send-btn {
+    background: var(--accent);
+    color: var(--accent-ink);
+}
+
+.send-btn:hover {
+    background: var(--accent-hover);
+    box-shadow: var(--shadow-glow);
+}
+
+.send-btn:active {
+    transform: scale(0.96);
+}
+
+/* Composer Stop (working only): a peer of Send, danger-toned. The auto
+   margin right-anchors the pair; the sibling rule pulls Send flush so
+   Stop sits immediately left of it. */
+.cancel-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--error-soft);
+    color: var(--error);
+}
+
+.cancel-btn + .send-btn {
+    margin-left: 0;
+}
+
+.cancel-btn:hover {
+    background: var(--error);
+    color: var(--accent-ink);
+}
+

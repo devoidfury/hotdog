@@ -6,13 +6,9 @@
 // the transcript instead of covering it. Read-the-CSS pins (the dom-helper
 // has no CSSOM), same style as webui-resize-seam-css.test.ts.
 import { describe, it, expect } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readWebuiStyles } from "./webui-styles.ts";
 
-const CSS = readFileSync(
-  join(import.meta.dir, "../../src/extensions/webui/ui/styles.css"),
-  "utf8",
-);
+const CSS = readWebuiStyles();
 
 /** Every rule body whose selector list ENDS with `sel` (the last selector
  *  before the `{`), so compound rules answer under the name. */

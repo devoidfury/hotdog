@@ -1,0 +1,477 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   CHAT AREA
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+#chat-area {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    background: var(--bg-surface-1);
+}
+
+/* ── Top Band (global controls) ───────────────────────────────────────────── */
+
+/* The app's top band: full-width child of #main-ui carrying ONLY the global
+   controls (.header-status-group), pinned right; the 28px glyph boxes set
+   the height (2+28+2 over the 1px seam). Panes live below in workspace-row. */
+#session-info {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding: 2px 6px;
+    background: var(--bg-surface-1);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+}
+
+/* ── Chat Header (per-pane identity + toggles) ────────────────────────────── */
+
+/* The chat column's header under the top band: id copy badge + browse chips
+   left, pane toggles right. Same content band as .sidebar-header (4+28+4
+   over the seam), so the two stacked pane headers read as one row. */
+#chat-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+    padding: 4px 6px;
+    font-size: 0.975rem;
+    flex-shrink: 0;
+}
+
+.session-label {
+    color: var(--text-secondary);
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+/* Left cluster (sidebar disclosure + identity chip + browse chips):
+   #chat-header keeps exactly two flex children so space-between pins the
+   status group right whatever the chips do. 8px is the header's rhythm. */
+.header-identity-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.current-session-id {
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 0.875rem;
+    background: var(--bg-surface-3);
+    padding: 2px 8px;
+    border-radius: var(--radius-sm);
+}
+
+/* The fingerprint badge IS the full-id copy button (app.tsx
+   onCopySessionId): the .footer-copy idiom (quiet, hover lift, success
+   flash) with the whole badge as the click target. The inline SVG glyph
+   pair adds nothing to textContent, so the badge text stays pure id;
+   .copied swaps which glyph renders. */
+.current-session-id {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: none;
+    cursor: pointer;
+    opacity: 0.8;
+    transition: opacity 0.15s, color 0.15s;
+}
+
+.session-copy-check {
+    display: none;
+}
+
+.current-session-id.copied .session-copy-icon {
+    display: none;
+}
+
+.current-session-id.copied .session-copy-check {
+    display: inline-block;
+}
+
+/* Session cost stamp (renders only when the daemon priced the session). */
+.session-cost-strip {
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 0.875rem;
+    white-space: nowrap;
+}
+
+.log-view-label,
+.peek-view-label {
+    color: var(--warning);
+    font-weight: 500;
+    font-size: 0.875rem;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 8px;
+    background: rgba(251, 191, 36, 0.1);
+    border-radius: var(--radius-sm);
+    border: 1px solid rgba(251, 191, 36, 0.3);
+}
+
+.current-log-id,
+.current-peek-id {
+    color: var(--warning);
+    font-family: var(--font-mono);
+    font-size: 0.825rem;
+}
+
+/* The seek's honest footnote inside a read-only banner (e.g. a search
+   match that turned out to be past the reachable history). */
+.view-note {
+    color: var(--text-muted);
+    font-weight: 400;
+}
+
+/* Sub-session controls: the era stepper beside the id badge. The arrows are
+   .subsession-step, members of the house ghost-glyph standard (the four
+   selector lists at the top of this file); .subsession-count is the group's
+   only local rule, and the whole group is hidden whenever the log holds one
+   era (the markup omits it). */
+.subsession-nav {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: 6px;
+}
+
+.subsession-count {
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+    min-width: 2.2em;
+    text-align: center;
+}
+
+/* The peek's explicit claim: the ONE action that turns the read-only view
+   into an attach. Accent-styled so it reads as the decision it is. */
+.peek-takeover-btn {
+    background: var(--accent-soft);
+    border: 1px solid var(--accent);
+    color: var(--accent);
+    border-radius: var(--radius-sm);
+    font-size: 0.8rem;
+    padding: 1px 8px;
+    cursor: pointer;
+}
+
+.peek-takeover-btn:hover {
+    background: var(--accent-glow);
+}
+
+.close-view-btn {
+    background: none;
+    border: none;
+    color: var(--warning);
+    cursor: pointer;
+    font-size: 1.025rem;
+    padding: 0 2px;
+    line-height: 1;
+    opacity: 0.7;
+    transition: opacity 0.15s;
+}
+
+.close-view-btn:hover {
+    opacity: 1;
+}
+
+/* Keyboard focus on the read-only banners' controls: the buttons are real,
+   so Tab reaches them; the house inset-outline grammar names the seat with
+   zero layout shift. Mouse posture is untouched. */
+.close-view-btn:focus-visible {
+    opacity: 1;
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+}
+
+.peek-takeover-btn:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: 1px;
+}
+
+.input-area.read-only .model-selector,
+.input-area.read-only .reasoning-selector,
+.input-area.read-only .profile-selector {
+    opacity: 0.5;
+}
+
+/* ── Model & Profile Switchers (composer pills) ───────────────────────────── */
+
+/* The label is the pill; the combobox trigger sits inside it borderless.
+   min-width:0 lets the composer row squeeze the pills when the CHAT COLUMN
+   narrows -- a viewport media query cannot see a narrow column on a wide
+   screen (without this the nowrap Stop/Send cluster overflowed the row). */
+.model-selector,
+.reasoning-selector,
+.profile-selector {
+    color: var(--text-muted);
+    font-size: 0.845rem;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--bg-surface-1);
+    border-radius: 999px;
+    padding: 4px 12px;
+    cursor: pointer;
+    min-width: 0;
+    transition: color 0.2s;
+}
+
+#model-select,
+#reasoning-select,
+#profile-select {
+    /* The combobox trigger: a button now, so it sheds the UA button face
+       but keeps the transparent/mono/pointer language of the native selects
+       it replaced; left-aligns the value beside the caret. */
+    appearance: none;
+    background: transparent;
+    color: var(--text-secondary);
+    border: none;
+    padding: 0;
+    font-size: 0.845rem;
+    font-family: var(--font-mono);
+    cursor: pointer;
+    outline: none;
+    max-width: 220px;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    text-align: left;
+}
+
+/* Caret from two hairline borders in currentColor (hover's ink shift
+   carries it for free) -- pure CSS adds no text to the accessible name. */
+#model-select::after,
+#reasoning-select::after,
+#profile-select::after {
+    content: "";
+    flex: none;
+    width: 0;
+    height: 0;
+    border-left: 3px solid transparent;
+    border-right: 3px solid transparent;
+    border-top: 4px solid currentColor;
+    opacity: 0.55;
+}
+
+.combobox-value {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* Reasoning pill attribution suffix: which rung of the chain answers.
+   Small, muted, never wraps -- the pill is a single-line chip. */
+.reasoning-source {
+    font-size: 0.72rem;
+    opacity: 0.7;
+    white-space: nowrap;
+}
+
+/* ── Subagent view: the settings readouts ─────────────────────────────────
+   The three facts the worker runs on, in the switchers' seats. Same chip
+   skin (they ARE the same three facts), minus every affordance that says
+   "click me" -- the server refuses these writes for a worker row, so
+   nothing here may invite the attempt. The NAME span carries no rule of its
+   own: it inherits the chip's muted ink, and the value is the loud half. */
+.subagent-readout {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--bg-surface-1);
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 0.845rem;
+    color: var(--text-muted);
+    min-width: 0;
+}
+
+.subagent-readout-value {
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* The honest empty state: nothing attested, nothing guessed. Italic muted
+   text reads as a blank field, not as a value the view chose. */
+.subagent-readout-value.unset {
+    color: var(--text-muted);
+    font-style: italic;
+}
+
+/* Honest disabled posture: the pill already dims; the trigger must stop
+   claiming pointer, or the disabled chip still begs to be clicked. */
+#model-select:disabled,
+#reasoning-select:disabled,
+#profile-select:disabled {
+    cursor: default;
+}
+
+.model-selector:hover #model-select,
+.reasoning-selector:hover #reasoning-select,
+.profile-selector:hover #profile-select {
+    color: var(--text-primary);
+}
+
+/* The border is gone, so the accent focus posture rides an outline (the
+   trigger itself sheds its UA outline): keyboard focus stays visible. */
+.model-selector:focus-within,
+.reasoning-selector:focus-within,
+.profile-selector:focus-within {
+    outline: 1px solid var(--accent);
+    outline-offset: 1px;
+}
+
+/* ── Combobox popup (profile/model switchers) ─────────────────────────────
+   The one popup the switcher comboboxes share. RIDES the session context
+   menu's stack: same fixed position, z-9999, clampMenuAnchor correction,
+   outside-mousedown dismissal -- no third stack. Surface: --bg-surface-4,
+   --shadow-lg, the 180px scroll ceiling. */
+.combobox-popup {
+    position: fixed;
+    z-index: 9999;
+    display: flex;
+    flex-direction: column;
+    min-width: 220px;
+    max-width: 320px;
+    background: var(--bg-surface-4);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-lg);
+    padding: 4px;
+    animation: contextMenuFadeIn 0.12s var(--ease-out);
+}
+
+.combobox-filter {
+    margin: 2px 2px 4px;
+    padding: 4px 8px;
+    font-family: var(--font-mono);
+    font-size: 0.845rem;
+    color: var(--text-primary);
+    background: var(--bg-surface-1);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    outline: none;
+}
+
+.combobox-filter:focus {
+    border-color: var(--accent);
+}
+
+.combobox-list {
+    max-height: 180px;
+    overflow-y: auto;
+}
+
+.combobox-option {
+    padding: 4px 12px;
+    font-family: var(--font-mono);
+    font-size: 0.975rem;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+    border-radius: var(--radius-sm);
+    user-select: none;
+}
+
+/* Highlight follows ArrowUp/ArrowDown (the completion-item .active grammar:
+   fill plus accent ink). */
+.combobox-option.active {
+    background: var(--bg-active);
+    color: var(--accent);
+}
+
+/* The control's current value inside the list (aria-selected carries it for
+   AT; the accent ink says it here). */
+.combobox-option[aria-selected="true"] {
+    color: var(--accent);
+}
+
+.combobox-empty {
+    padding: 4px 12px;
+    font-size: 0.845rem;
+    color: var(--text-muted);
+}
+
+/* ── Connection Status (composer action row) ────────────────────────────────
+   Renders ONLY while disconnected -- connected is ZERO DOM, not a hidden
+   span. Left of the Stop/Send cluster: the auto margin rides the indicator
+   while it exists (sibling rules hand it over; the buttons keep their own
+   margin-left:auto otherwise), so appearance shifts no button. No tab stop. */
+.connection-status {
+    margin-left: auto;
+}
+
+.connection-status + .cancel-btn,
+.connection-status + .send-btn {
+    margin-left: 0;
+}
+
+.status-disconnected {
+    color: var(--error);
+    font-size: 0.875rem;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-weight: 500;
+}
+
+.status-disconnected::before {
+    content: "";
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--error);
+}
+
+/* Reasoning chip + fence icon + settings + theme + workbench, grouped so
+   the strip stays right-aligned as items come and go. 8px, not the 12px
+   default: icon-only chips sit tighter beside their 28px boxes. */
+.header-status-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+/* A degraded plane (broker respawn cap) must not look calm. .toggleable
+   stays as the behavior marker the DOM tests assert; its chrome is the
+   house ghost-glyph standard above. */
+.tool-exec-status.tool-exec-degraded {
+    color: var(--error);
+    font-weight: 600;
+}
+
+/* A degraded plane keeps its error ink even while hovering: the accent pop
+   paints the box, never re-tints the shield. */
+.tool-exec-status.tool-exec-degraded:hover {
+    background: var(--accent-soft);
+}
+
+/* The fence chip is icon-only: posture truth rides title + aria-label, the
+   icon class carries the tint. fence-off = deliberate off (error token);
+   fence-probe-failed = a jail the host cannot give is an accident, not a
+   choice (warning); degraded keeps the chip's error ink; shields stay quiet. */
+
+.tool-exec-status .fence-off {
+    color: var(--error);
+}
+
+.tool-exec-status .fence-probe-failed {
+    color: var(--warning);
+}
+

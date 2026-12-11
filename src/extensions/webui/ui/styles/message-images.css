@@ -1,0 +1,50 @@
+/* ── Images in messages (read-tool output, file attachments) ─────────────── */
+.message-images {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.message-image {
+    max-width: 240px;
+    max-height: 180px;
+    border-radius: var(--radius, 8px);
+    border: 1px solid var(--border);
+    cursor: zoom-in;
+    object-fit: contain;
+}
+
+.message-image.fullsize {
+    max-width: 100%;
+    max-height: none;
+    cursor: zoom-out;
+}
+
+.image-skipped {
+    font-size: 0.925rem;
+    font-style: italic;
+    color: var(--text-secondary, #888);
+}
+
+/* History image stub: the byte-honest page ships no payload, so the box
+   attests what was omitted and fetches pixels when it comes on screen.
+   Dashed frame reads as placeholder; a failed fetch turns honest-red. */
+.image-stub {
+    display: inline-flex;
+    align-items: center;
+    min-width: 180px;
+    min-height: 44px;
+    max-width: 320px;
+    padding: 8px 12px;
+    border: 1px dashed var(--border, #444);
+    border-radius: var(--radius, 8px);
+    font-size: 0.85rem;
+    color: var(--text-secondary, #888);
+}
+
+.image-stub-failed {
+    border-style: solid;
+    color: var(--danger);
+}
+

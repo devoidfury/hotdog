@@ -1,0 +1,147 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   RESPONSIVE
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+@media (max-width: 768px) {
+    /* Chat/Editor mode is a desktop preference: the overlay + drawer own the
+       phone shapes, the .editor-mode rules stop applying, and the toggle
+       goes -- a control whose effect the viewport refuses has no business. */
+    .editor-mode-toggle {
+        display: none;
+    }
+
+    #sidebar {
+        display: none;
+        position: fixed;
+        left: 0;
+        /* Under the top band AND the chat header, whose .sidebar-toggle is
+           this drawer's only opener/closer: 33px band + 37px header = 70px,
+           so the open drawer never buries the toggle. The workbench overlay
+           keeps 33px: its control rides the band. */
+        top: 70px;
+        bottom: 0;
+        z-index: 100;
+        box-shadow: var(--shadow-lg);
+    }
+
+    #sidebar-resize {
+        display: none;
+    }
+
+    /* Workbench on phones: an OPEN pane becomes a full-width overlay (the
+       drawer's grammar; "hidden-but-openable" would steal chat width). The
+       header toggle is the only entry; collapsed renders no DOM. The handle
+       goes: CSS owns the width, so the seam would be inert anyway. */
+    #workbench-panel {
+        position: fixed;
+        left: 0;
+        right: 0;
+        /* Slides out under the top band, not over it (desktop rule,
+           restated for the overlay; 33px = the band's content height). */
+        top: 33px;
+        bottom: 0;
+        width: auto;
+        z-index: 100;
+        box-shadow: var(--shadow-lg);
+    }
+
+    #workbench-resize {
+        display: none;
+    }
+
+    /* Pinned tree inside the phone overlay STACKS above the tab column: the
+       overlay width is the viewport while the pin gate's number is the
+       desktop seam's -- side-by-side would be a squeeze the gate never
+       vetted. Stacked, the tree keeps a scrollable half-height band. */
+    #workbench-panel.workbench-tree-pinned {
+        flex-direction: column;
+    }
+
+    #workbench-panel.workbench-tree-pinned .workbench-tree-col {
+        flex: 0 0 auto;
+        max-height: 45%;
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+    }
+
+    /* The Recent Logs titlebar keeps its gestures: the drawer's height is
+       still the flex column the --logs-height cap acts on (viewportMax
+       bounds it). Touch has no hover and a sticky tint on a drag surface
+       reads as stuck, so only the hover fill goes quiet. */
+    .sidebar-header-resize:hover {
+        background: transparent;
+    }
+
+    /* Drawer OPEN state (chat-header disclosure; app.tsx
+       sidebarCollapsedAtom renders .open when the stored preference says
+       shown -- the display:none default above reclaims it otherwise). */
+    #sidebar.open {
+        display: flex;
+    }
+
+    .login-container {
+        width: 90%;
+        padding: 32px 24px;
+    }
+
+    .message {
+        max-width: 95%;
+    }
+
+    .tool-call-block {
+        margin-left: 8px;
+    }
+
+    /* Spec-driven content breathes less on phones: one mono step down for
+       the typographic parts, shorter scroll windows for the expandable
+       bodies. Single-surface rule: no phone-only fills or borders. */
+    .tool-code,
+    .tool-diff,
+    .tool-file-pre,
+    .tool-result-pre,
+    .part-head,
+    .tool-box-summary {
+        font-size: 0.845rem;
+    }
+
+    .tool-file-pre,
+    .tool-result-pre {
+        max-height: 30vh;
+    }
+
+    .tool-code {
+        margin-left: var(--space-md);
+        margin-right: var(--space-md);
+    }
+
+    .thinking-block {
+        margin-left: 8px;
+    }
+
+    /* Composer: pills shrink on narrow screens (the wrap itself lives on
+       the base .composer-actions rule now; only the tighter row-gap is
+       phone-specific) */
+    .input-area {
+        padding: 12px;
+    }
+
+    .composer-actions {
+        row-gap: 6px;
+    }
+
+    .model-selector,
+    .reasoning-selector,
+    .profile-selector {
+        min-width: 0;
+    }
+
+    #model-select,
+    #reasoning-select,
+    #profile-select {
+        /* Tighter chip cap on phones; the value span's ellipsis (base rule)
+           does the clipping inside the flex trigger. */
+        max-width: 140px;
+        min-width: 0;
+    }
+}
+

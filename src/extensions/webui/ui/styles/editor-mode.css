@@ -1,0 +1,725 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   CHAT/EDITOR MODE (desktop swap; the top band's .editor-mode-toggle)
+   ═══════════════════════════════════════════════════════════════════════════
+   One class on #workspace-row (app.tsx editorModeAtom) is the whole swap:
+   DOM identity never changes (CSS owns order/width), so the transcript
+   survives every flip. Shape: the workbench pane leads (order:-1) in the
+   pinned shape (tree | strip+viewer), then the DOCK -- sessions rail + chat
+   as one block at the far right. The dock flag closes the WHOLE block: the
+   chat gets .chat-dock-hidden (display, never unmounted) and the rail -- a
+   ROW child -- leaves with it via a :has() lookup across the row.
+   TWO NUMBERS: D = --editor-dock-width, the BLOCK (dragged at its left
+   border by #dock-resize, anchored from the row's right edge); S =
+   --sidebar-width, the RAIL (the chat absorbs the difference, so a rail
+   drag never moves the block's outer edges; the chat renders calc(D - S)).
+   --workbench-width is the CHAT-mode pane's number only. DESKTOP-ONLY. */
+@media (min-width: 769px) {
+    /* The handle that sizes the block is a child of the ROW, not of either
+       docked column: its anchor must be the row's right edge, independent of
+       S. Written on the compound selector -- a descendant `.editor-mode
+       #workspace-row` could never match, anchoring the handle to viewport. */
+    #workspace-row.editor-mode {
+        position: relative;
+    }
+
+    /* The rail's divider flips side with the rail: its LEFT edge now meets
+       the viewer (that seam needs the line), while its right edge IS the
+       chat dock's border-left (drawing it too would double the line). */
+    .editor-mode #sidebar {
+        border-right: 0;
+        border-left: 1px solid var(--border);
+    }
+
+    .editor-mode #workbench-panel {
+        order: -1;
+        flex: 1;
+        width: auto;
+        min-width: 0;
+        border-left: 0; /* it leads the row now; the seam rides the chat dock */
+    }
+
+    /* Tree column: no editor override needed -- it rides --tree-col-used
+       in every shape (see the pinned-panel rule above). */
+    .editor-mode #chat-area {
+        /* The dock's remainder: D - S. min-width is the extreme guard (the
+           seams keep the numbers apart independently: D >= 520, S <= D -
+           280); when both arrive contradictory from a wider window the
+           render floors the column and stored numbers may disagree (an
+           accepted ceiling). */
+        flex: 0 0 calc(var(--editor-dock-width, 720px) - var(--sidebar-width));
+        min-width: 280px;
+        border-left: 1px solid var(--border); /* the seam's divider follows the dock */
+    }
+
+    /* Rail hidden, the block IS the chat: it takes the rail's share so the
+       dock keeps its D and #dock-resize stays on a real border. */
+    .editor-mode #sidebar.sidebar-hidden + #chat-area {
+        flex-basis: var(--editor-dock-width, 720px);
+    }
+
+    .editor-mode #chat-area.chat-dock-hidden {
+        display: none;
+    }
+
+    /* A closed dock closes the BLOCK: the rail is dock furniture, so it
+       leaves with the chat instead of standing alone at the row's end. The
+       rail is the ROW's child, hence :has(). Display only, never unmounted:
+       the disclosure pref stays orthogonal; #sidebar-resize rides inside. */
+    .editor-mode:has(#chat-area.chat-dock-hidden) #sidebar {
+        display: none;
+    }
+
+    /* A closed dock has no handle to drag: the block's handle rides the row,
+       so it goes with the dock it points at (offsetParent guard is the
+       second lock; the node stays in the DOM for the mode's aria story). */
+    .editor-mode #chat-area.chat-dock-hidden ~ #dock-resize {
+        display: none;
+    }
+
+    /* Only the pane's own handle hides (--workbench-width sizes nothing
+       here). #sidebar-resize stays live: inside the dock it is the
+       sessions<->chat seam. #dock-resize is released by this mode;
+       #tree-col-resize's release lives with the seam family. */
+    .editor-mode #workbench-resize {
+        display: none;
+    }
+
+    .editor-mode #dock-resize {
+        display: block;
+    }
+}
+
+/* Left-edge handle: the sidebar's strip one border over. nearEdge means the
+   drag grows LEFT (the seam flips the sign); the chat scrolls, so the strip
+   rides the workbench side. Geometry: .vertical-resize-handle. */
+#workbench-resize {
+    left: 0;
+}
+
+body.workbench-resizing {
+    cursor: col-resize;
+    user-select: none;
+}
+
+/* ── The docked column's seams ─────────────────────────────────────────────
+   Two handles, each bound to the seam object that owns its number:
+   - #tree-col-resize: the tree column's OWN seam at its right border
+     (geometry = #sidebar-resize; drag RIGHT grows), in BOTH docked shapes;
+     anchors on #workbench-panel offset by the column's USED width.
+   - #dock-resize: the editor dock BLOCK's seam (editorDockPanel) at the
+     block's LEFT border (geometry = #workbench-resize; nearEdge: drag LEFT
+     grows), a child of #workspace-row anchored from its RIGHT edge.
+   Geometry/hit pad/paint: .vertical-resize-handle. DISPLAY-NONE by
+   default, released by a min-width block; on phones CSS owns the sizes, so
+   the handles would be inert (offsetParent guard). */
+#dock-resize,
+#tree-col-resize {
+    display: none;
+}
+
+#dock-resize {
+    /* The block is the last D pixels of the row. The strip starts AT the
+       border and rides the dock side, clear of the chat's scrollbar track
+       just left of it. */
+    right: calc(var(--editor-dock-width, 720px) - 6px);
+}
+
+#tree-col-resize {
+    /* The column's flex-basis is exactly --tree-col-used and the handle
+       reads the SAME variable, so a capped column and its handle agree. Off
+       the track: the strip rides the file-viewer side (the tree's scrollbar
+       track lives just left of the border). */
+    left: var(--tree-col-used);
+}
+
+/* The tree column's handle belongs to every DESKTOP shape: chat mode's dock
+   (tree <> file-viewer) and the editor pane both dock the column, both on the
+   seam's number. Below the cap the overlay stacks it and CSS owns the size. */
+@media (min-width: 769px) {
+    #tree-col-resize {
+        display: block;
+    }
+}
+
+/* Tab strip: scrolls sideways instead of overflowing; the active tab lifts
+   off the baseline like the sidebar's headers. Hidden at zero tabs by the
+   component (decision, see workbench.tsx header). */
+#workbench-tabs {
+    display: flex;
+    align-items: stretch;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+}
+
+.workbench-tab {
+    display: flex;
+    align-items: stretch;
+    /* Floor: a squeezed strip ellipsizes tabs (see the label) but never
+       crushes one to a sliver too thin to hover, close, or drop on. */
+    min-width: 66px;
+    max-width: 200px;
+    border-right: 1px solid var(--border);
+}
+
+/* AFTER the shared hover-wash list (equal specificity, later wins):
+   hovering the active tab keeps its lifted surface -- the wrapper wash
+   would only muddy it. */
+.workbench-tab.active {
+    background: var(--bg-surface-1);
+}
+
+/* Drop indicator during a tab drag (the imperative drop-edge class, see
+   workbench.tsx): an insertion edge at the hovered tab's left. */
+.workbench-tab.drop-edge {
+    box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.workbench-tab-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 5px 0 5px 8px;
+    background: transparent;
+    border: none;
+    color: var(--text-secondary);
+    font: inherit;
+    cursor: pointer;
+    /* ellipsis at the strip's floor, not a clipped wall of text */
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.workbench-tab.active .workbench-tab-label {
+    color: var(--text-primary);
+}
+
+/* PREVIEW STATE (workbench-state.ts WorkbenchTab.preview): the same tab in
+   its browsing state -- the italic name is the ONLY visible difference. */
+.workbench-tab.preview .workbench-tab-label {
+    font-style: italic;
+}
+
+.workbench-dirty {
+    color: var(--accent, var(--text-secondary));
+}
+
+/* Workspace-status tones (files/status.ts projects these classes; the
+   provider owns letter+tone, the webui owns this tone-only palette --
+   nothing here names what computes the status). Dark-mode reference
+   defaults; one plain set, theme retuning is later polish. Written after
+   the active/inactive tab-label rules so they win the cascade, and they
+   ride either a tree badge, a badged tree row's name, or the tab label's
+   wrapper span. */
+.ws-badge {
+    flex: none;
+    font-size: 0.85em;
+    line-height: 1;
+}
+
+/* The tree row pins its status letter to the row's right edge (the name
+   stretches and ellipsizes first); the symlink mark stays beside the name. */
+.ft-row-btn .ws-badge {
+    margin-left: auto;
+}
+
+.ws-tone-modified {
+    color: #e2c08d;
+}
+
+.ws-tone-staged {
+    color: #e2c08d;
+}
+
+.ws-tone-added {
+    color: #81b88b;
+}
+
+.ws-tone-deleted {
+    color: #c74e39;
+}
+
+.ws-tone-renamed {
+    color: #73c991;
+}
+
+.ws-tone-untracked {
+    color: #73c991;
+}
+
+.ws-tone-conflict {
+    color: #e4676b;
+}
+
+.ws-tone-submodule {
+    color: #8db9e2;
+}
+
+.workbench-tab-close {
+    padding: 5px 8px;
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    font: inherit;
+    cursor: pointer;
+    line-height: 1;
+}
+
+.workbench-tab-close:hover {
+    color: var(--text-primary);
+    background: var(--bg-hover);
+}
+
+/* Close-button reveal: an inactive tab surrenders its × ONLY while its label
+   actually ellipsizes, so the name gains the button's width. .clipped is
+   stamped by the measured pass in workbench.tsx (truncation is a layout fact
+   CSS cannot see); the reveal itself is this selector: hovering the tab,
+   keyboard focus anywhere inside it (the label button or the ×), or .active.
+   display:none rather than opacity -- reclaiming the space is the point. */
+.workbench-tab.clipped:not(.active):not(:hover):not(:focus-within) .workbench-tab-close {
+    display: none;
+}
+
+/* The sticky tree seat (glyph-only) carries its own breathing room. */
+#wtab-files {
+    padding: 5px 12px;
+}
+
+/* Glyph-only seat: no text to protect, so no 66px floor -- it rides its
+   content width. (Id + :has outranks the class rule; the wrapper is the
+   floored box, the id rides the button inside it.) */
+.workbench-tab:has(#wtab-files) {
+    min-width: 0;
+}
+
+#workbench-body {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 0;
+}
+
+/* FULL-HEIGHT FILE TABS: a file tab (editor or read-only viewer) owns the
+   WHOLE pane -- sheet full height, its own surface scrolls, foot bar pinned
+   at the bottom even on a three-line file. So #workbench-body must NOT be
+   the scroller for those kinds (second scrollbar; --bg-surface-2 would show
+   under a short sheet). The height is a pure flex chain, never a magic
+   number: panel -> body flex:1 -> tab body flex:1 -> sheet flex:1 ->
+   surface scrolls, bar last row (EDIT_LINE_H is the only pixel number). The
+   tree tab and placeholders keep riding #workbench-body's y-scroll. */
+#workbench-body:has(.editor),
+#workbench-body:has(.file-view) {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+#workbench-body:has(.editor) .workbench-tab-body,
+#workbench-body:has(.file-view) .workbench-tab-body {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+}
+
+/* Full-bleed by default: the code sheet and the editor's line layer run
+   edge to edge (the tab strip's hairline is their top line); gutters live
+   on the parts that need one (file-view notes, foot bar, placeholders). */
+#workbench-body .file-tree {
+    padding: 12px;
+}
+
+.workbench-empty,
+.workbench-placeholder {
+    color: var(--text-muted);
+    margin: 8px;
+}
+
+.workbench-empty-btn {
+    display: block;
+    margin: 8px;
+    padding: 4px 10px;
+    background: var(--bg-surface-3);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text-secondary);
+    font: inherit;
+    cursor: pointer;
+}
+
+/* ── Workbench file tree ─────────────────────────────────────────────────── */
+
+.file-tree {
+    font-size: 15px;
+}
+
+.ft-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 2px;
+    /* Sticky seat: Refresh + the dock pin stay reachable while the list
+       scrolls under. One rule covers BOTH scrollers -- #workbench-body in
+       the tab shape, .workbench-tree-col when the tree is docked (the
+       pin button rides along in the column) -- because no ancestor
+       between here and either scroller carries overflow or a transform.
+       Opaque panel background: rows are transparent and would show
+       through; z-index keeps the header above them (the row context menu
+       is an app-root overlay at z-index 9999, never under it). */
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--bg-surface-2);
+    /* Rides up at the top like the SESSIONS header band (the column header
+       IS a pane header, not body content); the background covers it, so it
+       doubles as the opaque seat the scroller's zero top-padding needs. */
+    padding-top: 4px;
+    /* Same opaque seat below the buttons: the band the list scrolls under
+       stays panel-colored, not see-through. */
+    padding-bottom: 4px;
+}
+
+.ft-header-label {
+    color: var(--text-muted);
+    font-size: 13px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+/* The header's right group: Refresh + the tree dock pin (both
+   .file-reload-btn chrome). The group span keeps space-between pinning the
+   PAIR right -- three loose children would strand Refresh mid-row. */
+.ft-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.ft-row {
+    /* Indent comes from the nested .ft-children container, not a style attr. */
+    min-width: 0;
+}
+
+.ft-row-btn {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    width: 100%;
+    padding: 2px 4px;
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    color: var(--text-secondary);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+/* Reveal target (the subagent row menu's "Reveal run directory"): the
+   revealed row carries aria-current + this accent wash, the same soft-accent
+   idiom the sidebar's active rows ride. Paint only -- no size change. */
+.ft-row.ft-selected>.ft-row-btn {
+    background: var(--accent-soft);
+    color: var(--text-primary);
+}
+
+/* The ACTIVE workbench file (the tab the viewer shows): its row wears the
+   same wash whenever the tree is on screen beside it, so the tree always
+   names the file you are looking at. aria-current="location". Paint only. */
+.ft-row.ft-active-file>.ft-row-btn {
+    background: var(--accent-soft);
+    color: var(--text-primary);
+}
+
+.ft-caret {
+    color: var(--text-muted);
+    width: 10px;
+    flex: none;
+}
+
+.ft-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ft-root>.ft-row-btn .ft-name {
+    color: var(--accent, var(--text-primary));
+}
+
+.ft-symlink {
+    color: var(--text-muted);
+    flex: none;
+}
+
+.ft-children {
+    padding-left: 8px;
+}
+
+.ft-note {
+    color: var(--text-muted);
+    padding: 2px 4px 2px 14px;
+    font-style: italic;
+}
+
+.ft-error {
+    color: var(--error);
+}
+
+/* Truncated-row pointer into the palette's files mode: a real button, so
+   it stays keyboard-reachable, dressed as inline text. */
+.ft-note-link {
+    border: none;
+    background: none;
+    padding: 0;
+    font: inherit;
+    color: var(--accent);
+    text-decoration: underline;
+    cursor: pointer;
+}
+
+/* ── Workbench read-only file viewer ─────────────────────────────────────── */
+
+.file-view {
+    font-size: 14px;
+    /* Full-height flex column (the :has(.file-view) chain on
+       #workbench-body): sheet owns the pane, rows scroll, foot bar rides the
+       bottom. --bg-canvas keeps the area under the last line the code sheet. */
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    background: var(--bg-canvas);
+}
+
+/* The viewer's whole chrome is this foot bar (the tab names the file):
+   status left, pager and reload right, sticky-bottom in the scrolling
+   #workbench-body so it holds the pane's foot while long files scroll
+   under it. Opaque panel background. */
+.file-view-bar {
+    position: sticky;
+    bottom: 0;
+    /* The anchor the flex chain cannot supply on its own: the loading,
+       error and no-view states render no flex-growing sheet above, and
+       without this the bar piles up under the note at the HEAD. auto
+       margin pushes it to the foot of the column in EVERY state (with a
+       sheet present the sheet already ate the free space; the margin
+       stays inert there). */
+    margin-top: auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 4px;
+    background: var(--bg-surface-2);
+    border-top: 1px solid var(--border);
+    /* Narrow-column discipline: the foot bar NEVER wraps (a two-row pile of
+       pills is the garbled band). It fits, ellipsizes, or drops segments via
+       the container queries below -- they follow the COLUMN, which a dock
+       drag narrows without the viewport moving. Save always rides: the
+       status segment carries the save state; Ctrl+S is keyboard-owned. */
+    flex-wrap: nowrap;
+}
+
+/* The status segment is the ellipsis seat: "8 Lines" reads on ONE line,
+   the long tail ("· saved", sizes) gives way, never the wrap. */
+.file-view-status {
+    color: var(--text-muted);
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* The foot bars are query containers: collapse follows the column width,
+   not the viewport (editor dock dragged thin, sidebar pushed wide). */
+.editor,
+.file-view {
+    container-type: inline-size;
+}
+
+/* The syntax chooser (native select): ghost at rest like the foot's reload
+   button -- and the accent face while an override is in force, so a
+   hand-painted sheet never masquerades as the machine's guess. */
+.file-view-lang {
+    /* 16ch fits "Auto (Markdown)" without clipping (the reported "Auto
+       (Markdow" tell) and stays inside the fold before the 340px collapse
+       tier (END RESPONSIVE COLLAPSE) hides the chooser outright. */
+    max-width: 16ch;
+    padding: 2px 4px;
+    font: inherit;
+    color: var(--text-muted);
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    cursor: pointer;
+}
+
+.file-view-lang.is-overridden {
+    color: var(--accent);
+}
+
+.file-view-btn {
+    padding: 2px 8px;
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text-secondary);
+    font: inherit;
+    cursor: pointer;
+}
+
+.file-view-note {
+    color: var(--text-muted);
+    font-style: italic;
+    padding: 2px 12px;
+}
+
+.file-view-error {
+    color: var(--error);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.file-view-rows {
+    display: block;
+    /* The scrollable sheet: flex:1 fills the pane, min-height:0 lets it
+       shrink (scrolls instead of pushing the foot bar out) and owns the
+       y-scroll now that #workbench-body doesn't. auto keeps x-scroll too. */
+    flex: 1 1 auto;
+    min-height: 0;
+    font-family: var(--font-mono);
+    background: var(--bg-canvas);
+    /* Full-bleed: the sheet runs edge to edge with NO frame -- no radius, no
+       border. The tab strip's border-bottom is the hairline the code starts
+       under (a border-top here would draw that line twice). It y-scrolls on
+       its own (flex:1 above), so a long sheet scrolls under its foot. */
+    overflow: auto;
+}
+
+/* The image sheet: the bitmap's stand-in for .file-view-rows (same flex
+   seat, same canvas), centered on both axes with air around it. */
+.file-view-image-wrap {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: auto;
+    padding: 12px;
+    background: var(--bg-canvas);
+}
+
+/* Shrink to fit, never upscale: max- dimensions keep the whole bitmap
+   visible in the pane; the wrap's overflow is the honest answer for
+   whatever the shrink still cannot cover. */
+.file-view-image {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+}
+
+.file-line {
+    display: flex;
+    align-items: baseline;
+}
+
+.file-line:hover {
+    background: var(--bg-surface-2);
+}
+
+.file-ln {
+    flex: none;
+    width: 4em;
+    /* The sheet has no inner padding, so the gutter carries the left one: the
+       numbers stay off the panel's border. */
+    padding: 0 8px 0 12px;
+    text-align: right;
+    color: var(--text-muted);
+    user-select: none;
+    /* Containing block for the ws-mark gutter overlay below (the viewer's
+       .file-ln cells simply have no overlay children); width untouched. */
+    position: relative;
+    /* Wrap mode: a logical line spread over 2+ visual rows; the number cell
+       must fill the row's full height. */
+    height: 100%;
+}
+
+/* Workspace-status gutter marks (the editor's row vnodes; editor.tsx owns
+   the posture): a rail riding the left edge of the existing 4em number
+   gutter -- absolute inside .file-ln, so gutterPx, caret offsets and every
+   wrap probe stay exactly as they were. Tone colors answer the tree/tab
+   palette; nothing here names what computes the status. */
+.ws-mark {
+    position: absolute;
+    pointer-events: none;
+}
+
+.ws-mark-added,
+.ws-mark-modified {
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 3px;
+}
+
+.ws-mark-added {
+    background: #81b88b;
+}
+
+.ws-mark-modified {
+    background: #e2c08d;
+}
+
+/* deleted-before: a zero-width anchor BETWEEN the new lines, so the
+   triangle rides the row's TOP edge (top of file = the first row's edge). */
+.ws-mark-deleted {
+    left: 4px;
+    top: -4px;
+    width: 0;
+    height: 0;
+    border-left: 5px solid transparent;
+    border-right: 5px solid transparent;
+    border-bottom: 5px solid #c74e39;
+}
+
+.file-code {
+    white-space: pre;
+    color: var(--text-primary);
+    /* Same UA-override cure as .editor-code above: the viewer and the editor
+       must paint the same face (and the same cell) for the same bytes. */
+    font-family: var(--font-mono);
+    /* Same stop as the editor's model (TAB_STOP=4) -- viewer and editor must
+       paint a tab identically. */
+    tab-size: 4;
+    -moz-tab-size: 4;
+    -o-tab-size: 4;
+}
+
+/* Token classes (file view): the shared vocabulary lives ONCE above
+   ("Token vocabulary, BOTH sinks"); every rule here is a deliberate viewer
+   DELTA (`tk tk-<type>` spans; file-view.tsx):
+   1. Shell command keeps the viewer's original hard-coded green -- shipped
+      before the token vars, stays put (the operator moved to the shared
+      muted reading: as accent it was indistinguishable from keywords).
+   2. Hotdog wears accent (#e0a32e) and warning (#fbbf24) as adjacent
+      mustards, so on the denser sheet the structural accent roles (key,
+      keyword, name, selector, property) carry a bold stance and separate
+      from the amber literals without a new hue; the tool block stays
+      regular (prose bubbles afford the adjacency). */
+
+.tk-command {
+    color: #8bd5a0;
+}
+
+.tk-key { color: var(--accent); font-weight: 600; }
+.tk-keyword { color: var(--accent); font-weight: 600; }
+.tk-name { color: var(--accent); font-weight: 600; }
+.tk-selector { color: var(--accent); font-weight: 600; }
+.tk-property { color: var(--accent); font-weight: 600; }
+

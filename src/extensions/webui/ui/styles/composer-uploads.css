@@ -1,0 +1,107 @@
+/* ── Composer file uploads ────────────────────────────────────────────────── */
+.attachment-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.attachment-chips:empty {
+    display: none;
+}
+
+.attachment-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 8px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--bg-surface-2, #2a2a2a);
+    font-size: 0.925rem;
+    max-width: 240px;
+}
+
+.attachment-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.attachment-size {
+    color: var(--text-secondary, #888);
+    flex-shrink: 0;
+}
+
+.attachment-remove {
+    border: none;
+    background: none;
+    color: var(--text-secondary, #888);
+    cursor: pointer;
+    padding: 0 2px;
+    font-size: 1.125rem;
+    line-height: 1;
+}
+
+.attachment-remove:hover {
+    color: var(--error, #e55);
+}
+
+/* Composer blend (floating field): at rest these glyph buttons BLEND --
+   transparent fill, the 1px border kept at the SAME width but
+   color-invisible (never absent->present, so nothing shifts; the
+   .chat-form idiom). Hover/focus return the affordance: fill change plus
+   a real border (hover --border-strong, focus var-driven --border-focus). */
+.attach-btn {
+    padding: 6px 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid transparent;
+    border-radius: var(--radius, 8px);
+    background: transparent;
+    color: var(--text, inherit);
+    cursor: pointer;
+}
+
+.attach-btn:hover:not(:disabled) {
+    background: var(--bg-active, #3a3a3a);
+    border-color: var(--border-strong);
+}
+
+.attach-btn:focus-visible {
+    border-color: var(--border-focus);
+}
+
+/* Push-to-talk: same blended rest shell as .attach-btn, red while holding.
+   The recording border must survive a hover (the only live cue), so the
+   border-return rules carry :not(.recording); the hover fill still lands. */
+.mic-btn {
+    padding: 6px 12px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 1px solid transparent;
+    border-radius: var(--radius, 8px);
+    background: transparent;
+    color: var(--text, inherit);
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.mic-btn:hover:not(:disabled) {
+    background: var(--bg-active, #3a3a3a);
+}
+
+.mic-btn:hover:not(:disabled):not(.recording) {
+    border-color: var(--border-strong);
+}
+
+.mic-btn:focus-visible:not(.recording) {
+    border-color: var(--border-focus);
+}
+
+.mic-btn.recording {
+    border-color: var(--error, #e55);
+    color: var(--error, #e55);
+}
+

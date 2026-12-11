@@ -1,0 +1,21 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   MAIN UI LAYOUT
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* Column layout: the full-width #session-info header band pins the top and
+   #workspace-row takes the rest, so opening or resizing the workbench never
+   pushes the header. */
+/* display: flex rides .screen, so .hidden can toggle it at the same
+   specificity. */
+#main-ui {
+    flex-direction: column;
+    height: 100vh;
+    background: var(--bg-surface-1);
+}
+
+#workspace-row {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+}
+

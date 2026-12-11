@@ -1,0 +1,118 @@
+/* ── Design tokens ──────────────────────────────────────────────────────────
+   :root holds the theme-invariant values plus the DEFAULT palette of the
+   per-theme color set; themes override that set below (see the recipe). */
+
+:root {
+    /* ── Per-theme color tokens (defaults = hotdog) ─────────────────────── */
+
+    /* Background layers -- warm, hue ~27 */
+    --bg-canvas: #0f0e0d;
+    --bg-surface-1: #131110;
+    --bg-surface-2: #211b17;
+    --bg-surface-3: #26221e;
+    --bg-surface-4: #302b26;
+    --bg-hover: #362f2a;
+    --bg-active: #3f3832;
+
+    /* Text */
+    --text-primary: #edeae8;
+    --text-secondary: #d4cec9;
+    --text-muted: #a9a9a9;
+    --accent-ink: #161312;
+
+    /* Accent — mustard. Hover/active scale the base toward black
+       (~0.86 / ~0.72); mustard is bright, so filled buttons carry dark ink
+       via --accent-ink. */
+    --accent: #e0a32e;
+    --accent-hover: #c08c28;
+    --accent-active: #a17521;
+    --accent-soft: rgba(224, 163, 46, 0.12);
+    --accent-glow: rgba(224, 163, 46, 0.25);
+
+    /* Status -- what success/warning/error mean everywhere AND the syntax
+       hues (the .tk-/.tok- highlighters ride these). The -soft washes are
+       DERIVED: spelled out as literals here, recomputed from the base hex
+       whenever a custom theme applies (0.12 washes, the accent idiom).
+       --danger is not a palette slot, just a legacy alias for --error. */
+    --success: #34d399;
+    --success-soft: rgba(52, 211, 153, 0.12);
+    --warning: #fbbf24;
+    --error: #f87171;
+    --error-soft: rgba(248, 113, 113, 0.12);
+    --danger: var(--error);
+
+    /* ── Theme-invariant colors ─────────────────────────────────────────────
+       Diff-ruler tokens stay shared across palettes: gutter continuity
+       belongs to the product, not a palette. */
+
+    /* Diff body -- GitHub's reading: whisper row fills, near-default line
+       text (30 rows of saturated green/red prose is unreadable); meaning
+       rides the sign + ink. The number gutters step <= ~0.07 alpha of the
+       same hue so the columns read as one continuous ruler across
+       ctx/add/del rows, never bricks. --diff-ctx-gutter keeps the ruler
+       continuous on untinted context rows; --diff-num the gutter ink;
+       --diff-info-* the hunk-header flavor for cap placeholders. */
+    --diff-add-fill: rgba(52, 211, 153, 0.11);
+    --diff-del-fill: rgba(248, 113, 113, 0.11);
+    --diff-add-gutter: rgba(52, 211, 153, 0.07);
+    --diff-del-gutter: rgba(248, 113, 113, 0.07);
+    --diff-ctx-gutter: rgba(139, 147, 166, 0.07);
+    --diff-num: #8b93a6;
+    --diff-info-fill: rgba(96, 140, 200, 0.1);
+    --diff-info-ink: #8aa8cf;
+
+    /* Borders */
+    --border: #38302a;
+    --border-strong: #4a3f36;
+    --border-focus: var(--accent);
+
+    /* Shadows */
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+    --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
+    --shadow-lg: 0 8px 30px rgba(0, 0, 0, 0.5);
+    --shadow-glow: 0 0 20px var(--accent-glow);
+
+    /* Typography -- both stacks lead with the loaded Reddit faces (see the
+       @font-face blocks above), then fonts people install, then generic. */
+    --font-sans:
+        "Reddit Sans", system-ui, -apple-system, BlinkMacSystemFont,
+        "Segoe UI", Roboto, sans-serif;
+    --font-mono:
+        "Reddit Mono", "JetBrains Mono", "Fira Code", "SF Mono",
+        "Cascadia Code", monospace;
+
+    /* Density scale -- the chat/tool surfaces snap to these; older pockets
+       keep their literal values until touched. */
+    --space-2xs: 2px;
+    --space-xs: 4px;
+    --space-sm: 6px;
+    --space-md: 8px;
+    --space-lg: 12px;
+    --space-xl: 16px;
+
+    /* Layout */
+    --radius-sm: 4px;
+    --radius: 5px;
+    --radius-lg: 9px;
+    --radius-xl: 18px;
+    --radius-full: 9999px;
+    --sidebar-width: 300px;
+    /* The editor-mode tree rail (treeColPanel in app.tsx writes it on drag;
+       the stored width hydrates on load). Its OWN number: in the editor
+       shape the sessions rail rides --sidebar-width beside the chat. */
+    --tree-col-width: 260px;
+    /* The EDITOR-mode dock: sessions rail + chat block on the viewer's
+       right (editorDockPanel writes it on drag; stored width hydrates on
+       load). The chat renders calc(D - --sidebar-width), so the rail's
+       handle resizes the rail without moving the block's outer edges. */
+    --editor-dock-width: 720px;
+    /* Recent Logs list cap (panel-resize.ts writes it on drag; the user's
+       stored height hydrates it on load). */
+    --logs-height: 240px;
+    --input-height: 64px;
+
+    /* Transitions */
+    --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+

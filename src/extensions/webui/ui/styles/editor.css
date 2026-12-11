@@ -1,0 +1,303 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   EDITOR (ui/editor.tsx) -- hidden-textarea capture + rendered line layer
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* Full-height column flex (the :has(.editor) chain on #workbench-body makes
+   the tab body definite-height, so flex:1 fills the WHOLE pane): the
+   viewport scrolls, its --bg-canvas sheet paints under the last line, and
+   the foot bar (shared .file-view-bar chrome) is the column's last row.
+   Heights are ratios; the ONE pixel number is the row box (EDIT_LINE_H),
+   trusted by JS hit-testing and the caret/selection overlay. */
+.editor {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    font-size: 14px;
+    /* The caret/hit cell model assumes one code unit == one fixed advance:
+       only true for a MONOSPACE face with NO ligatures ("==" collapses two
+       units into one cell) and no letter-spacing. These switches make the
+       rendered advance match the probe's (inheriting the UI face is the
+       caret-drift trap). */
+    font-family: var(--font-mono);
+    font-weight: 400;
+    letter-spacing: normal;
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "calt" 0;
+}
+
+.editor-viewport {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    background: var(--bg-canvas);
+    line-height: 20px;
+    outline: none;
+}
+
+/* The scroll spacer sized to the WHOLE buffer; the windowed rows ride the
+   absolutely positioned slice. */
+.editor-canvas {
+    position: relative;
+}
+
+.editor-window {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+}
+
+.editor-line {
+    display: flex;
+    align-items: baseline;
+    height: 20px;
+}
+
+.editor-line:hover {
+    background: var(--bg-surface-2);
+}
+
+/* Block + min-width: the row spans at least the viewport, so a full-line
+   selection rect reaches the right edge, while white-space:pre keeps long
+   lines scrollable instead of wrapping (a real editor's geometry). Wrap
+   mode (the foot-bar toggle, .is-wrap on the root) flips the same element
+   to a word-wrapped pack below; editor-wrap.ts reproduces THAT layout, so
+   these blocks and that module are one contract. */
+.editor-code {
+    display: block;
+    flex: 1 0 auto;
+    min-width: 100%;
+    position: relative;
+    white-space: pre;
+    color: var(--text-primary);
+    /* Probe/paint parity: the UA stylesheet gives every code element a
+       SPECIFIED monospace family, beating the --font-mono inherited from
+       .editor -- rows would render system mono while .editor-measure
+       measured the house face. Weight-400 advances happened to match, but
+       the 600-weight runs fell through per-glyph fallbacks at another
+       advance (measured 7.33px vs 8.00), dragging the caret LEFT. */
+    font-family: var(--font-mono);
+    /* The model counts TAB_STOP=4 cells (editor-buffer.ts); CSS tabs default
+       to 8, so raw tabs must be pinned to the model's stop or every
+       tab-indented file paints mid-glyph carets and mis-hit columns. */
+    tab-size: 4;
+    -moz-tab-size: 4;
+    -o-tab-size: 4;
+}
+
+/* Word wrap: greedy word-boundary pack at the row width; editor-wrap.ts
+   models exactly this layout. min-width:0 + shrink pin the box to the
+   viewport width, so over-long tokens hard-split instead of overflowing. */
+.editor.is-wrap .editor-code {
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    flex-shrink: 1;
+    min-width: 0;
+}
+
+/* Wrap paints zero horizontal overflow: hung whitespace, a kinsoku overrun
+   or a selection rect can overshoot the box by a sliver, and the overlays
+   must size zero scroll area. clip (not hidden) so overflow-y is not
+   coerced to auto; the canvas height is the full row sum, so vertical
+   clips nothing. */
+.editor.is-wrap .editor-canvas {
+    overflow-x: clip;
+    overflow-y: visible;
+}
+
+/* The wrap-capacity probe: a zero-height clip of the real row chain so its
+   <code> wraps at exactly the live row width; layout runs, nothing paints,
+   nothing is clicked. */
+.editor-line.editor-wrap-probe {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 0;
+    visibility: hidden;
+    pointer-events: none;
+}
+
+/* The capture textarea: focus + IME only. Transparent, parked under the
+   caret inside the canvas, one cell wide -- the invariant is empty text;
+   the keydown layer owns everything else. */
+.editor-input {
+    position: absolute;
+    z-index: 3;
+    /* NEVER a mouse target: parked under the caret it would otherwise swallow
+       the next press, and the empty-area handler would teleport the caret to
+       buffer END. Focus/IME ride programmatic focus() only. */
+    pointer-events: none;
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: transparent;
+    caret-color: transparent;
+    width: 2em;
+    height: 20px;
+    overflow: hidden;
+    resize: none;
+    font: inherit;
+    font-family: var(--font-mono);
+    line-height: 20px;
+    white-space: pre;
+    opacity: 0;
+}
+
+/* Blinking caret -- one cell at the primary head; hidden mid-composition
+   (the IME paints its own in-flight text through the textarea). */
+.editor-caret {
+    position: absolute;
+    width: 1px;
+    background: var(--text-primary);
+    pointer-events: none;
+    animation: editor-blink 1.1s steps(1) infinite;
+}
+
+@keyframes editor-blink {
+    50% {
+        opacity: 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .editor-caret {
+        animation: none;
+    }
+}
+
+.editor-sel {
+    position: absolute;
+    /* Its own wash, not --accent-soft: that 0.12 token also paints every
+       hover and focus fill in the sheet, and at 0.12 the selection lifted
+       the canvas less than a hover did (purple: +5 L*). Mixed from the
+       accent here so custom palettes ride their own hue with no new stored
+       token. */
+    background: color-mix(in srgb, var(--accent) 25%, transparent);
+    pointer-events: none;
+    /* The rect is an EMPTY abs child: with no vertical extent Blink paints
+       it ZERO pixels tall -- correct selection, invisible. The caret's own
+       recipe (no top; explicit row-height extent) fixes every rect. */
+    height: 20px;
+}
+
+/* Matched-bracket pair tint (VS Code's bracket-pair highlight): one cell on
+   each side, driven by matchBracket in the render layer. Theme vars only;
+   pointer-events off so the paint never steals a click. */
+.editor-match {
+    position: absolute;
+    background: var(--accent-glow);
+    outline: 1px solid var(--accent);
+    pointer-events: none;
+    /* Same zero-height abs-child cure as .editor-sel (the tint rides the
+       caret's vertical box: static position, one row tall). */
+    height: 20px;
+}
+
+/* The 100-glyph probe that measures the char width once (never painted). */
+.editor-measure {
+    position: absolute;
+    left: -99999px;
+    top: 0;
+    white-space: pre;
+    opacity: 0;
+    pointer-events: none;
+    /* MUST equal the code spans' computed font EXACTLY -- the caret/hit cell
+       derives from this measurement, so probe/paint divergence re-introduces
+       column drift. Mirrors the .editor chain (mono, 14px, 400, no
+       letter-spacing, ligatures off); the explicit copy pins the invariant
+       against a future .editor edit. */
+    font-family: var(--font-mono);
+    font-size: 14px;
+    font-weight: 400;
+    letter-spacing: normal;
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "calt" 0;
+    line-height: 20px;
+    /* Probe/paint parity: the painted rows tab at 4 (.editor-code), so the
+       probe must agree (its own comment's invariant). */
+    tab-size: 4;
+    -moz-tab-size: 4;
+    -o-tab-size: 4;
+}
+
+/* The foot bar reuses the viewer's chrome (sticky is harmless: the editor
+   column never y-scrolls itself). */
+.editor-bar .file-view-status {
+    font-size: 12px;
+}
+
+/* The caret readout + jump box: one foot-bar cell swapping button<->input,
+   so the twins share height/font/padding and the swap never shifts the bar;
+   mono tabular digits keep the readout from jittering. */
+.editor-goto-btn,
+.editor-goto-input {
+    height: 22px;
+    padding: 0 6px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    flex-shrink: 0;
+}
+
+.editor-goto-btn {
+    min-width: 52px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+
+.editor-goto-btn:hover {
+    color: var(--accent);
+    background: var(--accent-soft);
+}
+
+.editor-goto-input {
+    /* one full row:col spec of room (the file cap is six digits); longer
+       input scrolls inside the box instead of widening the bar */
+    width: 10ch;
+    background: var(--bg-canvas);
+    border-color: var(--border);
+    outline-offset: -1px;
+}
+
+/* Whitespace marks: faint dots/arrows, trailing runs the subtle wash.
+   FONT-PROOF BY CONSTRUCTION: the REAL whitespace stays in the text flow
+   (its advance equals the unmarked line's; tab-size still expands the tab)
+   and the MARK is an absolutely positioned zero-width glyph (aria-hidden). */
+.ws {
+    position: relative;
+    color: var(--text-muted);
+    opacity: 0.4;
+}
+
+.ws-glyph {
+    position: absolute;
+    left: 0;
+    /* top stays AUTO: the static position puts the glyph on the line's
+       baseline, exactly like the plain characters around it. */
+    pointer-events: none;
+}
+
+.ws-space .ws-glyph {
+    /* the dot rides the MIDDLE of its one-cell wrapper */
+    left: 50%;
+    transform: translateX(-50%);
+}
+
+/* The toggle wears the reload button's chrome; the accent face means the
+   marks are ON (same "override in force" signal as .file-view-lang). */
+.editor-ws-btn.is-on,
+.editor-wrap-btn.is-on,
+.file-view-ws.is-on {
+    color: var(--accent);
+}
+

@@ -9,13 +9,9 @@
 // keep an accent hover and a pointer cursor.
 
 import { describe, it, expect } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readWebuiStyles } from "./webui-styles.ts";
 
-const CSS = readFileSync(
-  join(import.meta.dir, "../../src/extensions/webui/ui/styles.css"),
-  "utf8",
-);
+const CSS = readWebuiStyles();
 
 /** The body of the rule whose selector list ends on the line `sel {` (any
  *  indent, first match), comments stripped -- the shared-block idiom the

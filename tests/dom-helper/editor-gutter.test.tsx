@@ -25,7 +25,7 @@ import { FileEditor, EDIT_LINE_H, ROW_CACHE_MAX, editorRowCacheEntry, editorRowC
 import { bufferFromContent, type EditorSession, type TextBuffer } from "@extensions/webui/ui/files/editor/editor-buffer.ts";
 import { diffLineStatuses, type GutterMark } from "@utils/diff.ts";
 import { mount, type DomNode, type Mounted } from "@utils/jsx";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 
 const noop = (): void => {};
 
@@ -552,10 +552,15 @@ describe("editor gutter marks", () => {
     marksAtom({ [path]: ["added", "modified", "deleted-before"] });
     rerender();
     expect(stripPath(host, path).match(/git-[a-z-]+/g)).toBeNull();
+    // The stylesheet split: rules live in ui/styles/*.css behind the
+    // styles.css entry -- the hygiene pin scans the rule files, not the index.
+    const cssFiles = readdirSync("src/extensions/webui/ui/styles")
+      .filter((f) => f.endsWith(".css"))
+      .map((f) => `src/extensions/webui/ui/styles/${f}`);
     for (const file of [
       "src/extensions/webui/ui/files/editor/editor.tsx",
       "src/extensions/webui/ui/files/status.ts",
-      "src/extensions/webui/ui/styles.css",
+      ...cssFiles,
     ]) {
       const src = readFileSync(file, "utf8");
       expect(src.match(/\bgit\b/gi)).toBeNull();

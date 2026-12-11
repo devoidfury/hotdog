@@ -1,0 +1,79 @@
+/* ── Reset & Base ─────────────────────────────────────────────────────────── */
+
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+}
+
+/* ── Webfonts: Reddit Sans / Reddit Mono ──────────────────────────────────
+   Bundler assets via index.html's css import; swap display so text is never
+   invisible while loading. Only the weights the ui uses (400/600/700 -- a
+   requested 500 resolves to the 400 face, so Light/ExtraBold are dead
+   weight). Sans ships real italics; the mono family has none. */
+@font-face {
+    font-family: "Reddit Sans";
+    src: url("../fonts/RedditSans-Regular.woff2") format("woff2");
+    font-weight: 400;
+    font-style: normal;
+    font-display: swap;
+}
+
+@font-face {
+    font-family: "Reddit Sans";
+    src: url("../fonts/RedditSans-SemiBold.woff2") format("woff2");
+    font-weight: 600;
+    font-style: normal;
+    font-display: swap;
+}
+
+@font-face {
+    font-family: "Reddit Sans";
+    src: url("../fonts/RedditSans-Bold.woff2") format("woff2");
+    font-weight: 700;
+    font-style: normal;
+    font-display: swap;
+}
+
+@font-face {
+    font-family: "Reddit Sans";
+    src: url("../fonts/RedditSans-Italic.woff2") format("woff2");
+    font-weight: 400;
+    font-style: italic;
+    font-display: swap;
+}
+
+@font-face {
+    font-family: "Reddit Sans";
+    src: url("../fonts/RedditSans-BoldItalic.woff2") format("woff2");
+    font-weight: 700;
+    font-style: italic;
+    font-display: swap;
+}
+
+@font-face {
+    font-family: "Reddit Mono";
+    src: url("../fonts/RedditMono-Regular.woff2") format("woff2");
+    font-weight: 400;
+    font-style: normal;
+    font-display: swap;
+}
+
+@font-face {
+    font-family: "Reddit Mono";
+    src: url("../fonts/RedditMono-SemiBold.woff2") format("woff2");
+    font-weight: 600;
+    font-style: normal;
+    font-display: swap;
+}
+
+@font-face {
+    font-family: "Reddit Mono";
+    src: url("../fonts/RedditMono-Bold.woff2") format("woff2");
+    font-weight: 700;
+    font-style: normal;
+    font-display: swap;
+}
+

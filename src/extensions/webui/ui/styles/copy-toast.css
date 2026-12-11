@@ -1,0 +1,25 @@
+/* ── Copy confirmation toast (app.tsx showCopyToast) ─────────────────────── */
+
+.copy-toast {
+    position: fixed;
+    bottom: 18px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 10000;
+    padding: 7px 16px;
+    border-radius: var(--radius);
+    background: var(--bg-surface-4);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-lg);
+    color: var(--text-primary);
+    font-size: 0.925rem;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s var(--ease-out);
+    user-select: none;
+}
+
+.copy-toast.visible {
+    opacity: 1;
+}
+

@@ -1,0 +1,55 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   WORKBENCH (right-docked pane; see ui/workbench.tsx)
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* Collapsed renders NO DOM (workbench.tsx returns null) -- the pane either
+   participates in the flex row or is absent. min-width:0 keeps the tab
+   strip/body from forcing the row wider than --workbench-width at the floor. */
+#workbench-panel {
+    width: var(--workbench-width, 420px);
+    flex-shrink: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-surface-2);
+    border-left: 1px solid var(--border);
+    position: relative; /* anchor for #workbench-resize */
+}
+
+/* Workspace-tree dock pin (the tree header's disclosure, beside Refresh):
+   pinned, tree rides a fixed left column, strip + viewer a right one -- the
+   sidebar/chat shape mirrored into the dock. .workbench-main-col is
+   display:contents flat (unpinned DOM pixel-identical). Gate in app.tsx. */
+#workbench-panel.workbench-tree-pinned {
+    /* The docked column's USED width: the seam's number, capped so the
+       viewer side keeps its floor (WORKBENCH_VIEWER_MIN_WIDTH) -- a stale
+       number from a wider window cannot collapse it. Column flex-basis and
+       #tree-col-resize's offset read ONE capped number, so the handle sits
+       on the border it claims; a carried-in 480 RENDERS 220 and only
+       aria-valuenow reads high until a drag clamps it. */
+    --tree-col-used: min(var(--tree-col-width), calc(100% - 200px));
+    flex-direction: row;
+}
+
+.workbench-main-col {
+    display: contents;
+}
+
+#workbench-panel.workbench-tree-pinned .workbench-main-col {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+}
+
+.workbench-tree-col {
+    /* The seam's number, dock-capped: see --tree-col-used on the pinned panel. */
+    flex: 0 0 var(--tree-col-used);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 0 6px 12px;
+    border-right: 1px solid var(--border);
+}
+

@@ -2,11 +2,14 @@
 
 ## Unreleased
 
+**Full Changelog**: https://github.com/devoidfury/hotdog/compare/v0.18.0...main
+
+## [v0.18.0] - 2026-12-11
 
 - **extensions - a uniform enable switch, and the new bundles.**
     - one uniform `enabled` switch in every extension's config; `false` drops it from the load set before any of its code is imported.
     - `notes-store` (`@experimental`): in-session keyed notes an agent writes and recalls, plus `$N$(key)$N$` markers in its output that expand against them before the text reaches you.
-    - `background-terminals`: `run_terminal`/`terminal_output`/`stop_terminal` keep a long-lived process alive past the call and its exit wakes the turn instead of being polled; ships off by default.
+    - `background-terminals` (`@experimental`): `run_terminal`/`terminal_output`/`stop_terminal` keep a long-lived process alive past the call and its exit wakes the turn instead of being polled; ships off by default.
     - `agent-browser` is promoted out of the experimental tier into the default extension set, so it loads on every boot.
 
 - **webui - workbench and editor polish.**
@@ -16,6 +19,7 @@
     - the fold toggle hides when the rendered content fits the clamp, instead of offering a chevron that does nothing.
     - in the file tree, single-click opens a preview tab: italic, promoted in place by a double-click or any edit, one at a time, never restored on reload.
     - the initial bundle stopped carrying every language: the 41 syntax scanners load per language on first use, plain until one lands.
+    - **git workspace status** - read-only decorations: status letters in the tree and tab labels, gutter marks in the editor, `gitStatus.refreshIntervalSecs` applies live; on by default, needs git 2.11+ on PATH.
 
 - **webui - chat, completions and session views.**
     - a reasoning-effort picker in the composer, and attachments are highlighted.
@@ -62,11 +66,9 @@
     - bun's `.env` autoloading is off and nothing auto-installs dependencies (even for stray unknown imports).
     - auth and cookie headers no longer ride a cross-origin redirect, and the whole chain shares one timeout.
 
-- **git workspace status in the webui - read-only decorations: status letters in the tree and tab labels, gutter marks in the editor, `gitStatus.refreshIntervalSecs` applies live; on by default, needs git 2.11+ on PATH.**
-
 - **config/profiles - a profile can pin `reasoningEffort`; the chain is `/reasoning` override, profile pin, model entry, unset.**
 
-**Full Changelog**: https://github.com/devoidfury/hotdog/compare/v0.17.1...main
+**Full Changelog**: https://github.com/devoidfury/hotdog/compare/v0.17.1...v0.18.0
 
 ## [v0.17.1] - 2026-11-29
 

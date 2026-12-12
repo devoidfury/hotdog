@@ -69,7 +69,7 @@
 
 import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createExclusive } from "@utils/fs-atomic.ts";
 import { logger } from "@utils/logger.ts";
 import { pidAlive } from "@utils/process-group.ts";
@@ -553,7 +553,7 @@ export class LaneLedger {
     token: string,
     judgedRaw: string,
   ): Promise<boolean> {
-    const tmp = `${path.slice(0, path.lastIndexOf("/") + 1)}.slot.claiming-${this.#pid}-${token}`;
+    const tmp = join(dirname(path), `.slot.claiming-${this.#pid}-${token}`);
     try {
       await writeFile(tmp, marker);
       if ((await this.#readSafe(path)) !== judgedRaw) {

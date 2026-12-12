@@ -133,6 +133,12 @@ export interface SauceBrokerOptions {
   repoRoot?: string;
   /** Run id for journal records. */
   runId?: string;
+  /** The cd state's starting point (ruling B): an ABSOLUTE, resolveSafe'd
+   *  path from the session's persisted state. Default: the workspace root.
+   *  The runner (host/run.ts) re-resolves persisted state against the
+   *  workspace before handing it over, so the broker trusts this value the
+   *  way it trusts workspace.root. */
+  initialCwd?: string;
   /** Tool implementations (defaults: the core tools at shipped defaults). */
   tools?: Partial<BrokerTools>;
 }
@@ -192,7 +198,7 @@ export class SauceBroker {
     this.#abortSignal = opts.abortSignal;
     this.#maxOps = opts.maxOps ?? MAX_OPS;
     this.#runId = opts.runId ?? "sauce";
-    this.#cwd = opts.workspace.root;
+    this.#cwd = opts.initialCwd ?? opts.workspace.root;
     this.#toolCtx = new ToolContext({ workspace: opts.workspace });
     this.#execModelEnvAllow = opts.execModelEnvAllow ?? EXEC_ENV_ALLOW_DEFAULT;
     this.#fenceBinary = opts.fenceBinary;

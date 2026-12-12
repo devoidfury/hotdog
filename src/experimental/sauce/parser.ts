@@ -35,6 +35,17 @@
 // The dispatch peeks at most two expression-mode tokens -- no backtracking
 // (rule 2.6.4's promise): a cmdcall re-lexes its span in sugar mode, which is
 // deterministic, not a retry.
+//
+// Ruling A (owner, 2026-12-11): the string boundary. In EXPRESSION positions
+// -- a binding's RHS and a group's contents -- a quoted first lexeme is a
+// string VALUE, not a command word: `s = "hello"` binds "hello",
+// `s = "a" + "b"` is "ab", `("" + "a") + "b"` groups. Statement-level sugar
+// is untouched: a statement whose first lexeme is quoted is still a cmdcall
+// (`"ls" -la` runs ls), and a quoted lexeme that another sugar word FOLLOWS
+// is still a word list even in expression position (`s = "ls" -la` binds the
+// exec record, rule 2.6.2). The boundary check is the raw-source look
+// sugarWordsFollow (lexer.ts); `+` is the one word character that does not
+// continue a sugar run, because it is the concatenation operator.
 
 import {
   SauceParseError,
@@ -63,7 +74,7 @@ import {
   type Var,
   type WhileStmt,
 } from "./ast.ts";
-import { lexSugarWords, Lexer, type Token, type TokenKind } from "./lexer.ts";
+import { lexSugarWords, lexQuotedString, Lexer, sugarWordsFollow, type Token, type TokenKind } from "./lexer.ts";
 
 /** Nesting cap for blocks, groups, list literals and binding RHS. Adversarial
  *  `((((...` or `x = x = x = ...` input errors here instead of overflowing
@@ -91,6 +102,10 @@ class Parser {
   #src: string;
   #lexer: Lexer;
   #depth = 0;
+  /** Ruling A: true while parsing an expression position -- a binding's RHS
+   *  pipeline or a group's contents. A quoted first lexeme there is a string
+   *  value unless another sugar word follows it (sugarWordsFollow). */
+  #exprPosition = false;
 
   constructor(src: string) {
     this.#src = src;
@@ -347,11 +362,16 @@ class Parser {
 
     // Binding: IDENT "=" pipeline (rule 2.6.7 binds the whole RHS). Only a
     // non-literal ident can bind; true/false/null are bare words here.
+    // Ruling A: the RHS is an expression position -- a quoted first lexeme
+    // there is a string value, not a command word (`s = "hello"`).
     if (t1.kind === "ident" && !LITERAL_WORDS.has(t1.text) && t1.identFollow === "eq") {
       this.#enter();
       this.#next(); // ident
       this.#next(); // "="
+      const prevExpr = this.#exprPosition;
+      this.#exprPosition = true;
       const value = this.#parsePipeline();
+      this.#exprPosition = prevExpr;
       this.#leave();
       return { kind: "bind", pos: posOf(t1), name: t1.text, value };
     }
@@ -367,6 +387,13 @@ class Parser {
     // literals only in expression position.
     if (t1.kind === "word" || t1.kind === "dot" || t1.kind === "str" ||
         (t1.kind === "ident" && t1.identFollow === "free")) {
+      // Ruling A: in an expression position a quoted first lexeme is a
+      // string value -- unless another sugar word follows it (then the run
+      // is still a word list: `s = "ls" -la` binds the exec record).
+      if (t1.kind === "str" && this.#exprPosition) {
+        const end = lexQuotedString(this.#src, t1.offset, t1.line, t1.col).end;
+        if (!sugarWordsFollow(this.#src, end)) return this.#parseExpr();
+      }
       return this.#parseCmdCall(t1);
     }
 
@@ -514,7 +541,13 @@ class Parser {
     if (t.kind === "lparen") {
       this.#enter();
       this.#next();
+      // A group is always an expression position (ruling A): its contents
+      // read a quoted first lexeme as a string value -- `("" + "a") + "b"`
+      // groups -- while bare-word terms stay cmdcalls (`(a | b)`).
+      const prevExpr = this.#exprPosition;
+      this.#exprPosition = true;
       const pipeline = this.#parsePipeline();
+      this.#exprPosition = prevExpr;
       this.#leave();
       this.#expect("rparen", "')' to close the group");
       return { kind: "group", pos: posOf(t), pipeline } satisfies Group;

@@ -454,6 +454,25 @@ function isRedirectShapedWord(word: string): boolean {
   return REDIRECT_SHAPES.some((re) => re.test(word));
 }
 
+/** Ruling A (owner, 2026-12-11): does another sugar word follow the quoted
+ *  lexeme that ends at `end`? A quoted lexeme IN EXPRESSION POSITION (a
+ *  binding's RHS or a group's contents) is a string value -- `s = "hello"`
+ *  binds "hello", `"" + "a"` concatenates -- UNLESS another word follows
+ *  it: `"ls" -la` is still a word list (rule 2.6.2), so the run stays a
+ *  command call. A raw-source look that cannot fail, the same shape as the
+ *  lexer's identFollow. The `+` is the one sugar-word character that is
+ *  NOT a continuation: it is the concatenation operator, and the ruling's
+ *  `s = "a" + "b"` -> "ab" turns on that. */
+export function sugarWordsFollow(src: string, end: number): boolean {
+  let i = end;
+  while (i < src.length && (src[i] === " " || src[i] === "\t" || src[i] === "\r")) i++;
+  const c = src[i];
+  if (c === undefined) return false; // EOF: nothing follows
+  if (c === "'" || c === '"') return true; // another quoted word
+  if (c === "+") return false; // concatenation, not an argument word
+  return isSugarWordChar(c);
+}
+
 /** The refusal's hint names the three places the redirect's intent belongs
  *  (owner's flight-3 addition): the exec record's stderr field (merging),
  *  the write builtin (output files), the record itself (capture). */

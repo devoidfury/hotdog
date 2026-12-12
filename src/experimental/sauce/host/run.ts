@@ -21,6 +21,7 @@ import type { SauceLimits } from "../limits.ts";
 import { SauceBytes, type SauceValue } from "../value.ts";
 import { OUTPUT_KEEP_CHARS } from "../options.ts";
 import { RUN_JOURNAL_FILE, SauceJournal, newRunId, runDirFor } from "./journal.ts";
+import { readSessionCwd, writeSessionCwd } from "./cwd-state.ts";
 import { SauceBroker, type SauceBrokerOptions } from "./broker.ts";
 import { brokerCommands, externalExecCommand } from "./commands.ts";
 import { assembleRunResult, type SauceRunOutcome } from "./digest.ts";
@@ -29,6 +30,15 @@ export interface RunSauceOptions {
   workspace: Workspace;
   /** The session's compiled rule-set. */
   rules: ApprovalRules;
+  /** Ruling B (owner, 2026-12-11): the harness SESSION identity (the tool
+   *  wiring passes the agent's sessionId). With a key, the run's cd state
+   *  persists across calls: `cd` in one call changes the start cwd of the
+   *  next call in the same session, and the persisted cwd is re-resolved
+   *  against the workspace on entry (a stale/broken entry falls back to the
+   *  root -- persistence never bypasses resolveSafe). Absent = no
+   *  persistence: every call starts at the workspace root (the pre-ruling
+   *  behavior). */
+  sessionKey?: string;
   /** Injected run dir (tests); production mints one under the data dir. */
   runDir?: string;
   /** Injected journal (tests); opened from runDir otherwise, closed here. */
@@ -67,12 +77,30 @@ export async function runSauce(source: string, opts: RunSauceOptions): Promise<S
   const outputBudget = opts.maxOutputChars ?? OUTPUT_KEEP_CHARS;
   await mkdir(scratch, { recursive: true });
 
+  // Ruling B: the session's persisted cd state, re-resolved against the
+  // workspace ON ENTRY -- a stale or broken entry (the workspace changed
+  // under the session) falls back to the root, so persistence never inherits
+  // a broken cwd and never bypasses resolveSafe. No session key: no
+  // persistence, the pre-ruling behavior.
+  let initialCwd: string | undefined;
+  if (opts.sessionKey !== undefined) {
+    const stored = readSessionCwd(opts.sessionKey);
+    if (stored !== undefined) {
+      try {
+        initialCwd = opts.workspace.resolveSafe(stored);
+      } catch {
+        initialCwd = undefined; // broken entry: the run starts at the root
+      }
+    }
+  }
+
   const brokerOpts: SauceBrokerOptions = {
     workspace: opts.workspace,
     rules: opts.rules,
     journal,
     runId,
     scratch,
+    ...(initialCwd !== undefined ? { initialCwd } : {}),
     ...(opts.broker ?? {}),
   };
   const broker = new SauceBroker(brokerOpts);
@@ -145,6 +173,13 @@ export async function runSauce(source: string, opts: RunSauceOptions): Promise<S
       digestDropped: 0,
     };
   }
+
+  // Ruling B: persist this run's cd state for the next call in the same
+  // session. The broker's #cwd only ever moves on a SUCCESSFUL cd (a refusal
+  // precedes the move), so a failed cd cannot poison the next call -- and a
+  // parse failure never reached a cd at all (its write-back is a no-op on
+  // the entry the run started from).
+  if (opts.sessionKey !== undefined) writeSessionCwd(opts.sessionKey, broker.cwd);
 
   await journal
     .append({

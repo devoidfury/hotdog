@@ -16,6 +16,7 @@ sauce is a designed shell language whose program plane is not a runtime: the mod
 | `src/experimental/sauce/host/exec-plane.ts` | P2: the exec spawn plane -- argv only, agentSpawnEnv, planFor fence, process-group kill ladder, output cap |
 | `src/experimental/sauce/host/commands.ts` | P2/P3: the command table -- the mediated ops over the broker + the pure stdlib + the external door |
 | `src/experimental/sauce/host/journal.ts`, `digest.ts`, `run.ts` | P2: the run journal (fsync-before-effect), the digest/result assembly (codemode's shape), the end-to-end runner |
+| `src/experimental/sauce/host/cwd-state.ts` | P3: the per-session cwd persistence (ruling B below): the session-key -> last-cd map runSauce reads on entry and writes back |
 | `src/experimental/sauce/host/tool.ts` | P3: the model-facing `sauce` tool -- envelope discipline, schema, execute() |
 | `src/experimental/sauce/prompt.ts` | P3: the system-prompt learning chunk (grammar card, sugar rule, vocabulary, top-10 patterns, door guidance) |
 | `src/experimental/sauce/shadow.ts` | the wire shadow: the settled set {bash, head, tail, grep, find} off the model wire while loaded (pure subtraction; keep-direct + pinned exempt) |
@@ -23,7 +24,7 @@ sauce is a designed shell language whose program plane is not a runtime: the mod
 
 ## The language at a glance
 
-Seven values (null, bool, number, string, bytes, list, record), no prototype chain, one truthiness rule (only `false` and `null` are falsy). Pipelines move values, not byte soup; the only conversions are the four documented seams (text<->lines, bytes<->text). Sugar: a statement whose first word is not a keyword is a command call -- each word exactly one argv element, no word splitting, no globbing, no `$VAR`. A word naming a builtin is that builtin; any other word runs the external program (PATH-resolved, argv only, no shell). Quoting: `'...'` literal, `"..."` with `\n \t \\ \" \uXXXX`, `"""..."""` multi-line. No interpolation, no heredocs, no redirects, no `&&`. A bound name shadows a program of the same name -- a variable read is an expression, so reaching the program takes `exec` (rule 2.6.8 below).
+Seven values (null, bool, number, string, bytes, list, record), no prototype chain, one truthiness rule (only `false` and `null` are falsy). Pipelines move values, not byte soup; the only conversions are the four documented seams (text<->lines, bytes<->text). Sugar: a statement whose first word is not a keyword is a command call -- each word exactly one argv element, no word splitting, no globbing, no `$VAR`. A quoted string in EXPRESSION position (a binding's RHS, a `+` operand, a group) is a string value -- `s = "hello"` binds "hello" -- while a statement that starts with a quoted string is still a command call (ruling A below). A word naming a builtin is that builtin; any other word runs the external program (PATH-resolved, argv only, no shell). Quoting: `'...'` literal, `"..."` with `\n \t \\ \" \uXXXX`, `"""..."""` multi-line. No interpolation, no heredocs, no redirects, no `&&`. A bound name shadows a program of the same name -- a variable read is an expression, so reaching the program takes `exec` (rule 2.6.8 below). The cd state persists per session across calls (ruling B below).
 
 The frozen vocabulary (2.4): files `read`/`read_lines`/`write`/`list_dir`/`glob`/`grep`/`find`; lines `head`/`tail`/`slice`/`fields`/`sort`/`uniq`/`count_by`/`trim`/`sub`/`suball`/`find_line`; data `lines`/`count`/`split`/`join`/`field`/`json`/`len`/`keys`/`has`/`range`/`str`/`to_text`/`to_bytes`; process `exec`/`sleep`; plus `cd`. Promotion candidates (line_count, hash, which, diff, each) are deliberately NOT in v1. Deferred (they need host surface): `append`, `exists`, `size`, `rm` (rides `exec`), `http`.
 
@@ -203,6 +204,30 @@ The top-pattern table rendered bash -> sauce pairs whose bash side carried `2>&1
 
 - New guidance lines (each pinned): the pipeline boundary, the no-redirect sentence, the glob recursion sentence, the mediated-find sentence. The top-pattern table now renders sauce forms only.
 - Chunk size: 5187 chars before, 5530 after (the cap in the suite is 6000).
+
+## Owner rulings A + B (2026-12-11)
+
+Two owner-settled rulings landed together; both are pinned by `tests/experimental/sauce-string-rhs-cwd.test.ts`.
+
+### Ruling A: a quoted string in expression position is a string value
+
+Before, `s = "hello"` EXECUTED the program `hello` (a binding's RHS is a pipeline of terms, and a term whose first lexeme is quoted was a cmdcall -- rule 2.6.1 at term level). The RHS is an EXPRESSION position: quoted strings there are data.
+
+- `s = "hello"` binds "hello"; `s = 'hello'` the same; `s = "a" + "b"` is "ab"; `s = "x" + str(2)` is "x2" (the old "unquoted '(' in command arguments" parse error is gone); parens group expressions: `("" + "a") + "b"` is "ab", in an RHS or as a statement.
+- **The boundary (one sentence):** a quoted string in EXPRESSION position -- a binding's RHS, a `+` operand, a group -- is a string value; a statement that STARTS with a quoted string is still a command call.
+- Statement-level sugar is untouched: `"ls" -la` runs ls; `git status --short` runs git; escapes (`\n \t \" \\ \uXXXX` in `"..."`, literal in `'...'`), the bracket-quoting rules (2.6.4) and the single-vs-double quote rules keep their current meaning.
+- **The one carve-back:** a quoted lexeme that another sugar word FOLLOWS is still a word list even in expression position -- `s = "ls" -la` binds the exec record, not the string "ls". The check is `sugarWordsFollow` (lexer.ts): a raw-source look after the quoted lexeme -- another quote or a bare-word character continues the run; `+` (the concatenation operator), a delimiter, or EOF does not. It cannot fail, the same shape as the lexer's `identFollow`.
+- Implementation: the parser carries an `#exprPosition` flag, set while parsing a binding's RHS pipeline and a group's contents (`parser.ts`); a `str` term there becomes `#parseExpr()` unless `sugarWordsFollow` says a word continues it. The evaluator needed no change: a `lit` term is already a legitimate first pipeline stage.
+- No pinned sugar law (2.6.x) or golden tree contradicted the ruling -- 2.6.1's "a quoted first lexeme is a cmdcall" is a STATEMENT-level claim and stays true -- so no law text changed. The behavior change is confined to the expression positions the ruling names.
+
+### Ruling B: the cwd persists per session
+
+Before, every sauce call started at the workspace root: the broker's cd state (`#cwd`) died with its run, so `cd "dir"` never reached the next call.
+
+- **The keying design:** `runSauce` takes an optional `sessionKey` (the harness session identity -- the tool wiring passes the agent's sessionId). `host/cwd-state.ts` is the process-wide map from session key to that session's last cd state (an absolute, fence-accepted path). With a key, the run's end writes the broker's cwd back to the map; the next call in the same session starts there. Absent key = no persistence = the pre-ruling behavior (byte-for-byte: every call starts at the workspace root). A fresh session has no entry and starts at the root.
+- **The fence is never bypassed:** the persisted cwd is re-resolved through `workspace.resolveSafe` ON ENTRY (run.ts). A stale or broken entry -- the workspace changed under the session, the directory left the roots -- falls back to the workspace root. A `cd` that ERRORED never moved the broker's cwd (the refusal precedes the move), so a failed cd cannot poison the next call; what persists is only what the fence already accepted once.
+- The broker gained `initialCwd` (its starting point, default the workspace root); the run's cd state and the `cd` op semantics are otherwise unchanged.
+- **Production wiring is pending on `host/tool.ts`** (owner WIP, this change does not touch it): `SauceTool.execute` must pass `sessionKey: <the agent's sessionId>` in its `runSauce` options (the agent rides the tool context as `ctx.get("agent")`). Until that line lands, production calls carry no key and behave as before; the mechanism and the tests are complete and pinned.
 
 ## Loading and wiring
 

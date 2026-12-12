@@ -1,7 +1,7 @@
 {
   "log_level": "warn",
   "log_target": "stderr",
-  "default_model": "mf-ai/qwen3.8-flash-next",
+  "default_model": "mf-ai/qwen4-35b-a3b",
   "tool_call_display_format": " 🔧 {} {}",
   "show-token-use": true,
   "extension-paths": ["@extensions", "@experimental"],
@@ -11,7 +11,7 @@
     "paths": [".", "/skills", "/data", "/tmp", "/etc/hotdog"]
   },
   "model-groups": {
-    "coders": ["qwen3.8-flash-next"]
+    "coders": ["qwen4-35b-a3b", "qwen3.8-flash-next"]
   },
   "profiles": {
     "explorer": {
@@ -53,17 +53,24 @@
   },
   "providers": [
     {
+      "name": "ai365",
+      "fetch-models": true,
+      "task-lanes": 3
+    },
+    {
       "name": "mf-ai",
       "fetch-models": true,
       "apiKey": "$HOTDOG_ALT_KEY",
       "url": "$HOTDOG_ALT_URL",
-      "taskLanes": 2
+      "taskLanes": 3
     }
   ],
   "codeMode": {
     "enabled": true
   },
   "userGate": {
-    "enabled": true
+    "enabled": true,
+    "ask": ["bash.cmd=rm","bash.cmd=sudo","bash.cmd=nc","bash.cmd=dd", "bash.cmd=bash", "bash.cmd=sh", "bash.cmd=dash", "bash.cmd=zsh"],
+    "deny": ["bash.cmd=curl","bash.cmd=wget"]
   }
 }

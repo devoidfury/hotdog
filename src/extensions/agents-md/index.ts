@@ -41,6 +41,7 @@ export function create(core: CoreContext): ExtensionInstance {
     hooks: {
       [HOOKS.SYSTEM_PROMPT_BUILD]: async (_data) => {
         const autoload = getExtensionConfig<{ autoload?: boolean }>(core, "agentsMd").autoload !== false;
+        if (!autoload) return;
         const content = await buildAgentsMdChunk(autoload);
         return { name: "project-context", priority: 300, content };
       },

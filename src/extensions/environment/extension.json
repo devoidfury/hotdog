@@ -6,7 +6,13 @@
   "configSchema": {
     "environment": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether to contribute the environment/system-notice section to the system prompt. Set false for a SOUL-only prompt with no harness-injected notices."
+        }
+      },
       "additionalProperties": false,
       "layers": [
         { "source": "config", "key": "environment" },

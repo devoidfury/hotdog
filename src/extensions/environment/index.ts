@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { HOOKS } from "@core/hooks.ts";
 import { logger } from "@utils/logger.ts";
 import { render } from "@utils/render.ts";
-import { ExtensionInstance } from "@core/extensions/types.ts";
+import { getExtensionConfig, type CoreContext, type ExtensionInstance } from "@core/extensions/types.ts";
 import type { Agent } from "@core/agent.ts";
 
 const TEMPLATE_PATH = join(import.meta.dirname, "environment_chunk.md");
@@ -34,10 +34,11 @@ async function buildEnvironmentChunk(agent: Agent): Promise<string> {
   return render(template, context);
 }
 
-export function create(): ExtensionInstance {
+export function create(core?: CoreContext): ExtensionInstance {
   return {
     hooks: {
       [HOOKS.SYSTEM_PROMPT_BUILD]: async ({ agent }) => {
+        if (core && getExtensionConfig<{ enabled?: boolean }>(core, "environment").enabled === false) return;
         const content = await buildEnvironmentChunk(agent);
         return { name: "info", priority: 100, content };
       },

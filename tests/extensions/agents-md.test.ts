@@ -79,7 +79,8 @@ describe("agents-md extension", () => {
     const extension = create(core);
     const hook = extension.hooks![HOOKS.SYSTEM_PROMPT_BUILD]!;
     const result = await hook({} as any);
-    expect((result as any).content).not.toContain("Should Not Appear");
+    // autoload:false ships no chunk at all, not an empty template.
+    expect(result).toBeUndefined();
   });
 
   it("autoloads by default when config is absent", async () => {

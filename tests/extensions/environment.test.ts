@@ -10,6 +10,13 @@ describe("environment extension", () => {
     expect(extension.hooks![HOOKS.SYSTEM_PROMPT_BUILD]!).toBeInstanceOf(Function);
   });
 
+  it("emits no chunk when environment.enabled is false", async () => {
+    const extension = create({ config: { environment: { enabled: false } } } as any);
+    const hook = extension.hooks![HOOKS.SYSTEM_PROMPT_BUILD]!;
+    const result = await hook({ agent: { model: "test" } as any });
+    expect(result).toBeUndefined();
+  });
+
   it("hook returns info chunk with priority 100", async () => {
     const extension = create();
     const hook = extension.hooks![HOOKS.SYSTEM_PROMPT_BUILD]!;

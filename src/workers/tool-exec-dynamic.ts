@@ -33,7 +33,7 @@ import {
 } from "@core/tool-exec-protocol.ts";
 import { PROJECT_ROOT } from "@core/tool-exec-layout.ts";
 import { Workspace } from "@utils/workspace.ts";
-import { resolve } from "node:path";
+import { resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // ── Descriptor-driven tool loading ──────────────────────────────────────────
@@ -74,7 +74,11 @@ function isUnderProjectRoot(moduleUrl: string): boolean {
   // Bun decodes %00 where Node's fileURLToPath throws; a NUL byte never names a file.
   if (path.includes("\0")) return false;
   const root = resolve(PROJECT_ROOT);
-  return path.startsWith(root.endsWith("/") ? root : `${root}/`);
+  const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
+  // Windows paths are case-insensitive; drive-letter/segment casing may
+  // differ between the descriptor URL and PROJECT_ROOT derivations.
+  if (process.platform === "win32") return path.toLowerCase().startsWith(prefix.toLowerCase());
+  return path.startsWith(prefix);
 }
 
 /**

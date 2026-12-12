@@ -42,7 +42,7 @@
 
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { AgentError, formatError } from "@core/error.ts";
 import { joinDataDir, isSafeSessionId } from "@core/session/session-log.ts";
 import { logger } from "@utils/logger.ts";
@@ -117,8 +117,8 @@ export class NotesStore {
 
   constructor(path: string) {
     this.#path = path;
-    this.#dir = path.slice(0, path.lastIndexOf("/"));
-    this.#base = path.slice(path.lastIndexOf("/") + 1);
+    this.#dir = dirname(path);
+    this.#base = basename(path);
   }
 
   /** Open (or start empty when the sidecar is absent) one session's store.

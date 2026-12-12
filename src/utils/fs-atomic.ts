@@ -19,6 +19,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { link, mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { formatError } from "@core/error.ts";
 import { logger } from "./logger.ts";
 
@@ -38,9 +39,8 @@ async function isGone(p: string): Promise<boolean> {
 export async function createExclusive(path: string, contents: string): Promise<boolean> {
   // Hidden sibling temp (leading dot): never matches a prefix-glob of the
   // target file (slot-* ledgers count their own files by readdir).
-  const dir = path.slice(0, path.lastIndexOf("/") + 1);
-  const base = path.slice(path.lastIndexOf("/") + 1);
-  const tmp = `${dir}.${base}.new-${process.pid}-${randomBytes(4).toString("hex")}`;
+  const dir = dirname(path);
+  const tmp = join(dir, `.${basename(path)}.new-${process.pid}-${randomBytes(4).toString("hex")}`);
   const linkIn = async (): Promise<boolean> => {
     try {
       await link(tmp, path);

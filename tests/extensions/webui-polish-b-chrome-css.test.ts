@@ -17,23 +17,10 @@
 //        and they must never shadow a base selector for these test helpers).
 
 import { describe, it, expect } from "bun:test";
-import { readWebuiStyles } from "./webui-styles.ts";
+import { readWebuiStyles, webuiDeclarations } from "./webui-styles.ts";
 
 const CSS = readWebuiStyles();
-
-/** The body of the rule whose selector line is exactly `sel {` (any indent,
- *  first match), declarations only (comments stripped). */
-function declarations(sel: string): string {
-  const lines = CSS.split("\n");
-  const idx = lines.findIndex((l) => l.trim() === `${sel} {`);
-  if (idx < 0) throw new Error(`rule ${sel} missing from styles.css`);
-  let body = "";
-  for (let i = idx + 1; i < lines.length; i++) {
-    if (lines[i]!.includes("}")) break;
-    body += lines[i] + "\n";
-  }
-  return body.replace(/\/\*[\s\S]*?\*\//g, "");
-}
+const declarations = (sel: string): string => webuiDeclarations(CSS, sel);
 
 describe("read-only banner chips: visible keyboard focus", () => {
   it("the close controls carry the inset accent outline focus grammar", () => {

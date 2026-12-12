@@ -25,7 +25,7 @@ import {
   resetLoggerForTesting,
   type LogEvent,
 } from "@utils/logger.ts";
-import { makeWsMockAgent, createWsMockCore, createWsMockWs } from "../mocks/websocket.ts";
+import { makeWsMockAgent, createWsMockCore, createWsMockWs, waitForMessage } from "../mocks/websocket.ts";
 import { TMP_PARENT } from "../mocks/io.ts";
 
 const SESSIONS_DIR = mkdtempSync(join(TMP_PARENT, "hotdog-resume-model-"));
@@ -178,22 +178,6 @@ describe("adoptSessionLog idempotency", () => {
 // nor replayed, and the resuming socket only subscribes during attach. The
 // fix emits the warning AFTER attach (same slot the held-question replay
 // uses), so a resuming client's transcript carries it.
-
-async function waitForMessage(
-  ws: { messages: string[] },
-  type: string,
-  timeoutMs = 2000,
-): Promise<any> {
-  const start = Date.now();
-  for (;;) {
-    const found = ws.messages
-      .map((m) => { try { return JSON.parse(m); } catch { return null; } })
-      .find((m) => m && m.type === type);
-    if (found) return found;
-    if (Date.now() - start > timeoutMs) throw new Error(`Timed out waiting for ${type}`);
-    await new Promise((r) => setTimeout(r, 5));
-  }
-}
 
 function parsedMessages(ws: { messages: string[] }): any[] {
   return ws.messages

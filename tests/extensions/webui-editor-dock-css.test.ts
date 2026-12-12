@@ -18,23 +18,10 @@
 //    longer needs its own wrap.
 
 import { describe, it, expect } from "bun:test";
-import { readWebuiStyles } from "./webui-styles.ts";
+import { readWebuiStyles, webuiRuleBody } from "./webui-styles.ts";
 
 const CSS = readWebuiStyles();
-
-/** The body of the rule whose selector line is exactly `sel {` (any indent,
- *  first match). Indent-tolerant: the editor-mode rules ride an @media. */
-function ruleBody(sel: string): string {
-  const lines = CSS.split("\n");
-  const idx = lines.findIndex((l) => l.trim() === `${sel} {`);
-  if (idx < 0) throw new Error(`rule ${sel} missing from styles.css`);
-  let body = "";
-  for (let i = idx + 1; i < lines.length; i++) {
-    if (lines[i]!.includes("}")) break;
-    body += lines[i] + "\n";
-  }
-  return body;
-}
+const ruleBody = (sel: string): string => webuiRuleBody(CSS, sel);
 
 describe("editor dock closes as one block (styles.css)", () => {
   const railSel = ".editor-mode:has(#chat-area.chat-dock-hidden) #sidebar";

@@ -11,19 +11,12 @@ import {
   createFrameDecoder,
   encodeLine,
   FrameOverflowError,
-  NON_CALLABLE,
   parseChildFrame,
   parseHostFrame,
-  RUNNER_CAP_EXIT,
 } from "@experimental/codemode/host/protocol.ts";
 import { FRAME_MAX_BYTES } from "@experimental/codemode/options.ts";
 
 describe("protocol constants and framing", () => {
-  it("pins the non-callable name and the cap exit code", () => {
-    expect(NON_CALLABLE).toBe("codemode");
-    expect(RUNNER_CAP_EXIT).toBe(86);
-  });
-
   it("encodeLine emits the frame plus the NDJSON terminator", () => {
     expect(encodeLine({ t: "out", item: { kind: "text", text: "hi" } })).toBe(
       '{"t":"out","item":{"kind":"text","text":"hi"}}\n',

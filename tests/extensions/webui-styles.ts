@@ -47,3 +47,53 @@ export function webuiStylesFilesOnDisk(): string[] {
     .filter((f) => f.endsWith(".css"))
     .sort();
 }
+
+// ── Rule readers over the expanded sheet ────────────────────────────────────
+// The dom-helper has no CSSOM, so the read-the-CSS pins search the sheet's
+// TEXT. These three readers cover the shapes those pins need; a missing rule
+// throws rather than returning "" (an empty body would satisfy every `not`
+// pin silently).
+
+const stripComments = (css: string): string => css.replace(/\/\*[\s\S]*?\*\//g, "");
+
+/** The body of the first rule whose selector line is exactly `sel {`, at any
+ *  indent, comments intact. Indent-tolerant on purpose: rules inside an
+ *  @media ride an indent, and a `\n${sel} {` search misses them. */
+export function webuiRuleBody(css: string, sel: string): string {
+  const lines = css.split("\n");
+  const idx = lines.findIndex((l) => l.trim() === `${sel} {`);
+  if (idx < 0) throw new Error(`rule ${sel} missing from styles.css`);
+  let body = "";
+  for (let i = idx + 1; i < lines.length; i++) {
+    if (lines[i]!.includes("}")) break;
+    body += lines[i] + "\n";
+  }
+  return body;
+}
+
+/** As webuiRuleBody, comments stripped -- prose may name the very property a
+ *  pin forbids. */
+export function webuiDeclarations(css: string, sel: string): string {
+  return stripComments(webuiRuleBody(css, sel));
+}
+
+/** Every rule body whose selector list ENDS with `sel` (the last selector
+ *  before the `{`), so compound rules answer under every name they carry and
+ *  a multi-line selector list answers under its tail. Unlike webuiRuleBody
+ *  this returns [] for a miss, which is how the absence pins read it. */
+export function webuiBodies(css: string, sel: string): string[] {
+  const esc = sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return [...css.matchAll(new RegExp(`${esc}\\s*\\{([^}]*)\\}`, "g"))].map((m) => m[1]!);
+}
+
+/** Every balanced rule block in the sheet as {sel, body}, comments stripped.
+ *  The sheet's only nesting (@media/@keyframes) is transparent to this: the
+ *  innermost blocks are what the regex yields. */
+export function webuiRules(css: string): { sel: string; body: string }[] {
+  const bare = stripComments(css);
+  const out: { sel: string; body: string }[] = [];
+  for (const m of bare.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    out.push({ sel: m[1]!.trim(), body: m[2]! });
+  }
+  return out;
+}

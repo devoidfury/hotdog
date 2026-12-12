@@ -15,25 +15,12 @@
 //       caret drifts by (measured - real) x column.
 
 import { describe, it, expect } from "bun:test";
-import { readWebuiStyles } from "./webui-styles.ts";
+import { readWebuiStyles, webuiDeclarations } from "./webui-styles.ts";
 // The tab-stop pin binds the CSS number to the EXPORTED model constant.
 import { TAB_STOP } from "../../src/extensions/webui/ui/files/editor/editor-buffer";
 
 const CSS = readWebuiStyles();
-
-/** The body of the rule whose selector line is exactly `sel {` (any indent,
- *  first match), comments stripped. */
-function declarations(sel: string): string {
-  const lines = CSS.split("\n");
-  const idx = lines.findIndex((l) => l.trim() === `${sel} {`);
-  if (idx < 0) throw new Error(`rule ${sel} missing from styles.css`);
-  let body = "";
-  for (let i = idx + 1; i < lines.length; i++) {
-    if (lines[i]!.includes("}")) break;
-    body += lines[i] + "\n";
-  }
-  return body.replace(/\/\*[\s\S]*?\*\//g, "");
-}
+const declarations = (sel: string): string => webuiDeclarations(CSS, sel);
 
 describe("workbench file tabs own the full pane (styles.css)", () => {
   it("the tree/empty default still scrolls in #workbench-body", () => {
@@ -113,19 +100,8 @@ describe("tab stops: CSS paint equals the model's TAB_STOP", () => {
   // while the buffer model counts TAB_STOP=4 cells -- every caret/click on
   // a tab-indented file would land mid-glyph. The number must therefore be
   // bound to the EXPORTED constant, not a literal that can silently drift.
-  const ruleOf = (sel: string): string => {
-    const lines = CSS.split("\n");
-    const idx = lines.findIndex((l) => l.trim() === `${sel} {`);
-    if (idx < 0) throw new Error(`rule ${sel} missing from styles.css`);
-    let body = "";
-    for (let i = idx + 1; i < lines.length; i++) {
-      if (lines[i]!.includes("}")) break;
-      body += lines[i] + "\n";
-    }
-    return body.replace(/\/\*[\s\S]*?\*\//g, "");
-  };
   const tabSize = (sel: string): string | undefined =>
-    ruleOf(sel).match(/(?:^|\s)tab-size:\s*(\d+)/)?.[1];
+    declarations(sel).match(/(?:^|\s)tab-size:\s*(\d+)/)?.[1];
 
   it("editor code, the measure probe, and the viewer all tab at TAB_STOP", () => {
     const stop = String(TAB_STOP);
@@ -137,7 +113,7 @@ describe("tab stops: CSS paint equals the model's TAB_STOP", () => {
   it("the capture textarea never steals a mouse press", () => {
     // Parked under the caret it must be pointer-transparent: focus/IME ride
     // programmatic focus(), clicks reach the rows underneath.
-    expect(ruleOf(".editor-input")).toContain("pointer-events: none");
+    expect(declarations(".editor-input")).toContain("pointer-events: none");
   });
 });
 

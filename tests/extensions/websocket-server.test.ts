@@ -14,7 +14,7 @@ import { LlmError } from "@core/error.ts";
 import { MessageLog } from "@core/context/message-log.ts";
 import type { AgentLike } from "@core/session/index.ts";
 import { TASK_STATUS } from "@core/session/task-types.ts";
-import { createWsMockCore, createWsMockAgentFactory, createWsMockWs, makeWsMockAgent } from "../mocks/websocket.ts";
+import { createWsMockCore, createWsMockAgentFactory, createWsMockWs, makeWsMockAgent, waitForMessage, waitForMessageOf } from "../mocks/websocket.ts";
 import { ToolRegistry } from "@core/extensions/tool-registry.ts";
 import { createToolFactory } from "@extensions/core-tools/index.ts";
 import { createFixture, simpleTool, TMP_PARENT } from "../helpers.ts";
@@ -58,49 +58,13 @@ function writeFixtureLog(logId: string) {
   writeFileSync(join(SESSIONS_DIR, `${logId}.jsonl`), lines.join("\n") + "\n");
 }
 
-/**
- * Poll the mock socket until a message of the given type arrives.
- * Replaces fixed sleeps: deterministic on completion, fails loudly on timeout.
- * `after` limits the scan to messages sent after a given index.
- */
-async function waitForMessage(ws: MockWs, type: string, opts: { timeoutMs?: number; after?: number } = {}): Promise<any> {
-  const { timeoutMs = 2000, after = 0 } = opts;
-  const start = Date.now();
-  for (;;) {
-    const found = ws.messages.slice(after)
-      .map((m) => { try { return JSON.parse(m); } catch { return null; } })
-      .find((m) => m && m.type === type);
-    if (found) return found;
-    if (Date.now() - start > timeoutMs) throw new Error(`Timed out waiting for ${type} message`);
-    await new Promise((r) => setTimeout(r, 5));
-  }
-}
+// The pollers live beside createWsMockWs in tests/mocks/websocket.ts.
+const isCursorReport = (m: any): boolean =>
+  m.type === S2C.SESSION_STATE && m.key === "cursor";
 
 /** Poll until the attach's cursor report (sessionState key=cursor) arrives. */
 async function waitForCursor(ws: MockWs): Promise<void> {
-  const start = Date.now();
-  for (;;) {
-    const found = ws.messages
-      .map((m) => { try { return JSON.parse(m); } catch { return null; } })
-      .find((m) => m && m.type === S2C.SESSION_STATE && m.key === "cursor");
-    if (found) return;
-    if (Date.now() - start > 2000) throw new Error("Timed out waiting for cursor report");
-    await new Promise((r) => setTimeout(r, 5));
-  }
-}
-
-/** Poll until a message matching the predicate arrives. */
-async function waitForMessageOf(ws: MockWs, pred: (m: any) => boolean, opts: { timeoutMs?: number } = {}): Promise<any> {
-  const { timeoutMs = 2000 } = opts;
-  const start = Date.now();
-  for (;;) {
-    const found = ws.messages
-      .map((m) => { try { return JSON.parse(m); } catch { return null; } })
-      .find((m) => m && pred(m));
-    if (found) return found;
-    if (Date.now() - start > timeoutMs) throw new Error("Timed out waiting for matching message");
-    await new Promise((r) => setTimeout(r, 5));
-  }
+  await waitForMessageOf(ws, isCursorReport, "cursor report");
 }
 
 function lastMessage(ws: MockWs): any {
@@ -722,10 +686,8 @@ describe("createWsServer", () => {
     // from memory, so no log coordinate can be claimed).
     const cursor = await waitForMessageOf(
       ws,
-      (m: any) =>
-        m.type === S2C.SESSION_STATE &&
-        m.key === "cursor" &&
-        m.sessionId === created.sessionId,
+      (m: any) => isCursorReport(m) && m.sessionId === created.sessionId,
+      "fork cursor report",
     );
     expect(cursor.value).toBe(0);
   });
@@ -1339,14 +1301,7 @@ async function usageReproServer() {
 
 /** Poll until the attach burst past `after` closes with a cursor report. */
 async function waitForCursorAfter(ws: MockWs, after: number): Promise<void> {
-  const start = Date.now();
-  for (;;) {
-    const found = ws.messages.slice(after)
-      .some((m) => { try { const p = JSON.parse(m); return p.type === S2C.SESSION_STATE && p.key === "cursor"; } catch { return false; } });
-    if (found) return;
-    if (Date.now() - start > 2000) throw new Error("Timed out waiting for cursor report");
-    await new Promise((r) => setTimeout(r, 5));
-  }
+  await waitForMessageOf(ws, isCursorReport, "cursor report", { after });
 }
 
 describe("usage records survive restart-resume + log detour + switch back", () => {
@@ -1968,6 +1923,7 @@ describe("reconnect attach with session id + cursor", () => {
     const refresh = await waitForMessageOf(
       other,
       (m: any) => m.type === S2C.SESSIONS && m.sessions.some((s: any) => s.id === "reconnect-broadcast"),
+      "sessions refresh",
     );
     expect(refresh.sessions.some((s: any) => s.id === "reconnect-broadcast")).toBe(true);
 
@@ -2047,10 +2003,7 @@ describe("reconnect attach with session id + cursor", () => {
 
     const chunk = await waitForMessage(ws, S2C.STREAMING_CHUNK);
     expect(chunk.content).toBe("half of the response");
-    const cursor = await waitForMessageOf(
-      ws,
-      (m: any) => m.type === S2C.SESSION_STATE && m.key === "cursor",
-    );
+    const cursor = await waitForMessageOf(ws, isCursorReport, "cursor report");
     expect(cursor.value).toBe(0);
   });
 

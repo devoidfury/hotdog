@@ -10,29 +10,11 @@
 // dom-helper has no CSSOM, so these are structural pins on styles.css.
 
 import { describe, it, expect } from "bun:test";
-import { readWebuiStyles } from "./webui-styles.ts";
+import { readWebuiStyles, webuiRuleBody, webuiDeclarations } from "./webui-styles.ts";
 
 const CSS = readWebuiStyles();
-
-/** The body of the rule whose selector line is exactly `sel {` (any indent,
- *  first match). */
-function ruleBody(sel: string): string {
-  const lines = CSS.split("\n");
-  const idx = lines.findIndex((l) => l.trim() === `${sel} {`);
-  if (idx < 0) throw new Error(`rule ${sel} missing from styles.css`);
-  let body = "";
-  for (let i = idx + 1; i < lines.length; i++) {
-    if (lines[i]!.includes("}")) break;
-    body += lines[i] + "\n";
-  }
-  return body;
-}
-
-/** The rule's DECLARATIONS (comments stripped -- prose may name the very
- *  property a pin forbids). */
-function declarations(sel: string): string {
-  return ruleBody(sel).replace(/\/\*[\s\S]*?\*\//g, "");
-}
+const ruleBody = (sel: string): string => webuiRuleBody(CSS, sel);
+const declarations = (sel: string): string => webuiDeclarations(CSS, sel);
 
 describe("file viewer: head is pure sheet, chrome rides the foot (styles.css)", () => {
   it("the head rules stay dead: no .file-view-header, no .file-view-name", () => {

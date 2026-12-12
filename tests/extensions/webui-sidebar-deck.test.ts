@@ -8,18 +8,10 @@
 // sessions.test.tsx; this file pins what the classes paint.
 
 import { describe, it, expect } from "bun:test";
-import { readWebuiStyles } from "./webui-styles.ts";
+import { readWebuiStyles, webuiRuleBody, webuiBodies } from "./webui-styles.ts";
 
 const CSS = readWebuiStyles();
-
-/** The body of the rule whose selector is exactly `sel` (first match). */
-function ruleBody(sel: string): string {
-  const at = CSS.indexOf(`\n${sel} {`);
-  if (at < 0) throw new Error(`rule ${sel} missing from styles.css`);
-  const start = CSS.indexOf("{", at);
-  const end = CSS.indexOf("}", start);
-  return CSS.slice(start + 1, end);
-}
+const ruleBody = (sel: string): string => webuiRuleBody(CSS, sel);
 
 describe("deck join (deck.html option 2): the joined card and hung section", () => {
   it("the joined card squares off its bottom-left corner and closes the gutter", () => {
@@ -49,12 +41,13 @@ describe("deck join (deck.html option 2): the joined card and hung section", () 
 
 describe("deck-card borders on the live subagent rows", () => {
   // Multi-selector rule: the pair is the contract (the mockup's deck-card
-  // applies to every live task), pinned as one source match.
+  // applies to every live task), pinned as one source match. The list spans
+  // two lines, so it reads through webuiBodies under its tail selector.
   const BASE_SEL = ".subagent-row.status-running,\n.subagent-row.status-queued";
 
   it("running and queued rows wear 1px --border against a 2px LEFT edge", () => {
     expect(CSS).toContain(`${BASE_SEL} {`);
-    const body = ruleBody(BASE_SEL);
+    const body = webuiBodies(CSS, ".subagent-row.status-queued")[0]!;
     expect(body).toContain("border-color: var(--border)");
     expect(body).toContain("border-left-width: 2px");
     // The wider left border would shift the label off the settled rows'

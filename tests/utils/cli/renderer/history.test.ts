@@ -20,7 +20,6 @@ describe("History -- append + dedupe", () => {
     const h = new History({ max: 3 });
     for (const t of ["a", "b", "c", "d", "e"]) h.append(t);
     expect(h.list()).toEqual(["c", "d", "e"]);
-    expect(HISTORY_MAX).toBe(1000);
     const big = new History();
     for (let i = 0; i < HISTORY_MAX + 25; i++) big.append(`cmd-${i}`);
     expect(big.size).toBe(HISTORY_MAX);

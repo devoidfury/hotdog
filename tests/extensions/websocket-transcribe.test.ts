@@ -10,7 +10,7 @@ import {
   MAX_TRANSCRIBE_BASE64_CHARS,
 } from "@extensions/websocket/constants.ts";
 import { C2S, S2C } from "@extensions/websocket/protocol.ts";
-import { createWsMockCore, createWsMockAgentFactory, createWsMockWs } from "../mocks/websocket.ts";
+import { createWsMockCore, createWsMockAgentFactory, createWsMockWs, waitForMessage } from "../mocks/websocket.ts";
 
 type MockWs = ReturnType<typeof createWsMockWs>;
 
@@ -42,20 +42,6 @@ beforeEach(() => {
 
 const sttUrl = () => `http://localhost:${fakeStt.port}/v1/audio/transcriptions`;
 
-// Same polling helper as websocket-server.test.ts: deterministic on arrival.
-async function waitForMessage(ws: MockWs, type: string, opts: { timeoutMs?: number; after?: number } = {}): Promise<any> {
-  const { timeoutMs = 2000, after = 0 } = opts;
-  const start = Date.now();
-  for (;;) {
-    const found = ws.messages
-      .slice(after)
-      .map((m) => { try { return JSON.parse(m); } catch { return null; } })
-      .find((m) => m && m.type === type);
-    if (found) return found;
-    if (Date.now() - start > timeoutMs) throw new Error(`Timed out waiting for ${type} message`);
-    await new Promise((r) => setTimeout(r, 5));
-  }
-}
 
 let wsServer: ReturnType<typeof createWsServer> | null = null;
 

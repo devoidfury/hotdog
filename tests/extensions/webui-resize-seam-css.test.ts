@@ -7,20 +7,15 @@
 // webui-editor-dock-css.test.ts: the geometry lives in plain CSS, so the
 // assertions read the stylesheet.
 import { describe, it, expect } from "bun:test";
-import { readWebuiStyles } from "./webui-styles.ts";
+import { readWebuiStyles, webuiBodies } from "./webui-styles.ts";
 
 const CSS = readWebuiStyles();
 
-/** Every rule body whose selector list ENDS with `sel` (the last selector
- *  before the `{`), so the compound rules the dock seams share
- *  (`#dock-resize,\n#tree-col-resize { ... }`) answer under BOTH names --
- *  unlike the single-name line match webui-editor-dock-css.test.ts uses.
- *  `#sidebar-resize` cannot catch `#sidebar-resize::after` / `:hover` (the
- *  selector must abut the brace). */
-function bodies(sel: string): string[] {
-  const esc = sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return [...CSS.matchAll(new RegExp(`${esc}\\s*\\{([^}]*)\\}`, "g"))].map((m) => m[1]!);
-}
+// bodies() answers a compound rule under BOTH names it carries (the dock seams
+// share `#dock-resize,\n#tree-col-resize { ... }`), unlike a single-name line
+// match. `#sidebar-resize` cannot catch `#sidebar-resize::after` / `:hover`:
+// the selector must abut the brace.
+const bodies = (sel: string): string[] => webuiBodies(CSS, sel);
 
 const some = (sel: string, needle: string): boolean => bodies(sel).some((b) => b.includes(needle));
 

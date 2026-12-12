@@ -138,3 +138,53 @@ export function createWsMockWs(): HotdogServerSocket & { messages: string[] } {
     messages,
   } as unknown as HotdogServerSocket & { messages: string[] };
 }
+
+// ── Message pollers over a mock socket's `messages` log ─────────────────────
+// The server under test pushes frames asynchronously, so a pin that reads the
+// log immediately races it. These replace fixed sleeps: deterministic on
+// arrival, loud on timeout. Every one parses leniently (a frame mid-write is
+// not yet JSON) and polls at 5ms.
+
+/** A mock socket's message log, or anything shaped like it. */
+export type WsMessageLog = { messages: string[] };
+
+const parseAll = (ws: WsMessageLog): any[] =>
+  ws.messages.map((m) => { try { return JSON.parse(m); } catch { return null; } }).filter(Boolean);
+
+/** Poll until a message of the given type arrives. `after` limits the scan to
+ *  messages sent after that index, which is how a pin waits for the NEXT
+ *  frame of a type the socket has already sent. */
+export async function waitForMessage(
+  ws: WsMessageLog,
+  type: string,
+  opts: { timeoutMs?: number; after?: number } = {},
+): Promise<any> {
+  const { timeoutMs = 2000, after = 0 } = opts;
+  const start = Date.now();
+  for (;;) {
+    const found = parseAll({ messages: ws.messages.slice(after) }).find((m) => m.type === type);
+    if (found) return found;
+    if (Date.now() - start > timeoutMs) throw new Error(`Timed out waiting for ${type} message`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+/** Poll until a message matching the predicate arrives. `after` limits the
+ *  scan to messages sent after that index; `what` names the wait in the
+ *  timeout error. Both are re-read every tick, so a caller may pass a socket
+ *  whose log is still growing (or one it truncates mid-wait). */
+export async function waitForMessageOf(
+  ws: WsMessageLog,
+  pred: (m: any) => boolean,
+  what = "matching message",
+  opts: { timeoutMs?: number; after?: number } = {},
+): Promise<any> {
+  const { timeoutMs = 2000, after = 0 } = opts;
+  const start = Date.now();
+  for (;;) {
+    const found = parseAll({ messages: ws.messages.slice(after) }).find((m) => pred(m));
+    if (found) return found;
+    if (Date.now() - start > timeoutMs) throw new Error(`Timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}

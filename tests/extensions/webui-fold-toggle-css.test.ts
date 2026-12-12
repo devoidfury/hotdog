@@ -19,21 +19,10 @@
 //       accent-ink band) with the inset outline on focus-visible.
 
 import { describe, it, expect } from "bun:test";
-import { readWebuiStyles } from "./webui-styles.ts";
+import { readWebuiStyles, webuiRules } from "./webui-styles.ts";
 
 const CSS = readWebuiStyles();
-
-/** Every balanced rule block in the expanded sheet as {sel, body},
- *  comments stripped. The sheet's only nesting (@media/@keyframes) is
- *  transparent to this: the innermost blocks are what the regex yields. */
-function rules(): { sel: string; body: string }[] {
-  const bare = CSS.replace(/\/\*[\s\S]*?\*\//g, "");
-  const out: { sel: string; body: string }[] = [];
-  for (const m of bare.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-    out.push({ sel: m[1]!.trim(), body: m[2]! });
-  }
-  return out;
-}
+const rules = (): { sel: string; body: string }[] => webuiRules(CSS);
 
 const TOGGLE_SEL_RE = /tool-box-fold-toggle|tool-box-load|user-fold-toggle|tool-result-foot/;
 const toggleRules = rules().filter((r) => TOGGLE_SEL_RE.test(r.sel));

@@ -6,16 +6,10 @@
 // the transcript instead of covering it. Read-the-CSS pins (the dom-helper
 // has no CSSOM), same style as webui-resize-seam-css.test.ts.
 import { describe, it, expect } from "bun:test";
-import { readWebuiStyles } from "./webui-styles.ts";
+import { readWebuiStyles, webuiBodies } from "./webui-styles.ts";
 
 const CSS = readWebuiStyles();
-
-/** Every rule body whose selector list ENDS with `sel` (the last selector
- *  before the `{`), so compound rules answer under the name. */
-function bodies(sel: string): string[] {
-  const esc = sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return [...CSS.matchAll(new RegExp(`${esc}\\s*\\{([^}]*)\\}`, "g"))].map((m) => m[1]!);
-}
+const bodies = (sel: string): string[] => webuiBodies(CSS, sel);
 
 describe("queue box is an in-flow composer child (styles.css)", () => {
   it("the .queue-box rule declares NO overlay geometry", () => {

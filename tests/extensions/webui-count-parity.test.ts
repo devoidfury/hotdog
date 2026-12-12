@@ -16,7 +16,7 @@ import { createWsServer } from "@extensions/websocket/server.ts";
 import { listSessionLogs } from "@core/session/session-log.ts";
 import { HOOKS } from "@core/hooks.ts";
 import { C2S, S2C } from "@extensions/websocket/protocol.ts";
-import { createWsMockCore, createWsMockWs, makeWsMockAgent } from "../mocks/websocket.ts";
+import { createWsMockCore, createWsMockWs, makeWsMockAgent, waitForMessage } from "../mocks/websocket.ts";
 import { TMP_PARENT } from "../mocks/io.ts";
 
 const SESSIONS_DIR = mkdtempSync(join(TMP_PARENT, "hotdog-count-parity-"));
@@ -33,19 +33,6 @@ afterAll(() => {
 
 type MockWs = ReturnType<typeof createWsMockWs>;
 
-async function waitForMessage(ws: MockWs, type: string, opts: { timeoutMs?: number; after?: number } = {}): Promise<any> {
-  const { timeoutMs = 2000, after = 0 } = opts;
-  const start = Date.now();
-  for (;;) {
-    const found = ws.messages
-      .slice(after)
-      .map((m) => { try { return JSON.parse(m); } catch { return null; } })
-      .find((m) => m && m.type === type);
-    if (found) return found;
-    if (Date.now() - start > timeoutMs) throw new Error(`Timed out waiting for ${type} message`);
-    await new Promise((r) => setTimeout(r, 5));
-  }
-}
 
 /**
  * A ws server whose mock agents fire the real session-log extension's hooks

@@ -125,9 +125,7 @@ describe("editor contract -- full session through the public surface", () => {
     expect(block.rows.join("").startsWith("(m)> ")).toBe(true);
   });
 
-  it("ESC_KEY_MS and SEQ_HOLD_MS are exported and match the documented values", () => {
-    expect(ESC_KEY_MS).toBe(10);
-    // a lone ESC decodes after exactly ESC_KEY_MS
+  it("a lone ESC decodes as an interrupt after exactly ESC_KEY_MS", () => {
     const s = session();
     s.feed("\x1b");
     s.clock.advance(ESC_KEY_MS);

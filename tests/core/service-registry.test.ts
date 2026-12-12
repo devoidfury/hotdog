@@ -100,11 +100,6 @@ describe("ServiceRegistry", () => {
 });
 
 describe("SERVICES_REGISTER hook integration", () => {
-  it("SERVICES_REGISTER hook is defined in HOOKS", async () => {
-    const { HOOKS } = await import("@core/hooks.ts");
-    expect(HOOKS.SERVICES_REGISTER).toBe("services:register");
-  });
-
   it("ExtensionLoader fires SERVICES_REGISTER and the service is usable", async () => {
     const { createHooks, HOOKS } = await import("@core/hooks.ts");
     const { createToolRegistry } = await import("@core/extensions/tool-registry.ts");

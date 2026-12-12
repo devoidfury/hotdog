@@ -48,6 +48,15 @@ describe("computeDiffLines", () => {
     // stands (a fake offset beats nothing only in the direction of a lie).
     expect(computeDiffLines("a\nb", "a\nB", undefined, 0)[1]).toEqual({ kind: "del", text: "b", oldNo: 2 });
     expect(computeDiffLines("a\nb", "a\nB", undefined, 2.5)[1]).toEqual({ kind: "del", text: "b", oldNo: 2 });
+    // A replacement of differing length shifts the two sides apart: one line
+    // out, two in, so the trailing context reads a different number per gutter.
+    expect(computeDiffLines("a\nb\nc", "a\nB1\nB2\nc", undefined, 10)).toEqual([
+      { kind: "ctx", text: "a", oldNo: 10, newNo: 10 },
+      { kind: "del", text: "b", oldNo: 11 },
+      { kind: "add", text: "B1", newNo: 11 },
+      { kind: "add", text: "B2", newNo: 12 },
+      { kind: "ctx", text: "c", oldNo: 12, newNo: 13 },
+    ]);
   });
 
   it("caps each side and says how much it dropped on the placeholder", () => {
@@ -59,6 +68,9 @@ describe("computeDiffLines", () => {
     const info = lines.filter((l) => l.kind === "info");
     expect(info).toHaveLength(2);
     expect(info.map((l) => l.elided)).toEqual([15, 15]);
+    // The placeholder's own copy is hunk-header flavor ("… N more removed").
+    expect(info[0]!.text).toContain("15 more removed");
+    expect(info[1]!.text).toContain("15 more added");
     // Placeholders are not lines: they carry no gutter number and no stat.
     expect(info.every((l) => l.oldNo === undefined && l.newNo === undefined)).toBe(true);
     expect(diffStat(lines)).toEqual({ add: 5, del: 5 });

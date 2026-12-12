@@ -20,7 +20,7 @@ import {
   resetExecFenceOverridesForTesting,
 } from "@core/tool-exec-broker.ts";
 import { FENCE_OFF_NOTICE } from "@extensions/ui-interactive-cli/fence-command.ts";
-import { createWsMockCore, createWsMockAgentFactory, createWsMockWs } from "../mocks/websocket.ts";
+import { createWsMockCore, createWsMockAgentFactory, createWsMockWs, waitForMessageOf } from "../mocks/websocket.ts";
 import type { AgentLike } from "@core/session/index.ts";
 import { TMP_PARENT } from "../mocks/io.ts";
 type MockWs = ReturnType<typeof createWsMockWs>;
@@ -35,18 +35,6 @@ afterAll(() => {
   delete process.env.HOTDOG_SESSIONS_DIR;
   try { rmSync(SESSIONS_DIR, { recursive: true, force: true }); } catch {}
 });
-
-async function waitForMessage(ws: MockWs, pred: (m: any) => boolean, what: string, timeoutMs = 2000): Promise<any> {
-  const start = Date.now();
-  for (;;) {
-    const found = ws.messages
-      .map((m) => { try { return JSON.parse(m); } catch { return null; } })
-      .find((m) => m && pred(m));
-    if (found) return found;
-    if (Date.now() - start > timeoutMs) throw new Error(`Timed out waiting for ${what}`);
-    await new Promise((r) => setTimeout(r, 5));
-  }
-}
 
 const settle = () => new Promise((r) => setTimeout(r, 25));
 
@@ -79,7 +67,7 @@ async function connectWithSession(
   wsServer = createWsServer(core, { buildAgent: createWsMockAgentFactory() });
   const ws = createWsMockWs();
   wsServer.onUpgrade({ url: "/ws", headers: { host: "localhost" } }, ws);
-  const created = await waitForMessage(ws, (m) => m.type === S2C.SESSION_CREATED, "sessionCreated");
+  const created = await waitForMessageOf(ws, (m) => m.type === S2C.SESSION_CREATED, "sessionCreated");
   return { ws, sessionId: created.sessionId as string };
 }
 
@@ -132,7 +120,7 @@ describe("C2S execFence: validation and session binding", () => {
       // state). execFence says the refusal out loud instead of going silent.
       expect(spy.calls).toHaveLength(0);
       expect(getExecFencePolicy("no-such-session")).toBeNull();
-      const err = await waitForMessage(ws, (m) => m.type === S2C.ERROR, "Session not found");
+      const err = await waitForMessageOf(ws, (m) => m.type === S2C.ERROR, "Session not found");
       expect(err.message).toContain("not found");
     } finally {
       spy.restore();
@@ -149,7 +137,7 @@ describe("C2S execFence: validation and session binding", () => {
       await settle();
       expect(spy.calls).toHaveLength(0);
       expect(getExecFencePolicy(sessionId)).toBeNull();
-      const err = await waitForMessage(ws, (m) => m.type === S2C.ERROR, "inline refusal");
+      const err = await waitForMessageOf(ws, (m) => m.type === S2C.ERROR, "inline refusal");
       expect(err.message).toContain("inline");
       expect(err.message).toContain("Nothing changed");
     } finally {
@@ -168,7 +156,7 @@ describe("C2S execFence: per-session apply + scoped posture push", () => {
     wsServer!.onUpgrade({ url: "/ws", headers: { host: "localhost" } }, ws2);
     // ws2 attaches to the most-recent session; steer it explicitly to sid2.
     wsServer!.onMessage(ws2, JSON.stringify({ type: C2S.SWITCH_SESSION, sessionId: sid2 }));
-    await waitForMessage(ws2, (m) => m.type === S2C.SESSION_CREATED && m.sessionId === sid2, "ws2 attach to sid2");
+    await waitForMessageOf(ws2, (m) => m.type === S2C.SESSION_CREATED && m.sessionId === sid2, "ws2 attach to sid2");
 
     // Record the notice on the TOGGLED session's agent only.
     const mgr = wsServer!.sessionRegistry.getSessionManager();
@@ -182,7 +170,7 @@ describe("C2S execFence: per-session apply + scoped posture push", () => {
     wsServer!.onMessage(ws1, JSON.stringify({ type: C2S.EXEC_FENCE, sessionId: sid1, policy: "off" }));
 
     // The push rides the existing sessionState frame on the existing field.
-    const push = await waitForMessage(
+    const push = await waitForMessageOf(
       ws1,
       (m) => m.type === S2C.SESSION_STATE && m.key === "toolExec",
       "toolExec posture push",
@@ -210,7 +198,7 @@ describe("C2S execFence: per-session apply + scoped posture push", () => {
     // Flip back to probe for sid1 through the same control: push reflects it.
     ws1.messages.length = 0;
     wsServer!.onMessage(ws1, JSON.stringify({ type: C2S.EXEC_FENCE, sessionId: sid1, policy: "probe" }));
-    const back = await waitForMessage(
+    const back = await waitForMessageOf(
       ws1,
       (m) => m.type === S2C.SESSION_STATE && m.key === "toolExec",
       "toolExec probe push",

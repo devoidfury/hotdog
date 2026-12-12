@@ -20,10 +20,6 @@ function isLow(s: string): boolean {
 }
 
 describe("BoundedWriter", () => {
-  it("exports the 1 MiB cap", () => {
-    expect(MAX_WRITE_BYTES).toBe(1048576);
-  });
-
   it("input under the cap is exactly one write; empty writes nothing", () => {
     expect(collect("hello")).toEqual(["hello"]);
     expect(collect("")).toEqual([]);

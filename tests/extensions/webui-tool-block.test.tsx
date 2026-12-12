@@ -1,15 +1,19 @@
 /// <reference lib="dom.iterable" />
 // Unit tests for the webui tool block: header summary fallback, args
-// pretty/raw, diff computation, the display-DSL posture matrix (file / diff /
-// prose / code / generic), and the tokenizer highlight seam. DOM behavior
-// runs through the preloaded dom-helper environment (bunfig preload), which
-// is how message-list drives real mounts and clicks.
+// pretty/raw, the display-DSL posture matrix (file / diff / prose / code /
+// generic), and the tokenizer highlight seam. DOM behavior runs through the
+// preloaded dom-helper environment (bunfig preload), which is how message-list
+// drives real mounts and clicks.
+//
+// The diff ALGORITHM is not pinned here: tool-block re-exports
+// computeDiffLines/diffStat from @utils/diff.ts, so their numbering contract
+// lives once in tests/utils/diff.test.ts. What this file owns is the render
+// path -- that the gutters, placeholders and stat the block paints come out of
+// those functions correctly.
 
 import { describe, it, expect } from "bun:test";
 import {
   argsSummary,
-  computeDiffLines,
-  diffStat,
   fileSummary,
   genericResultSummary,
   codeRuns,
@@ -51,118 +55,6 @@ describe("argsSummary", () => {
   it("truncates long values", () => {
     const summary = argsSummary(JSON.stringify({ command: "x".repeat(200) }));
     expect(summary.length).toBeLessThanOrEqual(81); // 80 + ellipsis
-  });
-});
-
-describe("computeDiffLines", () => {
-  // Numbering is the GitHub body's reason to exist, so every shape of change
-  // is pinned exact: the two gutters must never agree on a row that only
-  // exists on one side.
-  it("trims common prefix/suffix and shows one context line per side", () => {
-    const lines = computeDiffLines("a\nb\nc\nd", "a\nB\nc\nd");
-    expect(lines).toEqual([
-      { kind: "ctx", text: "a", oldNo: 1, newNo: 1 },
-      { kind: "del", text: "b", oldNo: 2 },
-      { kind: "add", text: "B", newNo: 2 },
-      { kind: "ctx", text: "c", oldNo: 3, newNo: 3 },
-    ]);
-  });
-
-  it("renders an insertion as add-only (no bogus del/add pairing)", () => {
-    const lines = computeDiffLines("a\nd", "a\nb\nc\nd");
-    expect(lines.filter((l) => l.kind === "del")).toHaveLength(0);
-    expect(lines.filter((l) => l.kind === "add").map((l) => l.text)).toEqual(["b", "c"]);
-  });
-
-  it("numbers a pure insertion on the NEW side only", () => {
-    expect(computeDiffLines("a\nd", "a\nb\nc\nd")).toEqual([
-      { kind: "ctx", text: "a", oldNo: 1, newNo: 1 },
-      { kind: "add", text: "b", newNo: 2 },
-      { kind: "add", text: "c", newNo: 3 },
-      // The trailing context row numbers differently per side: old line 2 is
-      // new line 4 after the insertion.
-      { kind: "ctx", text: "d", oldNo: 2, newNo: 4 },
-    ]);
-  });
-
-  it("numbers a pure deletion on the OLD side only", () => {
-    expect(computeDiffLines("a\nb\nc\nd", "a\nd")).toEqual([
-      { kind: "ctx", text: "a", oldNo: 1, newNo: 1 },
-      { kind: "del", text: "b", oldNo: 2 },
-      { kind: "del", text: "c", oldNo: 3 },
-      { kind: "ctx", text: "d", oldNo: 4, newNo: 2 },
-    ]);
-  });
-
-  it("numbers an in-place change so the del and the add sit on one number", () => {
-    expect(computeDiffLines("a\nb\nc", "a\nB\nc")).toEqual([
-      { kind: "ctx", text: "a", oldNo: 1, newNo: 1 },
-      { kind: "del", text: "b", oldNo: 2 },
-      { kind: "add", text: "B", newNo: 2 },
-      { kind: "ctx", text: "c", oldNo: 3, newNo: 3 },
-    ]);
-  });
-
-  it("numbers a both-changed middle (context rows bookend one del-then-add block)", () => {
-    // Prefix/suffix trimming keeps a single changed middle: old 2..4 against
-    // new 2..4, bookended by line 1 on both sides and old 5 / new 5 after it.
-    expect(computeDiffLines("a\nb\nc\nd\ne", "a\nB\nc\nD\ne")).toEqual([
-      { kind: "ctx", text: "a", oldNo: 1, newNo: 1 },
-      { kind: "del", text: "b", oldNo: 2 },
-      { kind: "del", text: "c", oldNo: 3 },
-      { kind: "del", text: "d", oldNo: 4 },
-      { kind: "add", text: "B", newNo: 2 },
-      { kind: "add", text: "c", newNo: 3 },
-      { kind: "add", text: "D", newNo: 4 },
-      { kind: "ctx", text: "e", oldNo: 5, newNo: 5 },
-    ]);
-  });
-
-  it("numbers nothing at the start of the file (no leading context exists)", () => {
-    expect(computeDiffLines("a\nb", "A\nb")).toEqual([
-      { kind: "del", text: "a", oldNo: 1 },
-      { kind: "add", text: "A", newNo: 1 },
-      { kind: "ctx", text: "b", oldNo: 2, newNo: 2 },
-    ]);
-  });
-
-  it("identical texts produce no change lines", () => {
-    const lines = computeDiffLines("same\ntext", "same\ntext");
-    expect(lines.filter((l) => l.kind !== "ctx")).toHaveLength(0);
-  });
-
-  it("caps each side at maxLines with an omitted marker", () => {
-    const oldT = Array.from({ length: 20 }, (_, i) => `o${i}`).join("\n");
-    const newT = Array.from({ length: 20 }, (_, i) => `n${i}`).join("\n");
-    const lines = computeDiffLines(oldT, newT, 5);
-    expect(lines.filter((l) => l.kind === "del")).toHaveLength(5);
-    expect(lines.filter((l) => l.kind === "add")).toHaveLength(5);
-    expect(lines.some((l) => l.text.includes("more removed"))).toBe(true);
-    expect(lines.some((l) => l.text.includes("more added"))).toBe(true);
-  });
-
-  it("carries no line numbers on the cap placeholders (info rows are not lines)", () => {
-    const oldT = Array.from({ length: 20 }, (_, i) => `o${i}`).join("\n");
-    const newT = Array.from({ length: 20 }, (_, i) => `n${i}`).join("\n");
-    const lines = computeDiffLines(oldT, newT, 5);
-    const info = lines.filter((l) => l.kind === "info");
-    expect(info).toHaveLength(2);
-    expect(info.every((l) => l.oldNo === undefined && l.newNo === undefined)).toBe(true);
-    // The rows that did render keep counting from 1 on their own side.
-    expect(lines.filter((l) => l.kind === "del").map((l) => l.oldNo)).toEqual([1, 2, 3, 4, 5]);
-    expect(lines.filter((l) => l.kind === "add").map((l) => l.newNo)).toEqual([1, 2, 3, 4, 5]);
-  });
-
-  it("counts the stat from change rows only", () => {
-    expect(diffStat(computeDiffLines("a\nb\nc", "a\nB\nC\nc"))).toEqual({ add: 2, del: 1 });
-    expect(diffStat(computeDiffLines("x", "x"))).toEqual({ add: 0, del: 0 });
-    // The cap placeholder never counts as an added line.
-    const capped = computeDiffLines("x", Array.from({ length: 12 }, (_, i) => `n${i}`).join("\n"), 5);
-    expect(diffStat(capped)).toEqual({ add: 5, del: 1 });
-  });
-
-  it("keeps the per-side cap constant (huge edits still fold to markers)", () => {
-    expect(MAX_DIFF_LINES).toBe(300);
   });
 });
 
@@ -1563,45 +1455,6 @@ describe("generic posture and fallbacks (DOM)", () => {
     expect(imgs.textContent).toContain("too big");
     // Images sit after the result box, last in the block.
     expect(block.children[Array.from(block.children).length - 1]).toBe(imgs as unknown as Element);
-  });
-});
-
-describe("computeDiffLines fileStartLine", () => {
-  it("numbers a one-line change with its real file line", () => {
-    // The snippet's first line IS file line 207 (no context): gutters read
-    // 207, not the snippet's 1.
-    expect(computeDiffLines("b", "B", MAX_DIFF_LINES, 207)).toEqual([
-      { kind: "del", text: "b", oldNo: 207 },
-      { kind: "add", text: "B", newNo: 207 },
-    ]);
-  });
-
-  it("shifts the context rows with the base", () => {
-    // Snippet starts at file line 206: ctx 206, changed line 207 both sides,
-    // trailing ctx 208.
-    expect(computeDiffLines("a\nb\nc\nd", "a\nB\nc\nd", MAX_DIFF_LINES, 206)).toEqual([
-      { kind: "ctx", text: "a", oldNo: 206, newNo: 206 },
-      { kind: "del", text: "b", oldNo: 207 },
-      { kind: "add", text: "B", newNo: 207 },
-      { kind: "ctx", text: "c", oldNo: 208, newNo: 208 },
-    ]);
-  });
-
-  it("keeps the two sides honest when the replacement length differs", () => {
-    // 1 line replaced by 2: the trailing context shifts differently per side.
-    expect(computeDiffLines("a\nb\nc", "a\nB1\nB2\nc", MAX_DIFF_LINES, 10)).toEqual([
-      { kind: "ctx", text: "a", oldNo: 10, newNo: 10 },
-      { kind: "del", text: "b", oldNo: 11 },
-      { kind: "add", text: "B1", newNo: 11 },
-      { kind: "add", text: "B2", newNo: 12 },
-      { kind: "ctx", text: "c", oldNo: 12, newNo: 13 },
-    ]);
-  });
-
-  it("absent or invalid fileStartLine falls back to the snippet's 1..N", () => {
-    expect(computeDiffLines("b", "B").map((l) => l.oldNo ?? l.newNo)).toEqual([1, 1]);
-    expect(computeDiffLines("b", "B", MAX_DIFF_LINES, 0).map((l) => l.oldNo ?? l.newNo)).toEqual([1, 1]);
-    expect(computeDiffLines("b", "B", MAX_DIFF_LINES, 2.5).map((l) => l.oldNo ?? l.newNo)).toEqual([1, 1]);
   });
 });
 

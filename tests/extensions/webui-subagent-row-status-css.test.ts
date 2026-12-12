@@ -3,18 +3,10 @@
 // rule trails the per-status tints, and the glyph pulse is opt-out.
 
 import { describe, it, expect } from "bun:test";
-import { readWebuiStyles } from "./webui-styles.ts";
+import { readWebuiStyles, webuiRuleBody } from "./webui-styles.ts";
 
 const CSS = readWebuiStyles();
-
-/** The body of the rule whose selector is exactly `sel` (first match). */
-function ruleBody(sel: string): string {
-  const at = CSS.indexOf(`\n${sel} {`);
-  if (at < 0) throw new Error(`rule ${sel} missing from styles.css`);
-  const start = CSS.indexOf("{", at);
-  const end = CSS.indexOf("}", start);
-  return CSS.slice(start + 1, end);
-}
+const ruleBody = (sel: string): string => webuiRuleBody(CSS, sel);
 
 describe("subagent row label tints (accent means moving or needs attention)", () => {
   it("the label rests at --text-primary; the old accent-everything tint is gone", () => {

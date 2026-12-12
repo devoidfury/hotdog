@@ -15,7 +15,6 @@ import {
   OUTBOX_MAX,
 } from "../composer/outbox.ts";
 import { createMessageList, MessageListManager } from "./message-list.ts";
-import { versionSkews } from "../build-info.ts";
 import { loadHideThinking, saveHideThinking } from "../thinking-pref.ts";
 import {
   isCatchupActivity,
@@ -28,7 +27,6 @@ import {
 import type { UiImage } from "./message-list.ts";
 import type { LogInfo, SessionInfo } from "../sidebar/sessions.tsx";
 import {
-  normalizeLogListCursor,
   type CompletionItem,
   type LogEntry,
   type LogsListWindowMeta,
@@ -44,7 +42,6 @@ import {
   type SubSessionNav,
   type SubSessionRange,
 } from "./chat-view-state.ts";
-import { questionHeld, questionAnswered } from "../notify.ts";
 import { ingestQueue } from "../composer/queue-box.tsx";
 import type {
   UploadFileWire,
@@ -63,11 +60,20 @@ import type {
   FileOpResultWire,
   LogListCursorWire,
 } from "@extensions/websocket/protocol.ts";
-import {
-  attachStatusTransport,
-  ingestWorkspaceStatus,
-  resolveWorkspaceBlob,
-} from "../files/status.ts";
+import { attachStatusTransport } from "../files/status.ts";
+import type {
+  ServerHandlerContext,
+  ServerHandler,
+  TranscriptHandler,
+} from "./server-handlers/context.ts";
+import { sessionHandlers } from "./server-handlers/session.ts";
+import { logsHandlers } from "./server-handlers/logs.ts";
+import { configFilesHandlers } from "./server-handlers/config-files.ts";
+import { workspaceHandlers } from "./server-handlers/workspace.ts";
+import { authHandlers } from "./server-handlers/auth.ts";
+import { taskHandlers } from "./server-handlers/tasks.ts";
+import { correlationHandlers } from "./server-handlers/correlation.ts";
+import { transcriptHandlers } from "./server-handlers/transcript.ts";
 
 
 // The core logger touches process.*, which doesn't exist in the browser.
@@ -1024,616 +1030,244 @@ export function createChat({
     });
   }
 
+  // ── Server-message dispatch (see ./server-handlers/) ─────────────────────
+  // The per-domain handler maps: one module per server-message domain, keyed
+  // by frame type. The context is the dispatch seam: stable references ride
+  // as plain members; the mutable view state rides accessors over the
+  // closure's lets, because the connect/reconnect/outbox lifecycle owns those
+  // bindings -- the maps must not move them.
+  const ctx: ServerHandlerContext = {
+    sessionIdAtom,
+    sessionTitleAtom,
+    currentModelAtom,
+    modelsAtom,
+    connectedAtom,
+    versionSkewAtom,
+    workingAtom,
+    sessionViewAtom,
+    subSessionsAtom,
+    sessionKindAtom,
+    sessionParentAtom,
+    sttEnabledAtom,
+    toolExecAtom,
+    reasoningEffortAtom,
+    reasoningSourceAtom,
+    currentProfileAtom,
+    profilesAtom,
+    tasksAtom,
+    sessionCostAtom,
+    sessionWorkingMap,
+    pendingTranscripts,
+    pendingImageFetches,
+    pendingEdits,
+    logger,
+    flushOutbox,
+    listLogs,
+    viewLog,
+    refreshEditAffordances,
+    attestSubSessions,
+    advanceSeek,
+    settleSeekUnreachable,
+    saveSessionId,
+    clearCatchup,
+    noteCatchupLook,
+    observeSidecarStamps,
+    observeTaskDelta,
+    upsertTask,
+    acceptLogsGen,
+    reattestLogsFull,
+    splitLogsGen,
+    onSessionCreated,
+    onSessionsUpdate,
+    onLogsUpdate,
+    onOlderLogs,
+    onLogRowAdded,
+    onLogRowRemoved,
+    onLogPins,
+    onLogViewed,
+    onLogDeleted,
+    onSearchResults,
+    onConfigSnapshot,
+    onSetConfigKey,
+    onEditConfigList,
+    onListDir,
+    onSearchFiles,
+    onReadFile,
+    onFileOp,
+    onSessionDeleted,
+    onAuthFailure,
+    onWorkingMapChange,
+    onRunError,
+    onTaskControl,
+    get messageList() {
+      return messageList;
+    },
+    get completionReqId() {
+      return completionReqId;
+    },
+    get pendingSubagentAttach() {
+      return pendingSubagentAttach;
+    },
+    set pendingSubagentAttach(v) {
+      pendingSubagentAttach = v;
+    },
+    get replayPending() {
+      return replayPending;
+    },
+    set replayPending(v) {
+      replayPending = v;
+    },
+    get attachCursor() {
+      return attachCursor;
+    },
+    set attachCursor(v) {
+      attachCursor = v;
+    },
+    get dirtySinceAttach() {
+      return dirtySinceAttach;
+    },
+    set dirtySinceAttach(v) {
+      dirtySinceAttach = v;
+    },
+    get viewedLogId() {
+      return viewedLogId;
+    },
+    set viewedLogId(v) {
+      viewedLogId = v;
+    },
+    get peekTargetId() {
+      return peekTargetId;
+    },
+    set peekTargetId(v) {
+      peekTargetId = v;
+    },
+    get takeoverPending() {
+      return takeoverPending;
+    },
+    set takeoverPending(v) {
+      takeoverPending = v;
+    },
+    get seek() {
+      return seek;
+    },
+    set seek(v) {
+      seek = v;
+    },
+    get viewAtFullLog() {
+      return viewAtFullLog;
+    },
+    set viewAtFullLog(v) {
+      viewAtFullLog = v;
+    },
+    get historyWindow() {
+      return historyWindow;
+    },
+    set historyWindow(v) {
+      historyWindow = v;
+    },
+    get olderInFlight() {
+      return olderInFlight;
+    },
+    set olderInFlight(v) {
+      olderInFlight = v;
+    },
+    get logsGen() {
+      return logsGen;
+    },
+    set logsGen(v) {
+      logsGen = v;
+    },
+    get logsFullReattestPending() {
+      return logsFullReattestPending;
+    },
+    set logsFullReattestPending(v) {
+      logsFullReattestPending = v;
+    },
+    get authFailed() {
+      return authFailed;
+    },
+    set authFailed(v) {
+      authFailed = v;
+    },
+    get completionCallback() {
+      return completionCallback;
+    },
+    set completionCallback(v) {
+      completionCallback = v;
+    },
+    get questionReadOnlyWanted() {
+      return questionReadOnlyWanted;
+    },
+    set questionReadOnlyWanted(v) {
+      questionReadOnlyWanted = v;
+    },
+  };
+
+  // The two dispatch maps: the control domains (before the messageList gate)
+  // and the transcript domains (behind it). Keyed by frame type; disjoint.
+  const controlHandlers: { [K in ServerMessage["type"]]?: ServerHandler<K> } = {
+    ...sessionHandlers,
+    ...logsHandlers,
+    ...configFilesHandlers,
+    ...workspaceHandlers,
+    ...authHandlers,
+    ...taskHandlers,
+    ...correlationHandlers,
+  };
+  const transcriptDomainHandlers: { [K in ServerMessage["type"]]?: TranscriptHandler<K> } = {
+    ...transcriptHandlers,
+  };
+
   function handleServerMessage(data: ServerMessage): void {
     // Session-management messages are handled even before messageList is ready.
-    switch (data.type) {
-      case "sessionCreated":
-        // The attach landed (of whatever kind): the failed-attach window is
-        // over; later error frames are real turn errors again.
-        pendingSubagentAttach = null;
-        sessionIdAtom(data.sessionId);
-        // The attach IS the look: a landed attach (switch, resume, or the
-        // reconnect landing on the remembered session) clears the dot.
-        clearCatchup(data.sessionId);
-        noteCatchupLook(data.sessionId);
-        sessionTitleAtom(data.title ?? null);
-        currentModelAtom(data.currentModel || "");
-        if (data.profile) {
-          currentProfileAtom(data.profile);
-        }
-        if (data.models && data.models.length > 0) {
-          modelsAtom(data.models);
-        }
-        reasoningEffortAtom(
-          typeof data.effectiveReasoningEffort === "string" ? data.effectiveReasoningEffort : null,
-        );
-        reasoningSourceAtom(typeof data.reasoningEffortSource === "string" ? data.reasoningEffortSource : null);
-        sttEnabledAtom(Boolean(data.sttEnabled));
-        toolExecAtom(data.toolExec ?? "");
-        // Reconnect identity: remember the session for the next reconnect.
-        saveSessionId(data.sessionId);
-        // The replay burst follows this message (up to the cursor report);
-        // those events must not mark the transcript dirty. The attach either
-        // replaces the transcript (full) or keeps it clean (delta) -- clean
-        // either way.
-        replayPending = true;
-        attachCursor = null;
-        dirtySinceAttach = false;
-        // An attach (switch-back, resume, or reconnect) replaces the visible
-        // context; log view ends with it (app.onSessionCreated clears its
-        // mirror of this state). The view's KIND rides the payload: a
-        // worker-row attach IS the subagent view (the session surface IS the
-        // pane), so the chrome and the question surface follow from here.
-        viewedLogId = null;
-        const viewKind = data.kind === "subagent" ? "subagent" : null;
-        sessionKindAtom(viewKind);
-        sessionParentAtom(typeof data.parentSessionId === "string" ? data.parentSessionId : null);
-        // The named view state follows the attach: an in-flight peek or
-        // search seek dies with it (the pane now shows the attached
-        // session's transcript -- same fact as viewedLogId above), and the
-        // worker-row kind IS the steer posture of the composer.
-        peekTargetId = null;
-        takeoverPending = false;
-        seek = null;
-        sessionViewAtom({
-          mode: "attached",
-          attachedId: data.sessionId,
-          subjectId: null,
-          workerView: viewKind === "subagent",
-          note: null,
-        });
-        // R3: a watcher sees a worker's question but can never answer it --
-        // the card renders read-only, awaiting the delegating manager. The
-        // flag also lands on the manager the app's onSessionCreated callback
-        // builds AFTER this frame (setSession below re-applies it), so the
-        // order of the two never hands a worker an interactive card. An
-        // ADOPTED worker has no delegating manager lane left to await: its
-        // questions (the resumed hold included) answer from this pane.
-        questionReadOnlyWanted = viewKind === "subagent" && data.adopted !== true;
-        messageList?.setQuestionReadOnly(questionReadOnlyWanted);
-        // A worker row is steered, not edited.
-        refreshEditAffordances();
-        // On page reload the server can send working state before
-        // sessionCreated, so restore it from the map here. The chat-log tell
-        // needs no restore of its own: the attach burst ends by re-posting
-        // this session's working value (attach.ts), which noteWorking sees
-        // once setSession below has built the manager -- and it re-derives
-        // the row from what the view holds UNCOMMITTED (the running call's
-        // flushed partial, if any; committed rows are earlier calls).
-        const createdSid = data.sessionId;
-        if (sessionWorkingMap.has(createdSid)) {
-          workingAtom(sessionWorkingMap.get(createdSid) ?? false);
-        }
-        onSessionCreated?.({ sessionId: data.sessionId, replayDelta: data.replayDelta === true });
-        // An attach is always the epoch view: a position view's coordinate
-        // space dies with the view.
-        viewAtFullLog = false;
-        attestSubSessions(data.subSessions);
-        // Lazy history: a windowed FULL replay says so on its own frame; a
-        // delta for the SAME session keeps the window head the transcript
-        // still holds (its oldest entry is unchanged); any other attach
-        // starts with nothing older until its frames attest otherwise.
-        // AFTER onSessionCreated because that call builds/clears the
-        // manager the flag lands on.
-        if (data.replayDelta === true && historyWindow && historyWindow.id === createdSid) {
-          // keep as-is
-        } else if (data.hasOlder === true && typeof data.oldestIndex === "number") {
-          historyWindow = {
-            id: createdSid,
-            oldestIndex: data.oldestIndex,
-            epochToken: typeof data.epochToken === "number" ? data.epochToken : null,
-            fullLog: false,
-          };
-        } else {
-          historyWindow = null;
-        }
-        olderInFlight = null;
-        messageList?.setHasOlder(historyWindow !== null);
-        return;
-      case "sessionDeleted":
-        // Any tab's delete lands here: the app drops the dead row's stale
-        // pin mark (the server store is already pruned by the handler).
-        onSessionDeleted?.(data.sessionId);
-        if (data.sessionId === sessionIdAtom()) {
-          if (messageList) messageList.clear();
-          sessionIdAtom(null);
-          sessionTitleAtom(null);
-          currentModelAtom("");
-          reasoningEffortAtom(null);
-          reasoningSourceAtom(null);
-          // The remembered session is gone: the next reconnect takes the
-          // default attach, not a dead id.
-          saveSessionId(null);
-          attachCursor = null;
-          dirtySinceAttach = false;
-          // The view cannot keep naming a dead attachment: attached views
-          // fall back to "attached to nothing"; a peek/observe keeps its
-          // subject on screen with the attach honestly shown as gone.
-          {
-            const v = sessionViewAtom();
-            sessionViewAtom(v.mode === "attached" ? { ...ATTACHED_VIEW } : { ...v, attachedId: null });
-          }
-        }
-        return;
-      case "sessions": {
-        const sessions = data.sessions;
-        const activeSession = sessions.find(s => s.id === sessionIdAtom());
-        if (activeSession) {
-          if (activeSession.profile) {
-            currentProfileAtom(activeSession.profile);
-          }
-          // The list is authoritative for the active session's title
-        // (e.g. after a rename from this or another tab).
-        sessionTitleAtom(activeSession.title ?? null);
-      }
-      // Diff the stamp (and prune dead dots) BEFORE the repaint reads it:
-      // onSessionsUpdate renders the cards from these same frames.
-      observeSidecarStamps(data.sessions as SessionInfo[]);
-      onSessionsUpdate?.(data.sessions as SessionInfo[], sessionIdAtom());
+    const control = controlHandlers[data.type];
+    if (control) {
+      // The map is keyed by frame type, so a handler only ever runs for a
+      // frame of exactly its type; the cast to the full union is that seam.
+      (control as (c: ServerHandlerContext, d: ServerMessage) => void)(ctx, data);
+      return;
+    }
+    // Owner-pinned (DO-NOT-TOUCH): the settleEdit call path stays in chat.ts,
+    // before the outbox ack and the messageList gate.
+    if (data.type === "editResendResult") {
+      // Correlated by requestId: a stale or unknown id drops, and a reply
+      // for a session the pane left drops too.
+      const requestId = typeof data.requestId === "number" ? data.requestId : NaN;
+      const pending = pendingEdits.get(requestId);
+      if (!pending) return;
+      pendingEdits.delete(requestId);
+      const replySid = (data as { sessionId?: string }).sessionId;
+      if (replySid && replySid !== sessionIdAtom()) {
+        // An ACCEPTED cut still landed on a transcript this controller
+        // spoke for: no held cursor is trustworthy, the reconnect replays.
+        if (data.ok) dirtySinceAttach = true;
         return;
       }
-      case "profiles":
-        profilesAtom(data.profiles);
-        return;
-      case "profileSwitched":
-        if (data.success) {
-          const switched = data.profile || "default";
-          currentProfileAtom(switched);
-          // The confirm bubble is a transcript write; it stays out of the
-          // log window while one is open (atoms still update either way).
-          if (viewedLogId === null) messageList?.addSystemMessage(switched);
-        }
-        return;
-      case "logsListed": {
-        // Merge head + pinnedLogs into one row list (wire-arrival order,
-        // dedupe by id, first copy wins: the head copy of a pinned-in-head
-        // row comes first; the server never repeats an id inside either
-        // field). The window meta is the server's attestation, never a
-        // client guess; the older pages the app holds reconcile below.
-        // DELTA frames (full:false) share the merge but NOT the reset:
-        // they carry rows strictly newer than the held cursor and the
-        // doctrine is prepend-and-keep-the-seam, so no olderCursor/hasOlder
-        // rides them (the meta hands over the pin truth only).
-        const delta = data.full === false;
-        if (delta && !acceptLogsGen(data.gen, 0)) {
-          // Mismatch (or no held watermark yet): this delta cannot be
-          // trusted to be complete -- drop it and re-attest full; the
-          // frame's rows ride the full reply anyway.
-          reattestLogsFull();
-          return;
-        }
-        const rows: LogInfo[] = [];
-        const seen = new Set<string>();
-        for (const row of [...data.logs, ...(data.pinnedLogs ?? [])]) {
-          if (seen.has(row.id)) continue;
-          seen.add(row.id);
-          rows.push(row);
-        }
-        if (delta) {
-          onLogsUpdate?.(rows, {
-            hasOlder: false,
-            olderCursor: null,
-            pinnedIds: new Set((data.pinnedLogs ?? []).map((r) => r.id)),
-          }, true);
-          return;
-        }
-        // FULL frame: the authoritative reset. Adopt the watermark as-is
-        // (absent/garbage gen -- hand-fired or old-shape frame -- leaves
-        // no watermark to continue, exactly like a fresh socket).
-        logsGen = typeof data.gen === "string" && splitLogsGen(data.gen) !== null
-          ? data.gen
-          : null;
-        logsFullReattestPending = false;
-        onLogsUpdate?.(rows, {
-          hasOlder: data.hasOlder === true,
-          olderCursor: normalizeLogListCursor(data.olderCursor),
-          pinnedIds: new Set((data.pinnedLogs ?? []).map((r) => r.id)),
-        }, false);
-        return;
-      }
-      case "logRowAdded": {
-        // Targeted demote push. No full frame landed on this socket yet:
-        // the row rides it; drop quietly. Watermark gap: drop the push and
-        // re-attest full (the single row cannot patch a hole).
-        if (logsGen === null) return;
-        if (!acceptLogsGen(data.gen, 1)) {
-          reattestLogsFull();
-          return;
-        }
-        onLogRowAdded?.(data.row);
-        return;
-      }
-      case "logRowRemoved": {
-        if (logsGen === null) return;
-        if (!acceptLogsGen(data.gen, 1)) {
-          reattestLogsFull();
-          return;
-        }
-        onLogRowRemoved?.(data.sessionId);
-        return;
-      }
-      case "logPins": {
-        // Complete pin-store set; no gen involvement (pins ride their own
-        // frame). Non-string entries are garbage, not marks: filter plain.
-        if (Array.isArray(data.pinnedIds)) {
-          onLogPins?.(data.pinnedIds.filter((id): id is string => typeof id === "string"));
-        }
-        return;
-      }
-      case "loadOlderLogsResult":
-        // Older-page reply, correlated by requestId (the searchLogs
-        // doctrine): the app owns the in-flight id and drops stale frames.
-        onOlderLogs?.(data.requestId, data);
-        return;
-      case "logViewed":
-        // Enter log-view mode: from here, live-session transcript events are
-        // dropped (LOG_VIEW_SINK) until the next attach or the log's death.
-        // A subagent transcript on screen ends here too -- the viewed
-        // worker's stream must not keep painting into the log window
-        // (browse modes are exclusive).
-        viewedLogId = data.logId;
-        // The named state flips BEFORE the app callback (the app renders
-        // the pane and its banner from the same render pass): this read
-        // opened a PEEK if and only if one was armed for this exact id (a
-        // search hit on a live session); every other logViewed is a plain
-        // OBSERVE. The socket's attached session is deliberately NOT
-        // touched -- that is the whole point of peek.
-        {
-          const peeking = peekTargetId === data.logId;
-          peekTargetId = null;
-          // The pane's KIND follows the SUBJECT on screen, attested the way
-          // sessionCreated attests an attach's: a worker log's read names it
-          // (the readouts mount, the switchers unmount), and ANY other
-          // subject CLEARS it -- a peek away from a live worker view must
-          // not keep the worker's chrome naming a session that is no longer
-          // on screen. Deliberately NOT keyed on data.logId ===
-          // sessionIdAtom(): a position view of the ATTACHED session is
-          // still a windowed read, the view-state distinction stays.
-          const viewKind = data.kind === "subagent" ? "subagent" : null;
-          sessionKindAtom(viewKind);
-          sessionParentAtom(typeof data.parentSessionId === "string" ? data.parentSessionId : null);
-          // The readouts name the SUBJECT's own attested trio (the frame's
-          // cold-row attributes); a field the row does not attest reads
-          // unset, never the attached session's leftover. No source rung is
-          // durably attested on a cold read, so the pill's suffix has none.
-          if (viewKind === "subagent") {
-            currentProfileAtom(typeof data.profile === "string" ? data.profile : "");
-            currentModelAtom(typeof data.currentModel === "string" ? data.currentModel : "");
-            reasoningEffortAtom(
-              typeof data.effectiveReasoningEffort === "string" ? data.effectiveReasoningEffort : null,
-            );
-            reasoningSourceAtom(null);
-          }
-          sessionViewAtom({
-            mode: peeking ? "peeking" : "observing",
-            attachedId: sessionIdAtom(),
-            subjectId: data.logId,
-            workerView: viewKind === "subagent",
-            note: null,
-          });
-        }
-        // The page's FULL-LOG base: a position view attests it directly, an
-        // epoch view derives it from the pair the window ships (absent = the
-        // page holds everything, so there is nothing to stamp and nothing to
-        // page). The app renders the entries against it.
-        const fullLogBase =
-          typeof data.oldestIndex === "number"
-            ? viewAtFullLog
-              ? data.oldestIndex
-              : data.oldestIndex + (typeof data.epochToken === "number" ? data.epochToken : 0)
-            : undefined;
-        onLogViewed?.(data.logId, data.entries, fullLogBase);
-        refreshEditAffordances();
-        attestSubSessions(data.subSessions, seek?.target.kind === "entry" ? seek.target.entryIndex : undefined);
-        // Lazy history (after the app clear+render, which resets the
-        // manager's trigger state): the window head and its epoch token are
-        // the server's, not a client guess.
-        historyWindow =
-          data.hasOlder === true && typeof data.oldestIndex === "number"
-            ? {
-                id: data.logId,
-                oldestIndex: data.oldestIndex,
-                epochToken: typeof data.epochToken === "number" ? data.epochToken : null,
-                fullLog: viewAtFullLog,
-              }
-            : null;
-        olderInFlight = null;
-        messageList?.setHasOlder(historyWindow !== null);
-        // Search seek: land ON the matched message (or page to it, or say
-        // it never lands) now that the window's first page is rendered.
-        if (seek !== null && seek.id === data.logId) advanceSeek();
-        return;
-      case "loadOlderResult": {
-        // Older-page reply, correlated by requestId (the searchLogs
-        // doctrine). Stale/duplicate ids drop; a page for a transcript the
-        // pane left mid-flight drops by id too. Prepend happens through the
-        // manager's anchoring seam (renderOlderEntries) -- never through the
-        // live-event sink, and never dirties the replay cursor (the tail the
-        // cursor describes is untouched).
-        if (data.requestId !== olderInFlight) return;
-        olderInFlight = null;
-        const held = historyWindow;
-        if (!held || (typeof data.logId === "string" && data.logId !== held.id)) return;
-        if (data.error !== undefined || !Array.isArray(data.entries)) {
-          if (data.code === "epoch_moved") {
-            // The epoch moved under the held window (a mid-socket /rewind,
-            // /undo, or /clear appended a RESET without any attach): the
-            // held index means a DIFFERENT entry now. Never re-hit it --
-            // close the seam; the next attach/navigation re-attests.
-            logger.warn("[chat] loadOlder epoch moved; seam closed:", data.error);
-            historyWindow = null;
-            messageList?.setHasOlder(false);
-            // A closed seam ends the seek too -- honestly, not silently.
-            settleSeekUnreachable(held.id);
-            return;
-          }
-          // Honest refusal (bad index / dead log): the window stands, the
-          // in-flight slot is free, and the next scroll-up edge retries.
-          // A seek in flight on this id ends the same way: the match cannot
-          // be reached, and the view says so.
-          logger.warn("[chat] loadOlder refused:", data.error ?? "malformed reply");
-          settleSeekUnreachable(held.id);
-          return;
-        }
-        // The page's base in the space this window holds: full-log for a
-        // position view, epoch-relative plus the epoch for every other.
-        const base =
-          typeof data.oldestIndex === "number"
-            ? held.fullLog
-              ? data.oldestIndex
-              : data.oldestIndex + (typeof data.epochToken === "number" ? data.epochToken : held.epochToken ?? 0)
-            : undefined;
-        if (data.entries.length > 0) messageList?.renderOlderEntries(data.entries, base);
-        historyWindow =
-          data.hasOlder === true && typeof data.oldestIndex === "number"
-            ? {
-                id: held.id,
-                oldestIndex: data.oldestIndex,
-                epochToken: typeof data.epochToken === "number" ? data.epochToken : held.epochToken,
-                fullLog: held.fullLog,
-              }
-            : null;
-        messageList?.setHasOlder(historyWindow !== null);
-        // Seek continues through the pages: land if the needle rendered,
-        // page once more while the seam is open, else say it never lands.
-        if (seek !== null && seek.id === held.id) advanceSeek();
-        return;
-      }
-      case "fetchImageResult": {
-        // Not session-scoped state: purely the waiting placeholder's
-        // promise (correlated by requestId, the transcribe doctrine). A
-        // stale or unknown id drops; `send` already no-ops on a dead
-        // socket, and onclose rejects everything still pending.
-        if (data.requestId === undefined) return;
-        const pending = pendingImageFetches.get(data.requestId);
-        if (!pending) return;
-        pendingImageFetches.delete(data.requestId);
-        if (data.image) pending.resolve(data.image);
-        else pending.reject(new Error(data.error || "image fetch failed"));
-        return;
-      }
-      case "logDeleted":
-        if (data.logId === viewedLogId) {
-          viewedLogId = null;
-          // The eras belonged to the dead log. Left standing, the next stepper
-          // click aims their range at whichever session is attached instead.
-          subSessionsAtom(null);
-          // The viewed subject died: the named state falls back to the
-          // socket's attachment (the app re-attaches on this same event),
-          // and a seek against the dead log ends honestly.
-          settleSeekUnreachable(data.logId);
-          sessionViewAtom({
-            mode: "attached",
-            attachedId: sessionIdAtom(),
-            subjectId: null,
-            workerView: sessionViewAtom().workerView,
-            note: null,
-          });
-        }
-        // The prune is right regardless of the watermark (the log is dead
-        // everywhere), but a STAMPED frame whose gen does not continue the
-        // held one still owes a full re-attest for whatever else moved
-        // inside the gap. The requester receives BOTH the direct send and
-        // the broadcast stamped identically: an already-applied gen claims
-        // nothing, so it is a no-op -- the guard's `!==` keeps a TRUE gap
-        // (or a backwards step) re-attesting. An unstamped frame (hand-fired
-        // or old-shape) carries no watermark claim: no adopt, no mismatch,
-        // no request.
-        if (typeof data.gen === "string" && logsGen !== null && data.gen !== logsGen
-          && !acceptLogsGen(data.gen, 1)) {
-          reattestLogsFull();
-        }
-        onLogDeleted?.(data.logId);
-        return;
-      case "searchResults":
-        // Not session-scoped (a whole-dir scan); correlated purely by the
-        // request id the app echoes back. No transcript side effects.
-        onSearchResults?.(data.requestId, data.query, data.results);
-        return;
-      case "configSnapshotResult":
-        // The settings viewer's snapshot reply (not session-scoped); the app
-        // drops stale ids. No transcript side effects.
-        onConfigSnapshot?.(data.requestId, data);
-        return;
-      case "setConfigKeyResult":
-        // The settings editor's write reply (not session-scoped); the app
-        // drops stale ids against its own save sequence. No transcript side
-        // effects -- rejections ride the payload's error field, correlated.
-        onSetConfigKey?.(data.requestId, data);
-        return;
-      case "editConfigListResult":
-        // The provider add/remove reply (not session-scoped); the app drops
-        // stale ids against its own list sequence. No transcript side
-        // effects -- rejections ride the payload's error field, correlated.
-        onEditConfigList?.(data.requestId, data);
-        return;
-      case "listDirResult":
-        // The workbench file tree's listing reply (not session-scoped); the
-        // tree state drops stale ids by its pending map. No transcript side
-        // effects -- rejections ride the payload's error field, correlated.
-        onListDir?.(data.requestId, data);
-        return;
-      case "searchFilesResult":
-        // The palette's quick-open reply; same doctrine.
-        onSearchFiles?.(data.requestId, data);
-        return;
-      case "readFileResult":
-        // The workbench file viewer's page reply; same doctrine.
-        onReadFile?.(data.requestId, data);
-        return;
-      case "fileOpResult":
-        // The write family's reply (create/rename/delete/save); the app
-        // matches it by its own op id. No transcript side effects --
-        // rejections ride the payload's error field, correlated.
-        onFileOp?.(data.requestId, data);
-        return;
-      case "workspaceStatus":
-        // Workspace-status snapshot push (see files/status.ts): DATA ARRIVAL
-        // IS the capability. Rebuilds the join atom; the badges/tabs/gutters
-        // repaint through the app's atom subscription. No transcript side
-        // effects.
-        ingestWorkspaceStatus(data);
-        return;
-      case "workspaceBlobResponse":
-        // Base-blob reply for the editor gutter (requestId-correlated; the
-        // bridge drops stale/unknown ids, refusals settle as misses).
-        resolveWorkspaceBlob(data);
-        return;
-      case "authRequired":
-        // Expected: the upgrade carries no token, so the server holds the
-        // socket open until our AUTH message validates.
-        return;
-      case "authError":
-        if (data.code === "auth_required") {
-          // A message raced ahead of the AUTH handshake; the handshake
-          // itself decides the outcome, so this is not a token failure.
-          console.warn("[chat] Message sent before auth completed, ignored");
-          return;
-        }
-        logger.error("[chat] Auth error:", data.message);
-        authFailed = true;
-        onAuthFailure?.();
-        return;
-      case "authOk":
-        // Handshake done. Flip connected last: the effects it triggers
-        // (listProfiles, listSessions) are only legal after AUTH. The
-        // server may already be attaching a session; sessionCreated
-        // drives the rest.
-        // Version skew first: the additive version stamp decides the skew banner
-        // before anything else renders (an old daemon is the diagnosis
-        // for every mystery error behind it).
-        versionSkewAtom(versionSkews(data.version));
-        connectedAtom(true);
-        // Socket usable: flush the queued prompts FIFO first.
-        flushOutbox();
-        listLogs();
-        return;
-      case "completions":
-        if (data.requestId === completionReqId && completionCallback) {
-          const cb = completionCallback;
-          completionCallback = null;
-          cb(data.options || [], typeof data.prefix === "string" ? data.prefix : "");
-        }
-        return;
-      // Subagent feed is server-global (not per active session), so it is
-      // handled before the message-list/session guards below. The viewed
-      // task's deltas additionally ride straight into the main transcript's
-      // MessageListManager (imperative DOM path -- no App repaint, see the
-      // feed state block above).
-      case "taskList":
-        // The attach burst ends with the socket's task snapshot, scoped to
-        // the ATTACHED session -- but task rows carry the MANAGER's id, so a
-        // WORKER-row attach ships an empty one. Accepting it deletes the
-        // parent card's Subagents section: the menu that hops between
-        // siblings, gone the moment a child is picked. While a worker row is the view the board stands as
-        // last attested; every non-worker attach re-attests it wholesale.
-        // (Known ceiling: a page-load whose reconnect identity IS a worker
-        // attaches without ever having seen the manager's board.)
-        if (!sessionViewAtom().workerView) tasksAtom(data.tasks.slice());
-        return;
-      case "taskUpdate":
-        observeTaskDelta(upsertTask(data.task), data.task);
-        return;
-      case "taskControl": {
-        // Requester-only reply to our taskFollowup/taskInterrupt. A refusal
-        // must not pass silently: it lands as the app's honest toast. The
-        // buffer retract dance is gone with the relay -- a refused steer
-        // never entered the worker's context and the transcript never painted
-        // it, so there is nothing to take back. "Stop" is the composer's own
-        // word for the interrupt action (the sidebar row's "Cancel subagent"
-        // rides the same taskInterrupt, so one wording covers both).
-        onTaskControl?.(data);
-        return;
-      }
-      case "transcript": {
-        // Correlated by id only: the reply is not session-tagged.
-        const pending = pendingTranscripts.get(data.id);
-        if (!pending) return;
-        pendingTranscripts.delete(data.id);
-        if (data.ok) pending.resolve(data.text ?? "");
-        else pending.reject(new Error(data.error || "transcription failed"));
-        return;
-      }
-      case "editResendResult": {
-        // Correlated by requestId: a stale or unknown id drops, and a reply
-        // for a session the pane left drops too.
-        const requestId = typeof data.requestId === "number" ? data.requestId : NaN;
-        const pending = pendingEdits.get(requestId);
-        if (!pending) return;
-        pendingEdits.delete(requestId);
-        const replySid = (data as { sessionId?: string }).sessionId;
-        if (replySid && replySid !== sessionIdAtom()) {
-          // An ACCEPTED cut still landed on a transcript this controller
-          // spoke for: no held cursor is trustworthy, the reconnect replays.
-          if (data.ok) dirtySinceAttach = true;
-          return;
-        }
-        if (!data.ok) {
-          // Honest refusal row (the resolver's own words); the DOM stands.
-          messageList?.handleSystemMessage({
-            content: data.errorText ?? "The edit was refused; nothing was sent.",
-          });
-          return;
-        }
-        // The cut landed, so every cursor into this transcript is stale by
-        // construction: close the lazy-history seam and dirty the attach
-        // cursor, so the next reconnect replays instead of indexing a dead
-        // epoch.
-        historyWindow = null;
-        olderInFlight = null;
-        messageList?.setHasOlder(false);
-        dirtySinceAttach = true;
-        messageList?.settleEdit(
-          pending.clientMessageId,
-          pending.content,
-          data.clientMessageId ?? "",
-        );
-        // The resend is a fresh prompt: the same optimistic posture a send
-        // takes, until the wire's working edges re-attest it.
-        workingAtom(true);
-        messageList?.setRequestPending(true);
-        return;
-      }
-      case "queueUpdate": {
-        // The composer queue box's live view. Session-scoped -- a leaked
-        // orphan channel must not paint another session's queue -- except
-        // before the atom is set (the attach's own re-attestation must
-        // land; channel scoping already limits frames to one session).
-        const sid = (data as { sessionId?: string }).sessionId;
-        const current = sessionIdAtom();
-        if (current !== null && sid !== current) return;
-        ingestQueue(data.items);
-        return;
-      }
-      case "queueOpResult": {
-        // Cancel/edit verdict: an ok needs no row (the next queueUpdate
-        // re-attests the view); a refusal lands as the honest system line.
-        if (data.ok) return;
+      if (!data.ok) {
+        // Honest refusal row (the resolver's own words); the DOM stands.
         messageList?.handleSystemMessage({
-          content: typeof data.error === "string" ? data.error : "The queue action was refused.",
+          content: data.errorText ?? "The edit was refused; nothing was sent.",
         });
         return;
       }
+      // The cut landed, so every cursor into this transcript is stale by
+      // construction: close the lazy-history seam and dirty the attach
+      // cursor, so the next reconnect replays instead of indexing a dead
+      // epoch.
+      historyWindow = null;
+      olderInFlight = null;
+      messageList?.setHasOlder(false);
+      dirtySinceAttach = true;
+      messageList?.settleEdit(
+        pending.clientMessageId,
+        pending.content,
+        data.clientMessageId ?? "",
+      );
+      // The resend is a fresh prompt: the same optimistic posture a send
+      // takes, until the wire's working edges re-attest it.
+      workingAtom(true);
+      messageList?.setRequestPending(true);
+      return;
     }
 
     // The echo is the outbox ack. Settle it keyed by the frame's session,
@@ -1677,168 +1311,13 @@ export function createChat({
     // visible transcript, and runs either way.
     const list = browseViewActive ? LOG_VIEW_SINK : messageList;
 
-    switch (data.type) {
-      case "userMessage":
-        list.handleUserMessage(data);
-        break;
-      case "assistantMessage":
-        list.handleAssistantMessage(data);
-        break;
-      case "thinking":
-        list.handleThinking(data);
-        break;
-      case "toolCall":
-        list.handleToolCall(data);
-        break;
-      case "toolResult":
-        list.handleToolResult(data);
-        break;
-      case "compacting":
-        list.handleCompacting(data);
-        break;
-      case "commandResult":
-        list.handleCommandResult(data);
-        break;
-      case "question":
-        list.handleQuestion(data);
-        // Replays are silent: a burst re-delivers already-answered
-        // questions whose answer frame lands right behind, so a mid-burst
-        // notify would be a false edge.
-        if (!replayPending) questionHeld();
-        break;
-      case "questionAnswered":
-        if (!data.sessionId || data.sessionId === sessionIdAtom()) {
-          list.handleQuestionAnswered(data);
-          questionAnswered();
-        }
-        break;
-      case "streamingChunk":
-        list.handleStreamingChunk(data);
-        break;
-      case "streamingReasoningChunk":
-        list.handleStreamingReasoningChunk(data);
-        break;
-      case "streamingToolCall":
-        // Live in-flight tool preview: dropped by the browse-mode sink like
-        // every other live-session transcript write.
-        list.handleStreamingToolCall(data);
-        break;
-      case "streamReset":
-        // Drop the dead attempt's in-flight text/thinking before the
-        // retry's deltas stream in (see message-list.handleStreamReset).
-        list.handleStreamReset();
-        break;
-      case "assistantTextReplaced":
-        // A PROVIDER_RESPONSE handler rewrote the streamed text (the
-        // notes-store expansion lever): replace the open streaming row's body +
-        // copy source. No open row (replay / non-streaming shape) is a
-        // no-op -- never an append (message-list.handleAssistantTextReplaced).
-        list.handleAssistantTextReplaced(data);
-        break;
-      case "taskProgress":
-        list.handleTaskProgress(data);
-        break;
-      case "tokenUsage":
-        // Absent costUsd (no pricing, an unpriced model, a legacy frame)
-        // puts the strip dark.
-        sessionCostAtom(typeof data.costUsd === "string" && data.costUsd !== "" ? data.costUsd : null);
-        list.handleTokenUsage(data);
-        break;
-      case "compactionResult":
-        list.handleCompactionResult(data);
-        break;
-      case "systemMessage":
-        list.handleSystemMessage(data);
-        break;
-      case "sessionState":
-        if (data.key === "cursor") {
-          // End of the attach's replay burst: the transcript ends exactly at
-          // this full-log position, a valid delta cursor for the next
-          // reconnect.
-          attachCursor = Number(data.value);
-          replayPending = false;
-        }
-        if (data.key === "working") {
-          const sid = (data as { sessionId?: string }).sessionId;
-          if (sid) {
-            sessionWorkingMap.set(sid, Boolean(data.value));
-            if (sid === sessionIdAtom()) {
-              workingAtom(Boolean(data.value));
-              // Turn boundary for the message footer: false commits the
-              // in-flight row with its timestamp/duration footer (message-list
-              // owns the turn clock; other sessions' flips never touch it).
-              list.noteWorking(Boolean(data.value));
-            }
-          }
-          onWorkingMapChange?.();
-        }
-        if (data.key === "model") {
-          currentModelAtom(data.value as string);
-        }
-        if (data.key === "models") {
-          modelsAtom(data.value as string[]);
-        }
-        if (data.key === "effectiveReasoningEffort") {
-          // null (or a JSON-dropped value) = unset.
-          reasoningEffortAtom(typeof data.value === "string" ? data.value : null);
-        }
-        if (data.key === "reasoningEffortSource") {
-          reasoningSourceAtom(typeof data.value === "string" ? data.value : null);
-        }
-        if (data.key === "profile") {
-          currentProfileAtom(data.value as string);
-        }
-        if (data.key === "title") {
-          sessionTitleAtom(typeof data.value === "string" ? data.value : null);
-        }
-        if (data.key === "sttEnabled") {
-          // The mic affordance follows the server's live STT target: the
-          // sessionCreated payload seeds it, and a sttUrl/sttModel write pushes
-          // the flip here (the flag is server-wide, so every panel takes it --
-          // unlike toolExec there is no per-session variant to re-target).
-          sttEnabledAtom(Boolean(data.value));
-        }
-        if (data.key === "toolExec") {
-          // Per-session posture push after a webui fence flip. sessionState
-          // is delivered cross-session (sidebar working indicators), so
-          // rebind explicitly: only the client attached to the pushed
-          // session repaints its header strip.
-          const pushSid = (data as { sessionId?: string }).sessionId;
-          if (pushSid && pushSid === sessionIdAtom()) {
-            toolExecAtom(typeof data.value === "string" ? data.value : "");
-          }
-        }
-        // hideThinking is deliberately NOT forwarded: reasoning visibility is
-        // this browser's view preference, so a CLI /thinking toggle must
-        // not repaint the webui transcript. The CLI's own
-        // notice still arrives as a commandResult row, and message-list's
-        // hideThinking engine (handleSessionState/setHideThinking) is intact --
-        // the header chip drives it now, not the server.
-        if (data.key !== "hideThinking") list.handleSessionState(data);
-        break;
-      case "error": {
-        if (pendingSubagentAttach !== null) {
-          // The subagent-row attach failed (any error): honest card in the
-          // empty pane -- the worker's own durable log stays one click away
-          // (the settled view keys on the SAME id the attach used), and no
-          // raw "Session not found" bubble enters the transcript. Not a run
-          // error: no aria-live terminal edge, no working flip.
-          const failedSid = pendingSubagentAttach;
-          pendingSubagentAttach = null;
-          messageList?.showAttachUnavailable({ onViewLog: () => viewLog(failedSid) });
-          break;
-        }
-        // Terminal marker first, flip second: the working-effect that rides
-        // the flip must see WHY the turn ended (aria-live, see app.tsx).
-        onRunError?.();
-        workingAtom(false);
-        list.handleError(data);
-        break;
-      }
-
-      default:
-        console.warn("[chat] Unknown message type:", (data as { type: string }).type);
+    const transcript = transcriptDomainHandlers[data.type];
+    if (transcript) {
+      // Same keyed-by-type seam as the control map, plus the chosen sink.
+      (transcript as (c: ServerHandlerContext, l: MessageListManager, d: ServerMessage) => void)(ctx, list, data);
+      return;
     }
+    console.warn("[chat] Unknown message type:", (data as { type: string }).type);
   }
 
   function connect(): void {

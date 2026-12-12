@@ -83,6 +83,28 @@ import type {
   ConfigListOp,
   EditConfigListResultWire,
 } from "@extensions/websocket/protocol.ts";
+import {
+  ProviderSection,
+  PROVIDERS_NAMESPACE,
+  isProviderChromeKey,
+  providerNameOf,
+  insideProviderAffordance,
+} from "./providers.tsx";
+export { splitProviderRows } from "./providers.tsx";
+import { ListAwareRows, isChromeElementRow } from "./list-blocks.tsx";
+export { splitListBlocks, isChromeElementRow } from "./list-blocks.tsx";
+export type { ListBlockPart } from "./list-blocks.tsx";
+import { categoryGroups, rowMatchesQuery, CATEGORY_TITLES } from "./categories.ts";
+export {
+  GENERAL_CATEGORY,
+  OTHER_CATEGORY,
+  CATEGORY_TITLES,
+  keyNamespace,
+  categoryOf,
+  categoryGroups,
+  rowMatchesQuery,
+} from "./categories.ts";
+export type { SettingsGroup } from "./categories.ts";
 
 // ── Panel state (pure functions; settings.ts holds the atom) ───────────────
 // The requestId doctrine mirrors the search panel's (search-panel.ts
@@ -639,125 +661,9 @@ export function clearProviderFocus(s: SettingsPanelState): SettingsPanelState {
   return s.focusProviderName === null ? s : { ...s, focusProviderName: null };
 }
 
-// ── Categories (client-side grouping of the snapshot rows) ──────────────────
-// The grouping is PURE DISPLAY: it never rewrites a row and never drops one.
-// The key is the row's top-level keyPath namespace (first segment, array
-// indices stripped); the server's own section names are used for exactly one
-// thing -- routing the bare core scalars (section "core", no dot) to
-// General. A file-only unknown whose namespace the map does not know falls
-// into Other. The map below lists the REAL namespaces of the running schema
-// (the top-level CONFIG_SCHEMA containers + every bundled extension's
-// extension.json configSchema keys + the @experimental extensions' keys +
-// the providers passthrough).
-
-export const GENERAL_CATEGORY = "General";
-export const OTHER_CATEGORY = "Other";
-
-export const CATEGORY_TITLES: Record<string, string> = {
-  // The everyday surface first (rail order = declaration order below).
-  webui: "WebUI",
-  websocket: "WebSocket",
-  providers: "Providers",
-  // Extension namespaces people tune (extension.json configSchema keys).
-  coreTools: "Core Tools",
-  compaction: "Compaction",
-  loopDetect: "Loop Detect",
-  workflows: "Workflows",
-  prompts: "Prompts",
-  bashTool: "Bash Tool",
-  // Experimental extension namespaces (loaded only via @experimental, but
-  // their schema keys are real and their file-only rows still land here,
-  // not in Other -- "Enabled" rows need a home to be identifiable).
-  codeMode: "Code Mode",
-  fileWatch: "File Watch",
-  showMe: "Show Me",
-  agentBrowser: "Agent Browser",
-  // Core containers (top-level CONFIG_SCHEMA objects).
-  workspace: "Workspace",
-  profiles: "Profiles",
-  modelGroups: "Model Groups",
-  modelPricing: "Model Pricing",
-  toolExec: "Tool Exec",
-  execFence: "Exec Fence",
-  envScrubbing: "Env Scrubbing",
-  uploadLimits: "Upload Limits",
-  // The long tail.
-  agentsMd: "Agents File",
-  environment: "Environment",
-  fetchTool: "Fetch Tool",
-  fileAttachment: "File Attachment",
-  handoffTool: "Handoff Tool",
-  loop: "Loop",
-  mcpClient: "MCP Client",
-  mcpServers: "MCP Servers",
-  modelSwitch: "Model Switch",
-  profileSwitch: "Profile Switch",
-  questionTool: "Question Tool",
-  sessionLog: "Session Log",
-  skills: "Skills",
-  stringLength: "String Length",
-  subagents: "Subagents",
-  toolCallRepair: "Tool Call Repair",
-  uiInfoCli: "UI Info CLI",
-  uiInteractiveCli: "UI Interactive CLI",
-  uiOneShot: "UI One-Shot",
-  uiSessionReviewCli: "UI Session Review CLI",
-  userGate: "User Gate",
-  webSearch: "Web Search",
-};
-
-/** First keyPath segment with array indices stripped ("providers[0].url" ->
- *  "providers", "webui.port" -> "webui", "theme" -> "theme"). */
-export function keyNamespace(keyPath: string): string {
-  const head = keyPath.split(".")[0] ?? keyPath;
-  return head.replace(/\[\d*\]/g, "");
-}
-
-/** The category ONE row belongs to. Core scalars (section "core", an undotted
- *  key) live in General; everything else follows the namespace map, and the
- *  map's absence means Other (file-only unknowns). */
-export function categoryOf(sectionName: string, row: ConfigKeyEntryWire): string {
-  if (sectionName === "core" && !row.key.includes(".") && !row.key.includes("[")) return GENERAL_CATEGORY;
-  return CATEGORY_TITLES[keyNamespace(row.key)] ?? OTHER_CATEGORY;
-}
-
-export interface SettingsGroup {
-  title: string;
-  rows: ConfigKeyEntryWire[];
-}
-
-/** Group every snapshot row into exactly one category. Display order:
- *  General, then the curated map order, then Other (only present groups). */
-export function categoryGroups(snapshot: ConfigSnapshotResultWire): SettingsGroup[] {
-  const byCat = new Map<string, ConfigKeyEntryWire[]>();
-  for (const section of snapshot.sections) {
-    for (const row of section.rows) {
-      const title = categoryOf(section.name, row);
-      const bucket = byCat.get(title);
-      if (bucket) bucket.push(row);
-      else byCat.set(title, [row]);
-    }
-  }
-  const groups: SettingsGroup[] = [];
-  for (const title of [GENERAL_CATEGORY, ...Object.values(CATEGORY_TITLES), OTHER_CATEGORY]) {
-    const rows = byCat.get(title);
-    if (rows && rows.length > 0) groups.push({ title, rows });
-  }
-  return groups;
-}
-
-/** Case- and kebab-insensitive normalization ("loop-detect" ~ "loopDetect"). */
-function normSearch(s: string): string {
-  return s.toLowerCase().replace(/[^a-z0-9]/g, "");
-}
-
-/** A row matches the query on its keyPath OR its schema description. */
-export function rowMatchesQuery(row: ConfigKeyEntryWire, query: string): boolean {
-  const q = normSearch(query);
-  if (q === "") return true;
-  if (normSearch(row.key).includes(q)) return true;
-  return row.description !== undefined && normSearch(row.description).includes(q);
-}
+// ── Categories: the client-side grouping lives in ./categories.ts; the viewer
+// wiring imports categoryGroups / rowMatchesQuery / CATEGORY_TITLES and
+// re-exports the moved public symbols.
 
 // ── Field-unit counts ─────────────────────────────
 // The rail answers "how many SETTINGS live here" the way a user perceives
@@ -919,7 +825,7 @@ function valueCell(row: ConfigKeyEntryWire, editedPending = false): { text: stri
 /** Source badges: only for slots the server attested. "resolved" is not a
  *  source (it is what the sources produced); the marker answers "differs
  *  from default" instead. */
-function sourceBadges(row: ConfigKeyEntryWire): Array<{ label: string; title: string }> {
+export function sourceBadges(row: ConfigKeyEntryWire): Array<{ label: string; title: string }> {
   const badges: Array<{ label: string; title: string }> = [];
   if (row.cli !== undefined) {
     badges.push({ label: "cli", title: `CLI flag: ${row.cli.flag}` });
@@ -950,7 +856,7 @@ function differsFromDefault(row: ConfigKeyEntryWire): boolean {
 
 /** The list-block editing context (shared by every chrome'd list and the
  *  provider section; the app folds it straight from SettingsPanelState). */
-interface ListCtx {
+export interface ListCtx {
   /** A list op is in flight -> every add/remove affordance is busy (the
    *  queue is the wire-serializing belt; disabled is the visible half). */
   busy: boolean;
@@ -966,7 +872,7 @@ interface ListCtx {
 
 /** Everything a row needs from the panel's editor context (props are threaded
  *  one level through the row to keep rows render-pure). */
-interface RowUI {
+export interface RowUI {
   /** The in-use config file path (snapshot.files' inUse entry) for the
    *  edit-in-file hint on rows the server does not offer to edit. */
   filePath: string;
@@ -1346,7 +1252,7 @@ function SettingsControl({ row, ui }: { row: ConfigKeyEntryWire; ui: RowUI }) {
   );
 }
 
-function SettingsRow({
+export function SettingsRow({
   row,
   ui,
   catLabel = null,
@@ -1489,545 +1395,12 @@ function SettingsRow({
   );
 }
 
-// ── List blocks (owner 2026-11-11: arrayChrome rows render as ONE list) ─────
-// The chrome row IS the array field's header: label + description + its
-// attested layer/source badges + an element-count summary derived from the
-// SHIPPED element rows -- NEVER a flattened dump of the array value (the
-// exact posture the owner rejected for providers, generalized). Below it:
-// one element row per shipped index, each rendered through the UNTOUCHED
-// SettingsControl machinery (stepper, enum dropdown, writeOnly REPLACE, seed
-// formatter -- seeds never re-route through displayConfigValue) with a
-// trailing one-click x. The ONE "+ add" affordance lives ON THE HEADER: the
-// server always ships the chrome row ahead of its elements, so a truncated
-// snapshot (row cap) can never strand the add from its array. An empty
-// chrome array (or a schema-declared list the file omits) renders header +
-// add with ZERO element rows -- no phantom inputs.
+// ── List blocks: the arrayChrome list-block rendering lives in ./list-blocks.tsx;
+// the viewer wiring imports ListAwareRows and isChromeElementRow, and
+// re-exports the moved public symbols.
 
-const ELEMENT_CHILD = /^(.*)\[(\d+)\]$/;
-
-/** One render block: a chrome'd list (chrome row + its DIRECT element rows,
- *  shipped order kept) or a plain row. */
-export type ListBlockPart =
-  | { kind: "list"; chrome: ConfigKeyEntryWire; elements: ConfigKeyEntryWire[] }
-  | { kind: "row"; row: ConfigKeyEntryWire };
-
-/** Partition a row list into chrome'd list blocks and plain rows. An element
- *  row (key === chromeKey + "[i]" -- DIRECT children only, one trailing
- *  index) belongs to its chrome row wherever it ships; every other row stays
- *  flat. A chrome row whose elements are absent is an empty/omitted list
- *  (header + add only). Nothing is dropped: every shipped row lands in
- *  exactly one part. */
-export function splitListBlocks(rows: ConfigKeyEntryWire[]): ListBlockPart[] {
-  const elementsBy = new Map<string, ConfigKeyEntryWire[]>();
-  for (const r of rows) if (r.arrayChrome === true) elementsBy.set(r.key, []);
-  const claimed = new Set<string>();
-  for (const r of rows) {
-    if (r.arrayChrome === true) continue;
-    const m = ELEMENT_CHILD.exec(r.key);
-    const els = m !== null ? elementsBy.get(m[1]!) : undefined;
-    if (els !== undefined) {
-      els.push(r);
-      claimed.add(r.key);
-    }
-  }
-  const parts: ListBlockPart[] = [];
-  for (const r of rows) {
-    if (claimed.has(r.key)) continue;
-    const els = elementsBy.get(r.key);
-    parts.push(els !== undefined ? { kind: "list", chrome: r, elements: els } : { kind: "row", row: r });
-  }
-  return parts;
-}
-
-/** Is `key` a DIRECT element row of some chrome'd array in `context` (the
- *  full group, so search subsets still address their x)? */
-export function isChromeElementRow(key: string, context: ConfigKeyEntryWire[]): boolean {
-  const m = ELEMENT_CHILD.exec(key);
-  if (m === null) return false;
-  return context.some((r) => r.key === m[1]! && r.arrayChrome === true);
-}
-
-/** One list block: the compact chrome header (label/description/badges/count
- *  + the typed inline add) over its element rows. THE array value itself is
- *  never painted anywhere on this block. */
-function ListBlock({ chrome, elements, ui }: { chrome: ConfigKeyEntryWire; elements: ConfigKeyEntryWire[]; ui: RowUI }) {
-  const lists = ui.lists;
-  const adding = lists.adding === chrome.key;
-  const error = lists.error !== null && lists.error.key === chrome.key ? lists.error.message : null;
-  // The add input is TYPED from the list's element stamp where one is
-  // attestable (the FIRST shipped element row's edit). No elements shipped
-  // (empty/absent list) -> plain string; the server's kind gate stays honest.
-  const addEdit = elements.length > 0 ? elements[0]!.edit : undefined;
-  const commit = (e: Event): void => {
-    const src = ((e as { currentTarget?: unknown }).currentTarget ?? (e as { target?: unknown }).target) as
-      | (HTMLElement & { parentNode?: unknown })
-      | null;
-    const holder = (src?.parentElement ?? src?.parentNode) as HTMLElement | null | undefined;
-    const field = holder?.querySelector(".settings-list-add-input") as unknown as { value: string } | null;
-    lists.onAddCommit(chrome.key, field?.value ?? "", addEdit);
-  };
-  const onEnter = (e: KeyboardEvent): void => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      e.stopPropagation();
-      commit(e);
-    }
-    // Escape belongs to the dialog's staged ladder (zero wire on cancel).
-  };
-  const n = elements.length;
-  const isEnum = addEdit !== undefined && addEdit.type === "string" && Array.isArray(addEdit.enum) && addEdit.enum.length > 0;
-  const isBool = addEdit !== undefined && addEdit.type === "boolean";
-  const isNum = addEdit !== undefined && (addEdit.type === "number" || addEdit.type === "integer");
-  return (
-    <div className="settings-list-block" data-key={chrome.key}>
-      <div className="settings-list-header" title={chrome.key}>
-        <span className="settings-row-label">{friendlyLabel(chrome.key)}</span>
-        {chrome.description !== undefined && chrome.description !== "" ? (
-          <span className="settings-row-desc">{chrome.description}</span>
-        ) : (
-          // No schema description: the raw keyPath in monospace (row doctrine;
-          // the panel never invents prose).
-          <span className="settings-row-desc settings-row-key">{chrome.key}</span>
-        )}
-        <span className="settings-row-meta">
-          {/* Count derived from the SHIPPED element rows -- under a truncated
-              snapshot this says what the ship holds, and the banner attests
-              the cut. */}
-          <span className="settings-badge settings-list-count" title="Element rows shipped in this snapshot">
-            {n} {n === 1 ? "element" : "elements"}
-          </span>
-          {sourceBadges(chrome).map((b) => (
-            <span key={b.label} className="settings-badge" title={b.title}>
-              {b.label}
-            </span>
-          ))}
-        </span>
-        <span className="settings-list-add settings-list-affordance">
-          {adding ? (
-            <span className="settings-list-add-row">
-              {isEnum ? (
-                // Enum element: a dropdown of EXACTLY the enum values.
-                <select className="settings-list-add-input" aria-label={`New value for ${chrome.key}`} onKeydown={onEnter}>
-                  {(addEdit!.enum ?? []).map((v, i) => (
-                    <option key={v} value={v} selected={i === 0}>
-                      {v}
-                    </option>
-                  ))}
-                </select>
-              ) : isBool ? (
-                <select className="settings-list-add-input" aria-label={`New value for ${chrome.key}`} onKeydown={onEnter}>
-                  <option value="true" selected={true}>
-                    true
-                  </option>
-                  <option value="false">false</option>
-                </select>
-              ) : (
-                <input
-                  className="settings-list-add-input"
-                  data-bwignore="true"
-                  data-1p-ignore="true"
-                  data-lpignore="true"
-                  type={addEdit?.writeOnly === true ? "password" : isNum ? "number" : "text"}
-                  placeholder={addEdit?.writeOnly === true ? "new value (never shown)" : "new value"}
-                  autocomplete={addEdit?.writeOnly === true ? "new-password" : undefined}
-                  min={isNum ? addEdit?.minimum : undefined}
-                  max={isNum ? addEdit?.maximum : undefined}
-                  aria-label={`New value for ${chrome.key}`}
-                  onKeydown={onEnter}
-                />
-              )}
-              <button type="button" className="settings-btn settings-list-add-go" disabled={lists.busy} onClick={(e: MouseEvent) => commit(e)}>
-                Add
-              </button>
-              <button type="button" className="settings-btn" onClick={lists.onAddCancel}>
-                Cancel
-              </button>
-            </span>
-          ) : (
-            <button
-              type="button"
-              className="settings-btn settings-list-add-btn"
-              title={`Append a new ${friendlyLabel(chrome.key)} element`}
-              disabled={lists.busy}
-              onClick={() => lists.onAddStart(chrome.key)}
-            >
-              + add
-            </button>
-          )}
-        </span>
-        {error !== null ? (
-          // Verbatim server text (or the local honest refusal) -- the panel
-          // adds no prose of its own to a refusal.
-          <div className="settings-edit-error settings-list-error" role="alert">
-            {error}
-          </div>
-        ) : null}
-      </div>
-      {elements.map((el) => (
-        <SettingsRow key={el.key} row={el} ui={ui} onRemove={() => lists.onRemove(el.key)} removeBusy={lists.busy} />
-      ))}
-    </div>
-  );
-}
-
-/** Render a row list (a category group, a provider card's fields) with the
- *  chrome'd arrays gathered into their list blocks; plain rows keep their
- *  existing flat rendering untouched. */
-function ListAwareRows({ rows, ui, catLabel = null }: { rows: ConfigKeyEntryWire[]; ui: RowUI; catLabel?: string | null }) {
-  return (
-    <>
-      {splitListBlocks(rows).map((part) =>
-        part.kind === "list" ? (
-          <ListBlock key={part.chrome.key} chrome={part.chrome} elements={part.elements} ui={ui} />
-        ) : (
-          <SettingsRow key={part.row.key} row={part.row} ui={ui} catLabel={catLabel} />
-        ),
-      )}
-    </>
-  );
-}
-
-// ── Provider cards (owner 2026-11-11: one card per provider) ─────────────────
-// The Providers category is NOT a flat row list: the snapshot ships the rows
-// for a card layout (a `providers` section heading row, a `providers[i]` header
-// chrome row per element, its field rows, and create-on-write rows for known
-// children the file omits). The client renders those as ONE CARD PER PROVIDER:
-//   - the `providers` row lands as the section heading (its chrome -- never a
-//     whole-array dump);
-//   - each `providers[i]` row is the card header (provider name bold + the mono
-//     providers[i] path) with a two-step Remove;
-//   - the element's field rows render inside the card body via the existing
-//     control machinery (apiKey keeps the writeOnly REPLACE idiom);
-//   - an unknown extra key in the element is a field row too (still renders,
-//     never dropped); a known-but-absent child reads "(unset)" and gets a live
-//     control because the server ships a create-on-write stamp for it.
-// The unparseable-file FALLBACK ships dotted `providers.<name>.<field>` rows
-// (name-keyed, read-only): they group into the same card shape by name, with
-// no remove and no Add affordance (the list ops need a parseable array; the
-// server refuses them and the file stays the interface -- the card hides
-// "+ Add provider" with that one-line reason, owner 2026-11-11 audit finding
-// 5, so the comment and the UI tell the same story).
-
-const PROVIDERS_NAMESPACE = "providers";
-
-/** True when `node` or an ancestor carries a list-affordance marker (the
- *  provider add/remove pair or a generic list block's inline add), so a
- *  "click-away" that lands inside one of them does NOT cancel it. (Manual
- *  walk -- the shared dom helper has no closest().) */
-function insideProviderAffordance(node: unknown): boolean {
-  let cur = node as { getAttribute?: (n: string) => string | null; parentNode?: unknown } | null | undefined;
-  const seen = new Set<unknown>();
-  while (cur && !seen.has(cur)) {
-    seen.add(cur);
-    const cls = cur.getAttribute?.("class") ?? "";
-    if (cls.includes("settings-provider-affordance") || cls.includes("settings-list-affordance")) return true;
-    cur = cur.parentNode as typeof cur;
-  }
-  return false;
-}
-
-interface ProviderCardData {
-  /** The element chrome row key ("providers[0]"). */
-  key: string;
-  /** The array index, or null for a fallback (name-keyed) card. */
-  index: number | null;
-  /** The provider name (header label), or the chrome key when unnameable. */
-  name: string;
-  /** The card header chrome row (present for element cards). */
-  header?: ConfigKeyEntryWire;
-  /** The element's field rows (present + known-but-absent create rows). */
-  fields: ConfigKeyEntryWire[];
-}
-
-interface ProviderSplit {
-  /** The top `providers` row (the section heading's chrome), if shipped. */
-  top?: ConfigKeyEntryWire;
-  /** Element cards, in array-index order. */
-  cards: ProviderCardData[];
-  /** Fallback name-keyed groups (unparseable-array shape), in first-seen order. */
-  fallbacks: Array<{ name: string; rows: ConfigKeyEntryWire[] }>;
-  /** Providers rows the split could not place (a malformed index, a bare
-   *  "providers.x" with no field) -- still rendered once, flat, so NOTHING is
-   *  ever dropped. */
-  leftovers: ConfigKeyEntryWire[];
-}
-
-/** Read a provider element's name off its header row (the element object's
- *  `name` member) or its `providers[i].name` field row; never invented. */
-function providerNameOf(header: ConfigKeyEntryWire | undefined, fields: ConfigKeyEntryWire[]): string {
-  const file = header?.file;
-  if (file && typeof file === "object" && !Array.isArray(file)) {
-    const n = (file as Record<string, unknown>).name;
-    if (typeof n === "string" && n !== "") return n;
-  }
-  const nameRow = fields.find((r) => /\.name$/.test(r.key));
-  const v = nameRow?.file ?? nameRow?.resolved;
-  if (typeof v === "string" && v !== "") return v;
-  return header?.key ?? "";
-}
-
-/** The provider-LIST chrome rows (the `providers` section heading + the per-
- *  element `providers[i]` card headers). Their container value must NEVER be
- *  painted as a flat dump -- same doctrine in the search list as in the
- *  category view (audit finding 1, 2026-11-11): heading form only. */
-function isProviderChromeKey(key: string): boolean {
-  return key === PROVIDERS_NAMESPACE || /^providers\[\d+\]$/.test(key);
-}
-
-/** Partition a providers-category row list into the card shape. Every shipped
- *  row lands in exactly one place: top heading, one card's header, one card's
- *  fields, or a fallback group. */
-export function splitProviderRows(rows: ConfigKeyEntryWire[]): ProviderSplit {
-  const top = rows.find((r) => r.key === PROVIDERS_NAMESPACE);
-  const byIndex = new Map<number, { header?: ConfigKeyEntryWire; fields: ConfigKeyEntryWire[] }>();
-  const fallback = new Map<string, ConfigKeyEntryWire[]>();
-  const leftovers: ConfigKeyEntryWire[] = [];
-  for (const row of rows) {
-    if (row.key === PROVIDERS_NAMESPACE) continue; // the top chrome (the heading)
-    const elem = /^providers\[(\d+)\]/.exec(row.key);
-    if (elem) {
-      const idx = Number(elem[1]);
-      const slot = byIndex.get(idx) ?? { fields: [] };
-      if (row.key === `providers[${idx}]`) slot.header = row;
-      else slot.fields.push(row); // providers[idx].something (field/create rows)
-      byIndex.set(idx, slot);
-      continue;
-    }
-    const dotted = /^providers\.([^.]+)\./.exec(row.key);
-    if (dotted) {
-      const name = dotted[1]!;
-      const bucket = fallback.get(name) ?? [];
-      bucket.push(row);
-      fallback.set(name, bucket);
-      continue;
-    }
-    leftovers.push(row);
-  }
-  const cards: ProviderCardData[] = [...byIndex.entries()]
-    .sort((a, b) => a[0] - b[0])
-    .map(([index, slot]) => ({
-      key: `providers[${index}]`,
-      index,
-      name: providerNameOf(slot.header, slot.fields),
-      header: slot.header,
-      fields: slot.fields,
-    }));
-  return {
-    ...(top ? { top } : {}),
-    cards,
-    fallbacks: [...fallback.entries()].map(([name, groupRows]) => ({ name, rows: groupRows })),
-    leftovers,
-  };
-}
-
-interface ProviderCardProps {
-  card: ProviderCardData;
-  ui: RowUI;
-  confirmRemoveKey: string | null;
-  listBusy: boolean;
-  focusName: string | null;
-  onArm: (cardKey: string, index: number, name: string) => void;
-  onConfirm: (index: number, name: string) => void;
-  onCancel: () => void;
-}
-
-/** One provider card: header (name + mono path + two-step Remove) + field rows. */
-function ProviderCard({ card, ui, confirmRemoveKey, listBusy, focusName, onArm, onConfirm, onCancel }: ProviderCardProps) {
-  const confirm = confirmRemoveKey === card.key;
-  const removable = card.index !== null; // fallback cards have no array index to remove
-  const busy = listBusy;
-  return (
-    <div
-      className={`settings-provider-card${confirm ? " settings-provider-card-confirm" : ""}`}
-      data-key={card.key}
-      data-name={card.name}
-      data-focus={focusName !== null && card.name === focusName ? "true" : undefined}
-    >
-      <div className="settings-provider-card-header settings-provider-affordance">
-        <span className="settings-provider-name">{card.name}</span>
-        <span className="settings-provider-path">{card.key}</span>
-        {removable ? (
-          confirm ? (
-            <span className="settings-provider-remove-confirm">
-              <button
-                type="button"
-                className="settings-btn settings-provider-remove-yes"
-                disabled={busy}
-                onClick={() => onConfirm(card.index as number, card.name)}
-              >
-                Confirm remove "{card.name}"
-              </button>
-              <button type="button" className="settings-btn" onClick={onCancel}>
-                Cancel
-              </button>
-            </span>
-          ) : (
-            <button
-              type="button"
-              className="settings-btn settings-provider-remove"
-              disabled={busy}
-              onClick={() => onArm(card.key, card.index as number, card.name)}
-            >
-              Remove
-            </button>
-          )
-        ) : null}
-      </div>
-      <div className="settings-provider-card-body">
-        {/* A chrome'd field inside the card (e.g. providers[0].models and its
-            element rows) uses the SAME list block component -- models never
-            renders as a dump row. Plain fields render flat as before. */}
-        <ListAwareRows rows={card.fields} ui={ui} />
-      </div>
-    </div>
-  );
-}
-
-/** Fallback (unparseable-array) provider block: name header + read-only field
- *  rows. No add/remove (the file is unaddressable; the server refuses list ops). */
-function ProviderFallbackCard({ name, rows, ui }: { name: string; rows: ConfigKeyEntryWire[]; ui: RowUI }) {
-  return (
-    <div className="settings-provider-card settings-provider-card-readonly" data-name={name}>
-      <div className="settings-provider-card-header">
-        <span className="settings-provider-name">{name}</span>
-        <span className="settings-provider-path">providers.{name}</span>
-      </div>
-      <div className="settings-provider-card-body">
-        {rows.map((row) => (
-          <SettingsRow key={row.key} row={row} ui={ui} />
-        ))}
-      </div>
-    </div>
-  );
-}
-
-interface ProviderAddProps {
-  adding: boolean;
-  busy: boolean;
-  error: string | null;
-  onAdd: () => void;
-  onCommit: (name: string) => void;
-  onCancel: () => void;
-}
-
-/** The "+ Add provider" affordance: a button that opens an inline name field;
- *  Enter or Add commits; Cancel/Escape dismisses; the refusal renders verbatim
- *  below (including the LOCAL empty-name refusal -- that never touched the wire). */
-function ProviderAddControl({ adding, busy, error, onAdd, onCommit, onCancel }: ProviderAddProps) {
-  const commit = (e: Event): void => {
-    const src = ((e as { currentTarget?: unknown }).currentTarget ?? (e as { target?: unknown }).target) as
-      | (HTMLElement & { parentNode?: unknown })
-      | null;
-    const holder = (src?.parentElement ?? src?.parentNode) as HTMLElement | null | undefined;
-    const field = holder?.querySelector(".settings-provider-add-input") as unknown as { value: string } | null;
-    onCommit(field?.value ?? "");
-  };
-  return (
-    <div className="settings-provider-add settings-provider-affordance">
-      {adding ? (
-        <span className="settings-provider-add-row">
-          <input
-            className="settings-provider-add-input"
-            data-bwignore="true"
-            data-1p-ignore="true"
-            data-lpignore="true"
-            type="text"
-            placeholder="new provider name"
-            aria-label="New provider name"
-            onKeydown={(e: KeyboardEvent) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                e.stopPropagation();
-                commit(e);
-              }
-            }}
-          />
-          <button type="button" className="settings-btn settings-provider-add-go" disabled={busy} onClick={(e: MouseEvent) => commit(e)}>
-            Add
-          </button>
-          <button type="button" className="settings-btn" onClick={onCancel}>
-            Cancel
-          </button>
-        </span>
-      ) : (
-        <button type="button" className="settings-btn settings-provider-add-btn" disabled={busy} onClick={onAdd}>
-          + Add provider
-        </button>
-      )}
-      {error !== null ? (
-        <div className="settings-edit-error settings-provider-list-error" role="alert">
-          {error}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-/** The whole Providers category: one section heading (the top `providers` row's
- *  chrome -- carrying its data-key so the shipped row renders exactly once), one
- *  card per provider, the read-only fallback blocks, any un-placed rows flat, and
- *  the add affordance. No whole-array dump and no per-element JSON container row
- *  renders while the leaf rows render. The add/remove busy/adding/error posture
- *  comes from the SHARED list context on ui (providers are just one list). */
-interface ProviderSectionProps {
-  rows: ConfigKeyEntryWire[];
-  ui: RowUI;
-  confirmRemoveKey: string | null;
-  focusProviderName: string | null;
-  onAdd: () => void;
-  onCommitAdd: (name: string) => void;
-  onCancelAdd: () => void;
-  onArm: (cardKey: string, index: number, name: string) => void;
-  onConfirm: (index: number, name: string) => void;
-  onCancelRemove: () => void;
-}
-
-function ProviderSection(p: ProviderSectionProps) {
-  const split = splitProviderRows(p.rows);
-  const error = p.ui.lists.error !== null && p.ui.lists.error.key === PROVIDERS_NAMESPACE ? p.ui.lists.error.message : null;
-  return (
-    <>
-      <h3 className="settings-section-title settings-providers-heading" data-key={PROVIDERS_NAMESPACE}>
-        {CATEGORY_TITLES[PROVIDERS_NAMESPACE] ?? "Providers"}
-      </h3>
-      {split.cards.map((card) => (
-        <ProviderCard
-          key={card.key}
-          card={card}
-          ui={p.ui}
-          confirmRemoveKey={p.confirmRemoveKey}
-          listBusy={p.ui.lists.busy}
-          focusName={p.focusProviderName}
-          onArm={p.onArm}
-          onConfirm={p.onConfirm}
-          onCancel={p.onCancelRemove}
-        />
-      ))}
-      {split.fallbacks.map((f) => (
-        <ProviderFallbackCard key={`provider-fb-${f.name}`} name={f.name} rows={f.rows} ui={p.ui} />
-      ))}
-      <ListAwareRows rows={split.leftovers} ui={p.ui} />
-      {split.cards.length === 0 && split.fallbacks.length > 0 ? (
-        // Fallback-shape section (dotted providers.<name>.<field> rows): the file's
-        // `providers` value is no parseable array, so the list ops cannot run and
-        // the server refuses them. The comment above and the panel now tell the
-        // same story (audit finding 5): no Add affordance, one honest line.
-        <div className="settings-provider-add-none" data-key={PROVIDERS_NAMESPACE}>
-          Add / remove need a parseable providers array -- {`edit in file: ${p.ui.filePath} (hotdog rescue validates it)`}
-        </div>
-      ) : (
-        <ProviderAddControl
-          adding={p.ui.lists.adding === PROVIDERS_NAMESPACE}
-          busy={p.ui.lists.busy}
-          error={error}
-          onAdd={p.onAdd}
-          onCommit={p.onCommitAdd}
-          onCancel={p.onCancelAdd}
-        />
-      )}
-    </>
-  );
-}
+// ── Provider cards: the card-shaped Providers rendering lives in ./providers.tsx;
+// the viewer wiring imports ProviderSection.
 
 /** Diagnostics banner: files that are broken/missing, then key-level
  *  findings (unknown / duplicate / removed). Renders key names and line

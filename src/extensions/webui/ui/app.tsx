@@ -33,7 +33,7 @@ import {
 } from "./layout-chrome.ts";
 import { createChat, sessionCostAtom } from "./chat/chat.ts";
 import { getChat, setChat, getToken, setToken } from "./session.ts";
-import { domRef, chatInputEl, messageListRef, inputAreaRef, messageListEl, inputAreaEl } from "./dom-refs.ts";
+import { chatInputEl, messageListRef, inputAreaRef, messageListEl, inputAreaEl } from "./dom-refs.ts";
 import { composerForView, ATTACHED_VIEW } from "./chat/chat-view-state.ts";
 import {
   LoginScreen,
@@ -45,32 +45,32 @@ import {
 } from "./login.tsx";
 import { clearDraft, scheduleDraftSave, cancelDraftSave } from "./composer/draft.ts";
 import {
-  THEME_REGISTRY,
   applyStoredTheme,
-  applyThemeId,
   labelForTheme,
   loadCustomThemes,
-  newThemeId,
-  saveCustomThemes,
-  saveThemeId,
-  writeInlineTheme,
-  type WebUITheme,
 } from "./settings/theme-pref.ts";
 import {
   ThemeEditor,
-  adoptThemeDraft,
   armThemeDelete,
   cancelThemeDelete,
-  closeThemeEditor,
   closeThemeNameEntry,
-  initialThemeEditorState,
-  openThemeEditor,
-  openThemeNameEntry,
-  setThemeDraftColor,
   setThemeName,
   themeDraftDirty,
-  type ThemeEditorState,
 } from "./settings/theme-view.tsx";
+import {
+  applyThemeChoice,
+  closeThemeDialog,
+  onConfirmThemeDelete,
+  onThemeColor,
+  onSaveThemeDraft,
+  onStartSaveAsNew,
+  onUpdateThemeDraft,
+  openThemeDialog,
+  revertThemeDraft,
+  themeEditorAtom,
+  themeIdAtom,
+  themeRootRef,
+} from "./settings/theme-dialog.ts";
 import { Sidebar, ContextMenu, type SessionInfo } from "./sidebar/sessions.tsx";
 import { Combobox, ComboboxPopup, comboboxAtom } from "./combobox.tsx";
 import { type TaskControlWire } from "@extensions/websocket/protocol.ts";
@@ -708,135 +708,9 @@ function onCopySessionId(sessionId: string): void {
   });
 }
 
-// ── Theme editor dialog ─────────────────────────────────────────────────────
-// A per-browser palette (theme-pref.ts). The header button opens the editor
-// dialog (theme-view.tsx): the swatch strip applies themes, the color inputs
-// preview live as inline custom properties on <html>, Save persists the
-// draft as a NEW custom theme, and custom swatches delete in two steps.
-// Boot applies the stored pref (init) after the theme-bootstrap.js mirror
-// already painted it. Zero wire throughout: themes are view state.
-
-const themeIdAtom = reactiveState<string>("");
-const themeEditorAtom = reactiveState<ThemeEditorState>(initialThemeEditorState);
-
-// Imperative handle on the dialog root (focus-in on open, the settings
-// dialog's idiom). Also the field the Save path clears by hand: the
-// controlled value ATTRIBUTE never rewrites a dirty input.
-let themeRootEl: HTMLElement | null = null;
-const themeRootRef = domRef<HTMLElement>((el) => {
-  themeRootEl = el;
-});
-
-function openThemeDialog(): void {
-  themeEditorAtom(openThemeEditor(themeIdAtom()));
-  queueMicrotask(() => themeRootEl?.focus());
-}
-
-/** ✕/Escape leave the dialog the way they entered: focus back on the palette
- *  button. Unsaved draft edits are discarded with it, and discarding means
- *  re-applying the base palette -- a live preview must never outlive its
- *  dialog. */
-function closeThemeDialog(): void {
-  const st = themeEditorAtom();
-  if (themeDraftDirty(st)) applyThemeId(st.baseId);
-  themeEditorAtom(closeThemeEditor());
-  document.getElementById("theme-btn")?.focus();
-}
-
-/** Swatch click: the theme lands on the page and in storage; the draft
- *  re-seeds onto it (unsaved preview edits are gone with the switch). */
-function applyThemeChoice(id: string): void {
-  saveThemeId(id);
-  applyThemeId(id);
-  themeIdAtom(id);
-  themeEditorAtom(adoptThemeDraft(themeEditorAtom(), id));
-}
-
-/** A color input moved: draft update + live preview (writeInlineTheme
- *  re-writes the whole palette, the accent derivatives included, so
- *  hover/active/soft/glow track every accent pick). Garbage hex already
- *  failed validation in the pure fn -- no atom, no DOM touch. */
-function onThemeColor(token: string, hex: string): void {
-  const prev = themeEditorAtom();
-  const next = setThemeDraftColor(prev, token, hex);
-  if (next === prev) return;
-  themeEditorAtom(next);
-  writeInlineTheme(next.draft, document.documentElement);
-}
-
-/** Revert button / Escape's middle step: the base palette back on screen,
- *  draft re-seeded. The dialog stays open. */
-function revertThemeDraft(): void {
-  const st = themeEditorAtom();
-  applyThemeId(st.baseId);
-  themeEditorAtom(adoptThemeDraft(st, st.baseId));
-}
-
-/** The "Save New" click: opens the name field + Save and
- *  moves focus in (the openSettings focus idiom, scoped to the dialog). */
-function onStartSaveAsNew(): void {
-  themeEditorAtom(openThemeNameEntry(themeEditorAtom()));
-  queueMicrotask(() => {
-    const box = themeRootEl?.querySelector(".theme-name") as unknown as { focus?: () => void } | null;
-    box?.focus?.();
-  });
-}
-
-/** Save the draft as a NEW custom theme and switch onto it. Built-in
- *  palettes are never written: they live in styles.css; storage holds only
- *  user palettes. The label slug becomes the data-theme id, uniquified. */
-function onSaveThemeDraft(): void {
-  const st = themeEditorAtom();
-  const label = st.name.trim().slice(0, 40);
-  if (label === "") return; // the button is disabled for this; belt anyway
-  const customs = loadCustomThemes();
-  const theme: WebUITheme = {
-    id: newThemeId(label, [...THEME_REGISTRY.map((t) => t.id), ...customs.map((t) => t.id)]),
-    label,
-    colors: { ...st.draft },
-    builtIn: false,
-  };
-  saveCustomThemes([...customs, theme]);
-  saveThemeId(theme.id);
-  applyThemeId(theme.id);
-  themeIdAtom(theme.id);
-  // adoptThemeDraft collapses the name entry with the (now clean) draft;
-  // the typed text is gone with the field.
-  themeEditorAtom(adoptThemeDraft({ ...st, name: "" }, theme.id));
-}
-
-/** Write the draft onto the CUSTOM theme it was opened on (the Update
- *  button; hidden unless the base is one of the user's themes and the draft
- *  is dirty). Same id, same swatch: no new entry, no rename. The page
- *  already renders the draft (live preview), so updating is a storage write
- *  and a clean-draft re-seed. A base deleted elsewhere vanishes the button
- *  next render; a built-in base never reaches this (never overwritten). */
-function onUpdateThemeDraft(): void {
-  const st = themeEditorAtom();
-  const customs = loadCustomThemes();
-  const idx = customs.findIndex((t) => t.id === st.baseId);
-  if (idx < 0) return;
-  customs[idx] = { ...customs[idx]!, colors: { ...st.draft } };
-  saveCustomThemes(customs);
-  themeEditorAtom(adoptThemeDraft(st, st.baseId));
-}
-
-/** Two-step delete confirmed: the entry leaves storage; deleting the theme
- *  on screen falls back to the default palette (its draft with it). The
- *  registry head IS the default (no DEFAULT_* import; house lint). */
-function onConfirmThemeDelete(id: string): void {
-  saveCustomThemes(loadCustomThemes().filter((t) => t.id !== id));
-  const defaultId = THEME_REGISTRY[0]!.id;
-  const st = themeEditorAtom();
-  if (st.baseId === id) {
-    saveThemeId(defaultId);
-    applyThemeId(defaultId);
-    themeIdAtom(defaultId);
-    themeEditorAtom(adoptThemeDraft({ ...st, confirmDeleteId: null }, defaultId));
-  } else {
-    themeEditorAtom({ ...st, confirmDeleteId: null });
-  }
-}
+// Theme editor dialog state + handlers (see ./settings/theme-dialog.ts):
+// the App JSX below mounts ThemeEditor with them and init() seeds
+// themeIdAtom from the stored pref.
 
 /** One settings fact in a subagent view: the name, then the value the
  *  WORKER's own attach attested (sessionCreated reads the task agent, never

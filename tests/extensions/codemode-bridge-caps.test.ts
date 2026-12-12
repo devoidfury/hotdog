@@ -64,7 +64,8 @@ describe("codemode bridge dispatch (B3 §3.4)", () => {
     // The host saw exactly the capped number of PIPELINE calls.
     expect(state.calls).toHaveLength(MAX_INNER_CALLS);
     expect(outcome.digest).toHaveLength(MAX_INNER_CALLS);
-  });
+    // fsync-heavy: over bun's 5s default under --parallel; bridge's 30s stays the cap.
+  }, 35_000);
 
   it("callsRemaining(): full when unused, charges at call time, floors at 0; the cap error names applied-vs-limit", async () => {
     const state = freshState();
@@ -102,7 +103,7 @@ describe("codemode bridge dispatch (B3 §3.4)", () => {
     // The over-cap attempt never reached the pipeline.
     expect(state.calls).toHaveLength(MAX_INNER_CALLS);
     expect(outcome.digest).toHaveLength(MAX_INNER_CALLS);
-  });
+  }, 35_000);
 
 
   it("calls still running when the script ends are cancelled and the digest says so", async () => {

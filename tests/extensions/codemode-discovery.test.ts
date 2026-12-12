@@ -363,7 +363,8 @@ describe("meta ops through the real bridge (§3.8 + §4.3)", () => {
     expect(seamCalls).toBe(MAX_INNER_CALLS);
     expect(outcome.digest.filter((d) => d.kind === "call")).toHaveLength(MAX_INNER_CALLS);
     expect(outcome.digest.filter((d) => d.kind === "meta")).toHaveLength(1);
-  });
+    // fsync-heavy: over bun's 5s default under --parallel; bridge's 60s stays the cap.
+  }, 65_000);
 
   it("meta rows never enter the failure tail (it lists effects; meta ops have none)", async () => {
     const outcome = await bridge.run({

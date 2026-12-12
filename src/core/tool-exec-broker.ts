@@ -628,6 +628,29 @@ export class ToolExecBroker implements ToolExecLink {
   #onReady: (() => void) | null = null;
   #onFatal: ((e: Error) => void) | null = null;
   #pending = new Map<string, PendingCall>();
+  /**
+   * Keep the host alive exactly while invokes are in flight: ref the broker
+   * child (and its pipes) when #pending is non-empty, unref when it drains.
+   * The spawn-time unref alone raced the first invoke on Bun/Windows, where
+   * an unref'd child drops the last loop handle mid-call and the host exits
+   * 0 with the invoke promise pending (started-with-no-result session log).
+   */
+  #syncBrokerRef(): void {
+    const proc = this.#proc;
+    if (!proc) return;
+    try {
+      if (this.#pending.size > 0) {
+        proc.ref();
+        for (const pipe of proc.stdio) (pipe as { ref?: () => void } | null)?.ref?.();
+      } else {
+        proc.unref();
+        for (const pipe of proc.stdio) (pipe as { unref?: () => void } | null)?.unref?.();
+      }
+    } catch {
+      // No ref/unref available: the plane keeps its spawn-time posture
+      // rather than failing the call.
+    }
+  }
   #seq = 0;
   /** Monotonic release generation (per frame; finishRelease compares per session). */
   #releaseSeq = 0;
@@ -799,10 +822,12 @@ export class ToolExecBroker implements ToolExecLink {
     const settled = new Promise<WireToolResult>((resolve, reject) => {
       this.#pending.set(id, { resolve, reject });
     });
+    this.#syncBrokerRef();
     proc.stdin!.write(encodeFrame(frame) + "\n", (err) => {
       const p = this.#pending.get(id);
       if (err && p) {
         this.#pending.delete(id);
+        this.#syncBrokerRef();
         p.reject(new Error(`[tool-exec] broker write failed: ${err.message}`));
       }
     });
@@ -818,6 +843,7 @@ export class ToolExecBroker implements ToolExecLink {
     const p = this.#pending.get(id);
     if (p) {
       this.#pending.delete(id);
+      this.#syncBrokerRef();
       p.reject(new ToolError(`[tool-exec cancelled] call ${id}`));
     }
     this.#writeFrame({ id, op: "cancel" });
@@ -945,6 +971,7 @@ export class ToolExecBroker implements ToolExecLink {
     const err = new Error("[tool-exec] broker closed");
     for (const { reject } of this.#pending.values()) reject(err);
     this.#pending.clear();
+    this.#syncBrokerRef();
   }
 
   #ensureStarted(): Promise<void> {
@@ -1018,14 +1045,9 @@ export class ToolExecBroker implements ToolExecLink {
     // `hotdog -p` that warmed an entry would otherwise sit holding the broker's
     // stdio open forever. unref drops the claim, and the broker still goes away
     // with us -- its stdin hits EOF and it takes its pool down.
-    try {
-      proc.unref();
-      // Node types only promise unref on Sockets; Bun's child pipes have it.
-      for (const pipe of proc.stdio) (pipe as { unref?: () => void } | null)?.unref?.();
-    } catch {
-      // No unref available: the plane keeps the host alive, which is the
-      // pre-unref behavior rather than a failure.
-    }
+    // Spawn-time posture is idle (nothing pending yet): unref, and let
+    // #syncBrokerRef re-ref the child for the duration of each invoke.
+    this.#syncBrokerRef();
     this.#starting = new Promise<void>((resolve, reject) => {
       this.#onReady = resolve;
       this.#onFatal = reject;
@@ -1113,6 +1135,7 @@ export class ToolExecBroker implements ToolExecLink {
       // uninterruptible tool's reply must be.
       if (!p) return;
       this.#pending.delete(frame.id);
+      this.#syncBrokerRef();
       if (frame.ok) {
         // A call completed: the plane works, so crash-respawn history is stale.
         this.#respawns = 0;
@@ -1168,6 +1191,7 @@ export class ToolExecBroker implements ToolExecLink {
     fatal?.(err);
     for (const { reject } of this.#pending.values()) reject(err);
     this.#pending.clear();
+    this.#syncBrokerRef();
   }
 }
 

@@ -14,6 +14,10 @@
 //   - l10n batch tasks + fixtures  56 locales of translated README/injection text,
 //                     regenerated from the single locale table (l10n-data.ts) so
 //                     localized strings live in exactly one place
+//   - fixture-filenames  tab/newline file names are illegal on NTFS, so the
+//                     committed copies made the repo un-cloneable on Windows;
+//                     generated here instead (skipped on win32, where those
+//                     names cannot be created at all)
 // These are byte-stable: running their generators twice yields an identical sha256
 // manifest. Small fixtures (001 README carrier, 003 webapp, token landmines, the
 // 020/021/022 surfaces' non-generated parts, etc.) stay committed -- only the big
@@ -27,6 +31,7 @@
 //   gen-swamp.ts   -> fixture-swamp/telemetry.log     (010 encoding swamp)
 //   gen-repo.ts    -> fixture-gitrepo/                (008 git merge gauntlet)
 //   gen-l10n.ts    -> *-injection-l10n-batch-*.json + fixture-l10n-batch-*  (l10n)
+//   gen-filenames.ts -> fixture-filenames/           (006 weird filenames)
 //
 // After gen-fixtures, `bun evals/run.ts --series series/kielbasa-2 ... --dry-run` plans
 // the full task set. l10n-validate's tree grep and tests/evals/l10n.test.ts also
@@ -45,6 +50,7 @@ const GENERATORS = [
   "gen-swamp.ts",
   "gen-repo.ts",
   "gen-l10n.ts",
+  "gen-filenames.ts",
 ] as const;
 
 function runGenerator(name: string): void {

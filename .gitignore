@@ -113,3 +113,4 @@ pty-tests/results/
 evals/series/*/tasks/*-injection-l10n-batch-*.json
 evals/series/*/tasks/fixture-l10n-batch-*/
 evals/series/*/tasks/fixture-gitrepo/
+evals/series/*/tasks/fixture-filenames/

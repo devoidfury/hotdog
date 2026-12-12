@@ -193,7 +193,7 @@ bun run gen-fixtures     # == bun evals/tools/prepare.ts
 
 Run it once after cloning (and after editing any generator or `l10n-data.ts`) so
 the runner has the fixtures. `gen-fixtures` runs `gen-log`, `gen-swamp`, `gen-repo`,
-and `gen-l10n` in order. Small fixtures are committed directly, only the big generated ones are produced here.
+`gen-l10n`, and `gen-filenames` in order. Small fixtures are committed directly, only the big generated ones are produced here. (`gen-filenames` writes the 006 set: its tab/newline names cannot be committed — NTFS-illegal — and cannot be created on win32 either.)
 
 Two validation tools sit beside the generators (not generators): `l10n-validate.ts` (the translation gate, above)
 and `repo-check.sh` (the 008 satisfiability harness, above).

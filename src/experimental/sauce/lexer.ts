@@ -431,16 +431,21 @@ export interface SugarScan {
   /** Offset of the delimiter that ended the word list (or src.length at EOF).
    *  The caller seeks its token stream to the first token at/after this. */
   end: number;
+  /** The recognized redirect tokens in this span (the REDIRECT_ALLOWLIST
+   *  set), in source order: "2>&1", "2>/dev/null", ">/dev/null",
+   *  "1>/dev/null". They are OPERATORS, never argv. Empty for the
+   *  overwhelming majority of calls. */
+  redirects: string[];
 }
 
 /** Redirect-shaped bare words (test-flight-3 defect 5): `2>&1`, `2>&-`,
  *  `>f`, `>>f`, `<f`, `&>f`, `>&N` and any `N>&M` permutation are shell
- *  redirects. Sauce has no redirects by design; passed through as argv they
- *  would run the program with stray arguments and LOOK like it worked --
- *  the silent-wrong-answer class. The refusal fires at the sugar word (the
- *  rule-2.6.5 `$` refusal's shape), at parse time, so no program is ever
- *  started with a redirect argument. Quoted words are data and never reach
- *  this check: `echo "a > b"` passes `a > b` through untouched. */
+ *  redirects. Passed through as argv they would run the program with stray
+ *  arguments and LOOK like it worked -- the silent-wrong-answer class. The
+ *  allowlist (REDIRECT_ALLOWLIST) carves exactly four tokens out of this
+ *  refusal -- the rest still refuse at the sugar word (the rule-2.6.5 `$`
+ *  refusal's shape), at parse time, so no program is ever started with a
+ *  redirect argument. Quoted words are data and never reach this check: `echo "a > b"` passes `a > b` through untouched. */
 const REDIRECT_SHAPES: readonly RegExp[] = [
   /^>/, // >f, >>f, >>>f, >
   /^</, // <f, <<f (a heredoc shape), <
@@ -454,7 +459,21 @@ function isRedirectShapedWord(word: string): boolean {
   return REDIRECT_SHAPES.some((re) => re.test(word));
 }
 
-/** Ruling A (owner, 2026-12-11): does another sugar word follow the quoted
+/** The redirect allowlist: `2>&1` maps to the exec envelope's merge: true;
+ *  `2>/dev/null` makes the command's value its stdout string; `>/dev/null`
+ *  and `1>/dev/null` discard stdout, making the value the stderr string (the
+ *  symmetric reading -- an assumption, not stated anywhere). Exactly these
+ *  four tokens, UNQUOTED, in a sugar command's word span; quoted forms are
+ *  data. File redirection is out of scope: every other redirect shape
+ *  refuses, and no file redirect is ever allowed. */
+const REDIRECT_ALLOWLIST: ReadonlySet<string> = new Set([
+  "2>&1",
+  "2>/dev/null",
+  ">/dev/null",
+  "1>/dev/null",
+]);
+
+/** Ruling A: does another sugar word follow the quoted
  *  lexeme that ends at `end`? A quoted lexeme IN EXPRESSION POSITION (a
  *  binding's RHS or a group's contents) is a string value -- `s = "hello"`
  *  binds "hello", `"" + "a"` concatenates -- UNLESS another word follows
@@ -473,13 +492,15 @@ export function sugarWordsFollow(src: string, end: number): boolean {
   return isSugarWordChar(c);
 }
 
-/** The refusal's hint names the three places the redirect's intent belongs
- *  (owner's flight-3 addition): the exec record's stderr field (merging),
- *  the write builtin (output files), the record itself (capture). */
+/** The refusal's hint: names the allowed set -- the four redirect tokens
+ *  sauce recognizes -- and says file redirection is out of scope, pointing
+ *  the output-file intent at the write builtin. */
 const REDIRECT_HINT =
-  "sauce has no shell redirection of any kind: stderr is always in the exec record's stderr field " +
-  "(exec([\"prog\"], merge: true) folds it into stdout); output files are written with the write builtin; " +
-  "capture means binding the record (r = exec([\"prog\"]), then r.stdout / r.stderr)";
+  "sauce recognizes exactly four redirect tokens in a command call -- " +
+  "`2>&1` (merge stderr into stdout), `2>/dev/null` (the value is stdout), " +
+  "`>/dev/null` and `1>/dev/null` (the value is stderr); file redirection is " +
+  "out of scope -- write output files with the write builtin, and capture " +
+  "instead of redirecting by binding the exec record (r.stdout / r.stderr)";
 
 /** True when `c` continues a BARE word. Everything except: C0 controls, the
  *  statement delimiters (| ; LF), the rule-2.6.4 brackets and comma, `$`
@@ -507,17 +528,30 @@ function isSugarWordChar(c: string): boolean {
 /** Lex one cmdcall's words starting at `start` (the first word's offset).
  *  Stops at the first statement delimiter (| ; LF } ) ] EOF -- rule 2.6.2)
  *  or at an unquoted bracket/comma, which is a rule-2.6.4 error: brackets are
- *  syntax, so they can never be part of a command's arguments. Throws
- *  SauceParseError for `$` in a bare word (rule 2.6.5), for a redirect-shaped
- *  bare word (test-flight-3 defect 5: sauce has no redirects), for control
- *  characters, and for unterminated/invalid quoted words. */
-export function lexSugarWords(src: string, start: number, line0: number, col0: number): SugarScan {
+ *  syntax, so they can never be part of a command's arguments. The one
+ *  exception is a comma inside a CALL'S ARGUMENT LIST (`opts.stopAtComma`):
+ *  there ',' is the argument separator -- syntax -- so a sugar stage's word
+ *  list ENDS at it instead of refusing (pipelines parse as call arguments).
+ *  Allowlisted redirect tokens (REDIRECT_ALLOWLIST) are collected into
+ *  `redirects`, never argv; every other redirect shape refuses. Throws
+ *  SauceParseError
+ *  for `$` in a bare word (rule 2.6.5), for a non-allowlisted redirect-shaped
+ *  bare word (test-flight-3 defect 5), for control characters, and for
+ *  unterminated/invalid quoted words. */
+export function lexSugarWords(
+  src: string,
+  start: number,
+  line0: number,
+  col0: number,
+  opts?: { stopAtComma?: boolean },
+): SugarScan {
   const len = src.length;
   let i = start;
   let line = line0;
   let col = col0;
   const argv: string[] = [];
   const words: string[] = [];
+  const redirects: string[] = [];
 
   while (true) {
     while (i < len && isSpace(src[i]!)) {
@@ -529,6 +563,9 @@ export function lexSugarWords(src: string, start: number, line0: number, col0: n
     const c = src[i]!;
     if (c === "\n" || c === "|" || c === ";" || c === "}" || c === ")" || c === "]") {
       break; // statement delimiters (rule 2.6.2)
+    }
+    if (c === "," && opts?.stopAtComma === true) {
+      break; // the call-argument boundary: ',' is the separator there
     }
     if (c === "[" || c === "(" || c === "{" || c === ",") {
       fail(`unquoted '${c}' in command arguments`, line, col,
@@ -569,14 +606,20 @@ export function lexSugarWords(src: string, start: number, line0: number, col0: n
     }
     const word = src.slice(wordStart, i);
     if (isRedirectShapedWord(word)) {
-      // A redirect-shaped bare word: refuse at the word, before any spawn
-      // (test-flight-3 defect 5). The shapes are shell redirects; sauce has
-      // none, and the hint names where the intent belongs.
-      fail(`'${word}' is a shell redirect shape, and sauce has no redirects`, wordLine, wordCol, REDIRECT_HINT);
+      if (REDIRECT_ALLOWLIST.has(word)) {
+        // An allowlisted token: an exec-door OPERATOR, recognized and
+        // stripped -- it never reaches argv.
+        redirects.push(word);
+        continue;
+      }
+      // A redirect-shaped bare word outside the allowlist: refuse at the
+      // word, before any spawn (test-flight-3 defect 5). File redirection
+      // is out of scope; the hint names the allowed set.
+      fail(`'${word}' is a shell redirect shape, and file redirection is out of scope`, wordLine, wordCol, REDIRECT_HINT);
     }
     argv.push(word);
     words.push(word);
   }
 
-  return { argv, words, end: i };
+  return { argv, words, end: i, redirects };
 }

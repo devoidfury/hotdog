@@ -141,6 +141,12 @@ export interface CmdCall {
    *  instead of a program named n. The source form is load-bearing: a quoted
    *  word stays quoted, so `x + "5"` is not `x + 5`. */
   rejoin: string;
+  /** The recognized redirect tokens in this command's word span (the
+   *  lexer's REDIRECT_ALLOWLIST): "2>&1", "2>/dev/null", ">/dev/null",
+   *  "1>/dev/null", in source order. They are exec-door operators, never
+   *  argv. ABSENT when the command carries none (the common case -- the AST
+   *  shape stays minimal for golden trees). */
+  redirects?: readonly string[];
 }
 
 export type Expr =

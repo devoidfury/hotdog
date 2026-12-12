@@ -202,18 +202,30 @@ describe("2.6.5 -- $ is illegal in a bare word, literal in quotes", () => {
   });
 });
 
-// Flight-3 defect 5: redirect-shaped bare words. `2>&1`, `2>&-`, `>f`,
-// `>>f`, `<f`, `&>f`, `>&N` and any `N>&M` permutation are shell redirects;
-// sauce has no redirects, and a redirect passed through as argv would run
-// the program with stray arguments and LOOK like it worked. The refusal
-// fires at the sugar word (the `$` refusal's shape), at parse time, so no
-// program is ever started with a redirect argument; quoted words are data
-// and pass through untouched.
+// Flight-3 defect 5, relaxed by the four-token allowlist: exactly
+// four redirect tokens are recognized in a sugar command's word span --
+// `2>&1` (merge: true on the exec envelope), `2>/dev/null` (the value is
+// stdout), `>/dev/null` and `1>/dev/null` (the value is stderr). They are
+// operators, never argv; quoted forms are data. EVERY other redirect shape
+// still refuses at the sugar word, before any spawn -- file redirection is
+// out of scope, and no file redirect is ever allowed.
 
-describe("no redirects -- redirect-shaped bare words refuse (flight-3 defect 5)", () => {
-  it("each redirect shape refuses in command position, with the redirect hint", () => {
+describe("redirects -- the allowlist (flight-3 defect 5)", () => {
+  it("the four allowlisted tokens parse as operators, never argv", () => {
+    // The tokens never reach argv -- they are collected onto the node.
+    expect(argv("bun run test 2>&1")).toEqual(["bun", "run", "test"]);
+    expect(argv(`sh -c "echo hi" 2>/dev/null`)).toEqual(["sh", "-c", "echo hi"]);
+    const redirectsOf = (src: string) => firstTerm(src).redirects as string[] | undefined;
+    expect(redirectsOf("bun run test 2>&1")).toEqual(["2>&1"]);
+    expect(redirectsOf(`sh -c "echo hi" 2>/dev/null`)).toEqual(["2>/dev/null"]);
+    expect(redirectsOf("cmd >/dev/null")).toEqual([">/dev/null"]);
+    expect(redirectsOf("cmd 1>/dev/null")).toEqual(["1>/dev/null"]);
+    // No token: the field is absent (the AST shape stays minimal).
+    expect(firstTerm("git status --short").redirects).toBeUndefined();
+  });
+
+  it("every other redirect shape refuses in command position", () => {
     const shapes = [
-      "bun run test 2>&1",
       "bun run test 2>&-",
       "cat f >out.txt",
       "cat f >>out.txt",
@@ -225,29 +237,30 @@ describe("no redirects -- redirect-shaped bare words refuse (flight-3 defect 5)"
       "cat f > f",
     ];
     for (const src of shapes) {
-      expectParseError(src, /sauce has no shell redirection of any kind/);
+      expectParseError(src, /file redirection is out of scope/);
     }
   });
 
-  it("the refusal's hint names the three places the intent belongs", () => {
+  it("the refusal's hint names the allowed set and the write builtin", () => {
     try {
-      parse("bun run test 2>&1");
+      parse("cat f >out.txt");
       throw new Error("expected a SauceParseError");
     } catch (e) {
       expect(e).toBeInstanceOf(SauceParseError);
       const hint = (e as SauceParseError).info.hint ?? "";
-      // Merging: the exec record's stderr field.
-      expect(hint).toContain("stderr field");
-      // Output files: the write builtin.
+      // The allowed set, named.
+      expect(hint).toContain("2>&1");
+      expect(hint).toContain("2>/dev/null");
+      expect(hint).toContain(">/dev/null");
+      expect(hint).toContain("1>/dev/null");
+      // File redirection's home: the write builtin.
       expect(hint).toContain("write builtin");
-      // Capture: the record itself.
-      expect(hint).toContain("r.stdout");
     }
   });
 
-  it("a redirect at term start refuses too", () => {
-    expectParseError(">out.txt", /sauce has no shell redirection of any kind/);
-    expectParseError("<in.txt", /sauce has no shell redirection of any kind/);
+  it("a redirect at term start refuses too (a statement cannot start with one)", () => {
+    expectParseError(">out.txt", /file redirection is out of scope/);
+    expectParseError("<in.txt", /file redirection is out of scope/);
   });
 
   it("a quoted word containing > or < is data, untouched", () => {

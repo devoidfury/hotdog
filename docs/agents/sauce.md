@@ -24,7 +24,7 @@ sauce is a designed shell language whose program plane is not a runtime: the mod
 
 ## The language at a glance
 
-Seven values (null, bool, number, string, bytes, list, record), no prototype chain, one truthiness rule (only `false` and `null` are falsy). Pipelines move values, not byte soup; the only conversions are the four documented seams (text<->lines, bytes<->text). Sugar: a statement whose first word is not a keyword is a command call -- each word exactly one argv element, no word splitting, no globbing, no `$VAR`. A quoted string in EXPRESSION position (a binding's RHS, a `+` operand, a group) is a string value -- `s = "hello"` binds "hello" -- while a statement that starts with a quoted string is still a command call (ruling A below). A word naming a builtin is that builtin; any other word runs the external program (PATH-resolved, argv only, no shell). Quoting: `'...'` literal, `"..."` with `\n \t \\ \" \uXXXX`, `"""..."""` multi-line. No interpolation, no heredocs, no redirects, no `&&`. A bound name shadows a program of the same name -- a variable read is an expression, so reaching the program takes `exec` (rule 2.6.8 below). The cd state persists per session across calls (ruling B below).
+Seven values (null, bool, number, string, bytes, list, record), no prototype chain, one truthiness rule (only `false` and `null` are falsy). Pipelines move values, not byte soup; the only conversions are the four documented seams (text<->lines, bytes<->text). Sugar: a statement whose first word is not a keyword is a command call -- each word exactly one argv element, no word splitting, no globbing, no `$VAR`. A quoted string in EXPRESSION position (a binding's RHS, a `+` operand, a group) is a string value -- `s = "hello"` binds "hello" -- while a statement that starts with a quoted string is still a command call (ruling A below). A word naming a builtin is that builtin; any other word runs the external program (PATH-resolved, argv only, no shell). Quoting: `'...'` literal, `"..."` with `\n \t \\ \" \uXXXX`, `"""..."""` multi-line. No interpolation, no heredocs, no `&&`; redirection is the four-token allowlist only (the leniency package below). A bound name shadows a program of the same name -- a variable read is an expression, so reaching the program takes `exec` (rule 2.6.8 below). The cd state persists per session across calls (ruling B below).
 
 The frozen vocabulary (2.4): files `read`/`read_lines`/`write`/`list_dir`/`glob`/`grep`/`find`; lines `head`/`tail`/`slice`/`fields`/`sort`/`uniq`/`count_by`/`trim`/`sub`/`suball`/`find_line`; data `lines`/`count`/`split`/`join`/`field`/`json`/`len`/`keys`/`has`/`range`/`str`/`to_text`/`to_bytes`; process `exec`/`sleep`; plus `cd`. Promotion candidates (line_count, hash, which, diff, each) are deliberately NOT in v1. Deferred (they need host surface): `append`, `exists`, `size`, `rm` (rides `exec`), `http`.
 
@@ -128,14 +128,14 @@ The `ev:"output"` journal line carries the program's final value capped at the r
 
 ### Chunk honesty and top-10 shapes
 
-- The top-10 suite asserts the output block EXACTLY. A lines-valued result renders as a JSON array (`["line one","line two"]`); that is the honest shape for a lines stream, and `| to_text` is the seam to text. The chunk's top-pattern rows still stop at the lines form; adding `| to_text` to the text-shaped families is an owner's call, not a fix.
+- The top-10 suite asserts the output block EXACTLY. A lines-valued result renders as a JSON array (`["line one","line two"]`); that is the honest shape for a lines stream, and `| to_text` is the seam to text. The chunk's top-pattern rows still stop at the lines form; adding `| to_text` to the text-shaped families is a judgment call, not a fix.
 - The chunk's examples are programs: `SAUCE_CHUNK_EXAMPLES` is exported and the suite parses AND runs every one against a stubbed door. The illustration `"exit " + r.exit_code` is gone -- it was never a runnable statement (a term-start string is a command word, and `string + number` is a type error). What the chunk teaches instead: variables read back as expressions, and `total = total + i` is the accumulator; `str()` is the only way to make a value into text (`r = exec(["git", "status", "--short"]); str("exit " + str(r.exit_code))`); the collision rule; and `read_lines "f" | head 20 | to_text` as the text seam.
 - Chunk size: 3441 chars before, 4041 after (the cap in the suite is 6000).
 - The parser's `CmdCall` node gained `rejoin`; the golden trees pin it.
 
 ## Test-flight-2 fixes (2026-12-10)
 
-A second test flight found four defects in the P3 surface; all landed in the same tree (unstaged, for owner review).
+A second test flight found four defects in the P3 surface; all landed in the same tree (unstaged).
 
 ### Reads page, and the host page is never silent
 
@@ -157,7 +157,7 @@ Sauce's grep was strictly weaker than the core GrepTool it delegates to: `grepPa
 
 ## Test-flight-3 fixes (2026-12-10)
 
-A third test flight ran the exact program `find src -name "*.ts" -o -name "*.tsx" | xargs wc -l | sort -rn | head -20` and hit six friction defects; all landed in the same tree (unstaged, for owner review). The through-line is the house doctrine: a silent wrong answer is the worst class, so every stage that cannot consume the carried stream now REFUSES with a hint naming the restructure.
+A third test flight ran the exact program `find src -name "*.ts" -o -name "*.tsx" | xargs wc -l | sort -rn | head -20` and hit six friction defects; all landed in the same tree (unstaged). The through-line is the house doctrine: a silent wrong answer is the worst class, so every stage that cannot consume the carried stream now REFUSES with a hint naming the restructure.
 
 ### A pipeline stage that cannot consume the stream refuses (defect 1)
 
@@ -171,7 +171,7 @@ The fix is three refusals, all in `evaluator.ts`, all before any spawn:
 
 A valid declared-stage pipeline (`read_lines "f" | head 20 | to_text`) and a bound-record sequence (`r = exec([...]); r.stdout | head 1`) still work, pinned by the suite.
 
-**Recommendation (recorded, not built).** External commands COULD consume the stream via stdin plumbing -- feed the converted stream to the child's stdin. Not built, per the parser-recommendation precedent. Cost estimate: ~100-150 lines across the exec plane (a stdin pipe + write/close on settle), the evaluator's external door (carry the stream through `#makeCtx`), and the broker's exec op (a new envelope field + validation), plus tests. The deeper cost is semantic: stdin turns every external stage into an effect surface the approvals gate's target extraction does not see, and the journal would carry program-controlled bytes into op records. The refusal is the fix; the plumbing is an owner's call.
+**Recommendation (recorded, not built).** External commands COULD consume the stream via stdin plumbing -- feed the converted stream to the child's stdin. Not built, per the parser-recommendation precedent. Cost estimate: ~100-150 lines across the exec plane (a stdin pipe + write/close on settle), the evaluator's external door (carry the stream through `#makeCtx`), and the broker's exec op (a new envelope field + validation), plus tests. The deeper cost is semantic: stdin turns every external stage into an effect surface the approvals gate's target extraction does not see, and the journal would carry program-controlled bytes into op records. The refusal is the fix; the plumbing remains a recommendation.
 
 ### Glob recursion is discoverable (defect 2)
 
@@ -185,16 +185,18 @@ A valid declared-stage pipeline (`read_lines "f" | head 20 | to_text`) and a bou
 
 The flight's `-o -name ...` hit the surplus-argument refusal and misread it as quoting trouble. sauce's find is the mediated core FindTool (pattern, path, `depth:`) -- a glob-pattern matcher -- not GNU find. The find-shaped surplus refusal now carries a hint: `sauce's find takes pattern, path, depth:; for GNU find flags use exec(["find", ...])`. The chunk and this doc state the mediated find signature next to the glob/grep rows (`find "pat" "dir"` in the vocabulary; the find sentence in argument discipline). `exec(["find", ...])` still passes GNU flags through as data, pinned by the suite.
 
-### The chunk states the pipeline boundary (defect 4) and the no-redirect guidance (owner)
+### The chunk states the pipeline boundary (defect 4) and the no-redirect guidance
 
 One sentence each, both pinned:
 
 - Pipeline boundary: "A pipeline stage is a builtin that declares a stage form; external commands are not stages (argv in, record out -- no stdin); sequence external work with `;` or bind the record."
-- No redirects (owner's addition, up-front guidance that agrees with the runtime refusal): "sauce has no shell redirection of any kind -- no `>`, `>>`, `<`, `2>&1`, no redirect shape: merging streams means reading the exec record's `stderr` field (`merge: true` folds it into stdout), capturing means binding the record (`r.stdout` / `r.stderr`), and writing files means the `write` builtin." The tool's description mirrors both.
+- No redirects (up-front guidance that agrees with the runtime refusal): "sauce has no shell redirection of any kind -- no `>`, `>>`, `<`, `2>&1`, no redirect shape: merging streams means reading the exec record's `stderr` field (`merge: true` folds it into stdout), capturing means binding the record (`r.stdout` / `r.stderr`), and writing files means the `write` builtin." The tool's description mirrors both. (The redirect guidance -- chunk, tool description, runtime -- was later replaced by the four-token redirect allowlist; see the leniency package below. The pipeline-boundary sentence stands.)
 
 ### Redirect-shaped words refuse (defect 5)
 
 `2>&1`, `2>&-`, `>f`, `>>f`, `<f`, `&>f`, `>&N` and any `N>&M` permutation as bare words silently became literal argv elements -- sauce has no redirects by design, and a program started with a stray redirect argument LOOKED like it worked. The refusal fires at the sugar word (`lexer.ts`, the `$`-in-bare-word refusal's shape), at parse time, so no program is ever started with a redirect argument. The hint names the three places the redirect's intent belongs: the exec record's `stderr` field (merging; `merge: true` folds it into stdout), the `write` builtin (output files), and the record itself (capture: `r = exec([...])`, then `r.stdout` / `r.stderr`). A `>` / `<` at term start (an expression token, not a sugar word) gets the same doctrine from the parser. A QUOTED word containing `>` is data and passes through untouched (`echo "a > b"` -> argv `a > b`), pinned by the suite.
+
+**Partly superseded by the four-token redirect allowlist (leniency package below):** exactly four tokens -- `2>&1`, `2>/dev/null`, `>/dev/null`, `1>/dev/null` -- are now recognized in a sugar command's word span; every other redirect shape still refuses (with a hint naming the allowed set), and quoted redirects are still data.
 
 ### The chunk's shell-token audit: the bash column is dropped (defect 6)
 
@@ -205,9 +207,9 @@ The top-pattern table rendered bash -> sauce pairs whose bash side carried `2>&1
 - New guidance lines (each pinned): the pipeline boundary, the no-redirect sentence, the glob recursion sentence, the mediated-find sentence. The top-pattern table now renders sauce forms only.
 - Chunk size: 5187 chars before, 5530 after (the cap in the suite is 6000).
 
-## Owner rulings A + B (2026-12-11)
+## Rulings A + B (2026-12-11)
 
-Two owner-settled rulings landed together; both are pinned by `tests/experimental/sauce-string-rhs-cwd.test.ts`.
+Two rulings landed together; both are pinned by `tests/experimental/sauce-string-rhs-cwd.test.ts`.
 
 ### Ruling A: a quoted string in expression position is a string value
 
@@ -227,7 +229,74 @@ Before, every sauce call started at the workspace root: the broker's cd state (`
 - **The keying design:** `runSauce` takes an optional `sessionKey` (the harness session identity -- the tool wiring passes the agent's sessionId). `host/cwd-state.ts` is the process-wide map from session key to that session's last cd state (an absolute, fence-accepted path). With a key, the run's end writes the broker's cwd back to the map; the next call in the same session starts there. Absent key = no persistence = the pre-ruling behavior (byte-for-byte: every call starts at the workspace root). A fresh session has no entry and starts at the root.
 - **The fence is never bypassed:** the persisted cwd is re-resolved through `workspace.resolveSafe` ON ENTRY (run.ts). A stale or broken entry -- the workspace changed under the session, the directory left the roots -- falls back to the workspace root. A `cd` that ERRORED never moved the broker's cwd (the refusal precedes the move), so a failed cd cannot poison the next call; what persists is only what the fence already accepted once.
 - The broker gained `initialCwd` (its starting point, default the workspace root); the run's cd state and the `cd` op semantics are otherwise unchanged.
-- **Production wiring is pending on `host/tool.ts`** (owner WIP, this change does not touch it): `SauceTool.execute` must pass `sessionKey: <the agent's sessionId>` in its `runSauce` options (the agent rides the tool context as `ctx.get("agent")`). Until that line lands, production calls carry no key and behave as before; the mechanism and the tests are complete and pinned.
+- **Production wiring is pending on `host/tool.ts`** (not touched here): `SauceTool.execute` must pass `sessionKey: <the agent's sessionId>` in its `runSauce` options (the agent rides the tool context as `ctx.get("agent")`). Until that line lands, production calls carry no key and behave as before; the mechanism and the tests are complete and pinned.
+
+## Leniency package
+
+The strict "two forms exist and they are NOT interchangeable" rule is relaxed: wherever the meaning parses unambiguously, both forms work. Four changes landed together; `tests/experimental/sauce-flex.test.ts` pins them end to end, with the evaluator/fuzz/sugar-laws/families/top10/golden suites updated to match.
+
+### 1. Stage call forms: the stream can be the first argument
+
+A stage (`input` declared) invoked WITHOUT a carried stream takes the stream as its FIRST argument when the arity parses:
+
+- `tail(xs, 2)`, `head(xs, 2)`, `slice(xs, "1..3")` or `slice(xs, 1, 3)`, `fields(xs, " ", 1)`, `sub(xs, "o", "0")`, `suball(xs, "o", "0")`, `find_line(xs, "pat")`, and the zero-param stages `sort(xs)`, `uniq(xs)`, `trim(xs)`, `count_by(xs)`.
+- The shift fires only when args[0] is seam-convertible to the declared input (the SAME `shapeOf`/`convertStream` seam the pipeline uses -- text->lines, bytes->text, a record-with-stdout carrying its stdout) AND the remaining positional count matches one of the stage's declared call arities.
+- The arity metadata is `BuiltinDef.callParams?: number | readonly number[]` (absent = 0). head/tail: 1; slice: [1, 2]; fields/sub/suball: 2; find_line: 1; sort/uniq/trim/count_by: 0. Kwargs never shift (positional count only).
+- A call that does not parse cleanly keeps the clean type_error, but the hint is CORRECTED -- it teaches both forms (`pipe a value into this stage (xs | tail 2), or call it with the stream as its first argument (tail(xs, 2))`). The old hint ("call it without '|' as the first stage") described the failing program itself.
+- The misparse guards stay errors, never silent misexecutions: `sub("a", "b")` (2 args, sub wants a stream + 2), `tail("80")` (1 arg, tail wants a stream + 1), `find_line("pat")` (1 arg, wants 2), `tail(42)` / a record without stdout (not a stream shape), `tail(xs)` / `tail(xs, 1, 2)` (wrong arity).
+- The PIPELINE form is untouched: `xs | tail 2` behaves exactly as before. `to_text`/`to_bytes` stay dual-form (their own mechanism).
+- DESIGN 2.3's four seam conversions are unchanged -- the call form reuses them, it does not add a fifth.
+
+### 2. Pipelines parse as call arguments
+
+`f(x | stage args...)` parses: inside a call's argument list, after an expression, `|` starts a pipeline that runs until the next `,` or `)` at that depth -- `to_text(r.stdout | tail 2)`, `join(",", xs | head 3)`, `tail(xs | head 3, 1)` (the two features compose).
+
+- The boundary is unambiguous because sugar stage args are plain words and an unquoted `,` inside an argument list is syntax (rule 2.6.4) -- the argument separator. `lexSugarWords` grows a `stopAtComma` option (set only for stages inside a call's argument list): there the comma ENDS the sugar stage's word list instead of refusing. At statement level the rule-2.6.4 comma error is unchanged.
+- The argument's first element stays a full expression (a sugar word can still not START an argument list: `f(read_lines "f" | head 2)` does not parse -- bind first, the nesting rule is unchanged). The stages parse as pipeline terms; a continued argument wraps as a Group node (the AST's one Expr that holds a pipeline), which the evaluator already runs with no carried stream. No evaluator change was needed for this.
+- The existing parenthesized-pipeline positions (binding RHS, pipeline stage, group) keep working; the goldens pin all of it.
+
+### 3. `+` coerces string + list (narrowly)
+
+`string + list` and `list + string` concatenate: the list coerces through the to_text stage's OWN conversion (the exported `streamText`: elements joined with `\n`, records JSON-ified) and the result is one string. This is the acceptance shape's missing piece: `str(r.exit_code) + "\n" + tail(r.stdout, 80)` is one string.
+
+- NARROW on purpose: every element must be a string or a record. A non-conforming element (number, bytes, bool, null, nested list) is a clean type_error -- `streamText`'s own -- never a silent coercion. `number + list`, `list + list`, `bytes + string` and friends still refuse.
+- The list side adds no trailing newline (streamText joins BETWEEN elements): `xs + "x"` is `"...dex"`, `"x" + xs` is `"xa\n..."`.
+- The `+` error text/hint no longer claims "there is no coercion table in sauce" (now false); it states the narrow rule.
+- This narrows DESIGN 2.2 ("no coercion table -- `+` on numbers adds, on strings concatenates, anything else is a type error") and 2.8's "Numeric coercion table" non-feature: string/list only, reusing an existing conversion, with streamText as the single place that owns the list->text rule.
+
+### 4. Redirections: the four-token allowlist
+
+Recognized in a sugar command's UNQUOTED word span (`lexer.ts`, `lexSugarWords`); the tokens are operators on the exec door and NEVER reach argv:
+
+| token | meaning | the command's value |
+|---|---|---|
+| `2>&1` | `merge: true` on the exec envelope | the exec record, shape kept: `{ exit_code, stdout, stderr }` with stdout carrying the merged text (stdout, then stderr joined with `\n` when both are non-empty) and the stderr field `""` |
+| `2>/dev/null` | stderr discarded | the stdout STRING -- "(cmd).stdout" |
+| `>/dev/null`, `1>/dev/null` | stdout discarded | the stderr STRING -- the symmetric reading (an assumption, not stated anywhere) |
+
+- The merge capability lives in the broker (`#finishExec` folds the two pipes); the sugar door crosses `merge: true` to the envelope.
+- ANY other redirection (`> file`, `2> err.txt`, `&>`, `> /dev/stdout`, `2>&-`, `>&2`, ...) refuses at the sugar word with a hint naming the allowed set and saying file redirection is out of scope. No file redirect is ever allowed; output files are the `write` builtin's. A redirect at TERM START (`>out.txt`) refuses the same way.
+- QUOTED forms (`echo "2>&1"`) are data -- consistent with "sugar words are plain strings"; they pass through to argv untouched.
+- The `exec([...])` list form does NO redirect parsing (argv strings are data; `sh -c` covers the shell-redirect use).
+- A redirect token on a BUILTIN head (including the sugar `exec` builtin) or a VARIABLE head is a clean type_error -- there is no stream to redirect, and dropping the token silently is the wrong-answer class. The hint points at the call form: `exec(["prog", ...], merge: true)`.
+- The external door's signature grew a third parameter (`redirects`); the P3 table wires it to the broker's exec op.
+
+### Judgment calls
+
+- **`>/dev/null` == `(cmd).stderr`** is an assumption; only the stdout-side equivalence (`2>/dev/null` == `(cmd).stdout`) was stated.
+- **`2>&1` keeps the record shape** (merge is an envelope field; the record stays `{exit_code, stdout, stderr}`); the `/dev/null` forms replace the record with a string.
+- **list + string adds no separator newline** (streamText's as-is join).
+- **Redirects on builtins/variables refuse** rather than being ignored or magically applied -- including the sugar `exec` builtin (use `exec([...], merge: true)`).
+- **A pipeline argument's first element stays an expression** -- sugar can only follow the `|`, so `f(read_lines "f" | head 2)` still needs the bind-first nesting rule.
+- **The chunk stayed under its 6000-char cap** by trimming: the auto-print trace explanation (the trace self-labels in output), the glob "any depth" tail, the paging sentence's verbosity, and similar. The new guidance is pinned in `sauce-top10.test.ts`.
+
+### DESIGN.md sections this contradicts or extends (doc not edited)
+
+- **2.2 Values** -- "no coercion table -- `+` ... anything else is a type error": contradicted (narrowly) by the string+list coercion.
+- **2.8 Explicit non-features** -- "Numeric coercion table" row: extended by the same narrow coercion; "Shell metacharacters (`&&`, `||`, `>`, `<`)" row: contradicted for exactly the four allowlisted redirect tokens (still true for `&&`, `||`, and every file redirect).
+- **2.3 Pipelines** -- extended: the four seam conversions are unchanged, but a stage's stream may now arrive as the call's first argument, and a pipeline may live inside a call's argument list (`call ::= IDENT "(" callArg ")"` with `callArg ::= expr ("|" term)*`).
+- **2.6 rule 7** -- "Merged stream is explicit: `exec ["bun","test"], merge: true`": extended -- `2>&1` is now a sugar spelling of the same envelope field.
+- **2.6 rule 4** -- unquoted commas are syntax: extended -- inside a call's argument list the comma terminates a sugar stage's word list (it already "terminated the argument" in spirit; now the stage parse respects it).
 
 ## Loading and wiring
 
@@ -239,7 +308,7 @@ While sauce is loaded, the settled set {`bash`, `head`, `tail`, `grep`, `find`} 
 
 **Exemptions.** The keep-direct table (the conversation-contract + file-mutation list codemode's shadow uses; mirrored locally in sauce and drift-pinned against `src/experimental/codemode/catalog.ts` by `tests/experimental/sauce-shadow.test.ts`) and registry-`pinned` tools survive. The pinned exemption covers the hook leg only -- a def already dropped upstream by filterByMetadata never reaches the handler.
 
-**Enablement.** The handler is registered iff the sauce extension is loaded (the `@experimental` tier gate; there is no per-agent knob yet), so it is active for every agent of a loaded session and is INDEPENDENT of `codeMode.enabled` -- "sauce on, codemode off" still shadows. This intentionally diverges from DESIGN.md section 8's migration kill-switch sentence ("`codemode: { enabled: false }` flips sauce's surface (including shadow) off"), which is stale pending the P5 config migration; DESIGN.md is the owner's doc outside the repo and is not edited -- the divergence is recorded in `shadow.ts`'s header comment.
+**Enablement.** The handler is registered iff the sauce extension is loaded (the `@experimental` tier gate; there is no per-agent knob yet), so it is active for every agent of a loaded session and is INDEPENDENT of `codeMode.enabled` -- "sauce on, codemode off" still shadows. This intentionally diverges from DESIGN.md section 8's migration kill-switch sentence ("`codemode: { enabled: false }` flips sauce's surface (including shadow) off"), which is stale pending the P5 config migration; DESIGN.md is outside the repo and is not edited -- the divergence is recorded in `shadow.ts`'s header comment.
 
 Codemode is deprecated in favor of sauce: while sauce is enabled, codemode is hard-off for every agent in every configuration -- `src/experimental/codemode/enablement.ts` gates on sauce being loaded (the `sauce` tool in the registry) and `sauce.enabled` not false, ABOVE codemode's profile bool and `codeMode.enabled`; no override re-enables both, because codemode's full-tilt shadow would subtract sauce's tools off the wire. With sauce not enabled, codemode's chain applies unchanged.
 
@@ -254,10 +323,10 @@ Codemode is deprecated in favor of sauce: while sauce is enabled, codemode is ha
 - `sleep` clamps its wait to the wall deadline; a sleep-only program ends at the deadline instead of hanging.
 - `SauceParseError`/`SauceError` are not in `EXPECTED_ERROR_TYPES` (`src/core/error.ts`) -- a core-repo change flagged since P0, still open.
 - `program_not_found` covers a PLAIN spawn only. Under a fence (bwrap/seatbelt) a program missing inside the jail surfaces as the fence's own exit status, so it still reads as a non-zero exit rather than `program_not_found`.
-- The assembled result's elision marker says "full bytes: <journalPath>", but past the output budget the journal no longer holds the full bytes (see the journal output cap above), so that sentence over-promises. Either raise the journal cap to something honest (the exec plane's 1,000,000 chars is the obvious candidate) or reword the marker; owner's call.
+- The assembled result's elision marker says "full bytes: <journalPath>", but past the output budget the journal no longer holds the full bytes (see the journal output cap above), so that sentence over-promises. Either raise the journal cap to something honest (the exec plane's 1,000,000 chars is the obvious candidate) or reword the marker.
 - The broker constructs the core read tool at the SHIPPED default page (500 lines, `DEFAULT_READ_LIMIT`); the live `coreTools.readToolLimit` config knob moves the standalone core tool's page but not sauce's. Paging around the page is `limit`/`offset` (see Test-flight-2 above), not config.
 - The shadow's settled-set slice ships (Shadow above); its P5 expansion (read/fetch/web_search/agent_browser/show_me/MCP), the prompt-chunk shadow inventory, and the `tool` op + discovery builtins are not started.
 - External commands are NOT pipeline stages (test-flight-3 defect 1): a stage after `|` that cannot consume the carried stream refuses rather than running detached. This holds because external commands have no stdin plumbing -- the exec plane spawns argv-only. Feeding the carried stream to an external stage's stdin would make it a stage, but that is recorded as a recommendation (with a cost estimate in the flight-3 section), not built; until it is, `prog a | prog b` is a refusal, not a pipe.
 - sauce's `find` is the mediated core FindTool (pattern, path, `depth:`), not GNU find; GNU find flags belong to `exec(["find", ...])`. The wire `find` tool's schema does not advertise `depth` (sauce reaches `execute()` directly), so a wire-only caller cannot pass it -- a deliberate scope cut, recorded in the flight-3 section.
 - The glob recursion hint fires on an EMPTY result whose pattern carries no `**` and no depth. A NON-empty but shallow result (the flight's `glob "*.ts" "src"` returning the top level) gets no hint -- the hint is a recovery aid for the empty case, not a shape-correctness checker.
-- Redirect refusal is at the sugar word and at a term-start `>`/`<`. A redirect shape that lexes as an EXPRESSION (e.g. a stray `&>1` after a number) still refuses, but with the generic expression error rather than the redirect hint -- the doctrine is the same (no redirects), only the message differs.
+- Redirect recognition is at the sugar word and at a term-start `>`/`<`: the four allowlisted tokens (`2>&1`, `2>/dev/null`, `>/dev/null`, `1>/dev/null`) are operators on the external-program door; every other redirect shape refuses (the hint names the allowed set), and a redirect shape that lexes as an EXPRESSION (e.g. a stray `&>1` after a number) still refuses, but with the generic expression error rather than the redirect hint -- same doctrine (file redirection is out of scope), only the message differs. Redirects on builtin or variable heads refuse (there is no stream to redirect); the sugar `exec` builtin takes no redirect tokens either -- `exec([...], merge: true)` is its merged-stream form.

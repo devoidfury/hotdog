@@ -196,7 +196,14 @@ function genStmt(rng: Rng, state: GenState, depth: number): string {
       `mkrec | upper`, // records do not convert: clean type_error
       `mktext | (upper | joinl)`,
       `mkbytes | upper`, // bytes -> lines: valid conversion
-      `upper("no stream")`, // input-consuming stage without a stream
+      // A stage called without a stream takes the stream as its first
+      // argument -- this used to be the expected-error "input-consuming
+      // stage without a stream".
+      `upper("no stream")`,
+      // Pipelines parse inside a call's argument list: the argument is the
+      // pipeline's value, fed on to the call.
+      `id(mklines() | upper)`,
+      `joinl(mktext() | upper)`,
     ]);
   }
   if (roll === 8) {

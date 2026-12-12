@@ -76,6 +76,7 @@ export function brokerCommands(broker: SauceBroker): Record<string, BuiltinDef> 
     // output caps (5.3) like any command.
     head: {
       input: "lines",
+      callParams: 1,
       call: (args, _kw, ctx) => {
         const n = intArg(args[0], "head");
         const lines = ctx.stream as string[];
@@ -86,6 +87,7 @@ export function brokerCommands(broker: SauceBroker): Record<string, BuiltinDef> 
     },
     tail: {
       input: "lines",
+      callParams: 1,
       call: (args, _kw, ctx) => {
         const n = intArg(args[0], "tail");
         const lines = ctx.stream as string[];
@@ -96,6 +98,8 @@ export function brokerCommands(broker: SauceBroker): Record<string, BuiltinDef> 
     },
     slice: {
       input: "lines",
+      // One param ("a..b") or two (the ints); the call form accepts either.
+      callParams: [1, 2],
       call: (args, _kw, ctx) => {
         const lines = ctx.stream as string[];
         const [a, b] = sliceBounds(args, "slice");
@@ -124,12 +128,34 @@ export function brokerCommands(broker: SauceBroker): Record<string, BuiltinDef> 
  *  argv element. The result is the { exit_code, stdout, stderr } record
  *  (2.6.7); in a pipeline the carried stream is its stdout (the evaluator's
  *  seam rule). The exec op carries the argv shellCall descriptor, so
- *  bash-anchored rules decide sugar runs exactly like explicit exec. */
+ *  bash-anchored rules decide sugar runs exactly like explicit exec.
+ *
+ *  `redirects` are the command's recognized redirect tokens (the lexer's
+ *  allowlist): `2>&1` maps to the exec envelope's merge: true -- the broker
+ *  folds stderr into stdout, so the record keeps its shape with stdout
+ *  carrying both and the stderr field empty. `2>/dev/null` discards stderr:
+ *  the command's VALUE is its stdout string. `>/dev/null` / `1>/dev/null`
+ *  discard stdout: the value is the stderr string -- the symmetric reading,
+ *  an assumption rather than a stated rule. The lexer guarantees these
+ *  tokens never reach argv. */
 export function externalExecCommand(
   broker: SauceBroker,
-): (argv: readonly string[], ctx: BuiltinContext) => MaybeValue {
-  return (argv, ctx) =>
-    mediated(broker, "exec", { command: argv[0] ?? "", args: argv.slice(1) }, ctx);
+): (argv: readonly string[], ctx: BuiltinContext, redirects: readonly string[]) => MaybeValue {
+  return (argv, ctx, redirects) => {
+    const env: Record<string, unknown> = { command: argv[0] ?? "", args: argv.slice(1) };
+    if (redirects.includes("2>&1")) env.merge = true;
+    const op = mediated(broker, "exec", env, ctx);
+    const discardStderr = redirects.includes("2>/dev/null");
+    const discardStdout = redirects.includes(">/dev/null") || redirects.includes("1>/dev/null");
+    if (!discardStderr && !discardStdout) return op;
+    // The /dev/null redirects post-process the record: the value is the
+    // surviving stream's text, not the record.
+    return op.then((v) => {
+      if (!isRecord(v)) return v;
+      if (discardStdout) return v.get("stderr") ?? "";
+      return v.get("stdout") ?? "";
+    });
+  };
 }
 
 /** Run one mediated operation and fold the result: a failure throws the

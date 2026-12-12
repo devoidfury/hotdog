@@ -462,11 +462,21 @@ describe("test-flight-3 (end to end)", () => {
     expect(block).toContain("deep/c.ts"); // GNU find -name matches at any depth
   });
 
-  it("a redirect-shaped word refuses end to end, before any spawn (flight-3 defect 5)", async () => {
-    const r = await sauce(seededWs(), `echo x 2>&1`);
+  it("a redirect token follows the allowlist end to end (flight-3 defect 5)", async () => {
+    // The allowlist carves exactly four tokens out of the old total refusal:
+    // `2>&1` runs with merge -- the record keeps its shape
+    // (exit_code/stdout/stderr, stderr folded into stdout).
+    const merged = await sauce(seededWs(), `echo x 2>&1`);
+    expect(merged.ok).toBe(true);
+    const block = outputBlock(merged.result);
+    expect(block).toContain("exit_code");
+    expect(block).toContain("x");
+    // A non-allowlisted shape still refuses at the sugar word, before any
+    // spawn -- file redirection is out of scope.
+    const r = await sauce(seededWs(), `echo x >out.txt`);
     expect(r.ok).toBe(false);
-    expect(r.hint).toContain("sauce has no shell redirection of any kind");
-    expect(r.hint).toContain("stderr field");
+    expect(r.hint).toContain("out of scope");
+    expect(r.hint).toContain("write builtin");
     // The program never ran: the refusal is at the sugar word.
     expect(r.result).not.toContain("exit_code");
   });

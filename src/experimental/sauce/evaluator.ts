@@ -62,7 +62,8 @@ import {
   SauceRegexBudgetError,
   type RegexMatch,
 } from "./regex.ts";
-import { convertStream, seamValueOf, shapeOf, type StreamShape } from "./stream.ts";
+import { convertStream, seamConvertible, seamValueOf, shapeOf, type StreamShape } from "./stream.ts";
+import { streamText } from "./stdlib.ts";
 import {
   compareOrderable,
   deepEqual,
@@ -160,6 +161,14 @@ export interface BuiltinContext {
  *  mediated one (the P2 broker) returns a Promise the evaluator auto-awaits. */
 export interface BuiltinDef {
   readonly input?: StreamShape;
+  /** The call-form parameter count(s) a stage accepts when invoked with the
+   *  stream as its FIRST argument: `tail(xs, 2)`, `sort(xs)`,
+   *  `slice(xs, "1..3")` or `slice(xs, 1, 3)`. The evaluator shifts only when
+   *  args[0] is seam-convertible to `input` AND the remaining positional
+   *  count matches one of these; otherwise the stage refuses, teaching both
+   *  forms. Absent = 0 (sort, uniq, trim, count_by). Meaningful only with
+   *  `input`; kwargs never shift. */
+  readonly callParams?: number | readonly number[];
   /** A CONVERTING stage (to_text, to_bytes): the stream shapes its pipeline
    *  form reads. Unlike `input`, the seam does NOT convert for these -- the
    *  evaluator checks the shape against this list and hands the stage the
@@ -184,10 +193,14 @@ export interface RunOptions {
    *  P0 flagged for P3): a cmdcall whose first word is NOT in the command
    *  table resolves here -- argv[0] is the program (PATH-resolved or
    *  absolute), the remaining words are each exactly one argv element (2.6
-   *  rule 2). The result is whatever the door returns (the P3 table wires it
-   *  to the broker's exec op: the { exit_code, stdout, stderr } record, 2.6.7).
-   *  Absent = an unknown word is a name_error (P1's contract, unchanged). */
-  external?: (argv: readonly string[], ctx: BuiltinContext) => MaybeValue;
+   *  rule 2). `redirects` carries the command's recognized redirect tokens
+   *  (the allowlist: "2>&1", "2>/dev/null", ">/dev/null", "1>/dev/null") --
+   *  the door maps them onto the exec envelope (merge) or post-processes the
+   *  record (/dev/null). The result is whatever the door returns (the P3
+   *  table wires it to the broker's exec op: the { exit_code, stdout, stderr }
+   *  record, 2.6.7). Absent = an unknown word is a name_error (P1's contract,
+   *  unchanged). */
+  external?: (argv: readonly string[], ctx: BuiltinContext, redirects: readonly string[]) => MaybeValue;
 }
 
 export interface RunResult {
@@ -282,7 +295,9 @@ class ContinueSignal {}
 class Interpreter {
   #limits: SauceLimits;
   #commands: Readonly<Record<string, BuiltinDef>>;
-  #external: ((argv: readonly string[], ctx: BuiltinContext) => MaybeValue) | undefined;
+  #external:
+    | ((argv: readonly string[], ctx: BuiltinContext, redirects: readonly string[]) => MaybeValue)
+    | undefined;
   #deadline: number;
   #steps = 0;
   #frames = 0;
@@ -294,7 +309,7 @@ class Interpreter {
     limits: SauceLimits,
     commands: Readonly<Record<string, BuiltinDef>>,
     deadline: number,
-    external?: (argv: readonly string[], ctx: BuiltinContext) => MaybeValue,
+    external?: (argv: readonly string[], ctx: BuiltinContext, redirects: readonly string[]) => MaybeValue,
   ) {
     this.#limits = limits;
     this.#commands = commands;
@@ -744,12 +759,15 @@ class Interpreter {
 
   #evalCmdCall(term: CmdCall, env: Env, carried: SauceValue | null): MaybeValue {
     const name = term.argv[0]!; // argv is non-empty by the parser invariant
+    const redirects = term.redirects ?? [];
     const variable = this.#variableExpression(term, env);
     if (variable !== null) {
       // C1 (a)/(b): the head is a variable, so there is no command here. The
       // carried stream is NOT consumed -- reading a variable is not a stream
       // stage, and dropping it quietly is the loss this language refuses
-      // everywhere else.
+      // everywhere else. A redirect token has nothing to redirect either: a
+      // variable read spawns nothing (the silent-drop class refuses).
+      if (redirects.length > 0) throw redirectOnNonExecError(name);
       if (carried !== null) {
         throw sauceError(
           "type_error",
@@ -785,7 +803,10 @@ class Interpreter {
           );
         }
         this.#tick(); // a command dispatch is a step (5.1)
-        const result = this.#external(term.argv, this.#makeCtx(null));
+        // The redirect tokens cross with the argv: the door maps them onto
+        // the exec envelope (2>&1 -> merge) or post-processes the record
+        // (/dev/null -> the surviving stream).
+        const result = this.#external(term.argv, this.#makeCtx(null), redirects);
         if (result instanceof Promise) {
           return result.then((v) => {
             this.#chargeMemory(estimateBytes(v));
@@ -808,13 +829,17 @@ class Interpreter {
     // 2.6 rule 2: each remaining lexeme is exactly one argv element, quotes
     // stripped, content literal -- argv[1..] are plain strings.
     const args: SauceValue[] = term.argv.slice(1);
+    // A recognized redirect token on a builtin: builtins have no stdout /
+    // stderr to redirect -- the token belongs to the external program door
+    // (dropping it silently is the wrong-answer class).
+    if (redirects.length > 0) throw redirectOnNonExecError(name);
     // A builtin with no declared stage form used as a non-first stage cannot
     // consume the carried stream; the old behavior dropped it in silence
     // (test-flight-3 defect 1). Refuse, naming the stage forms.
     if (carried !== null && def.input === undefined && def.stage === undefined) {
       throw noStageFormError(name);
     }
-    return this.#invoke(def, args, new Map(), carried);
+    return this.#invoke(def, name, args, new Map(), carried);
   }
 
   #evalCall(call: Call, env: Env, carried: SauceValue | null): MaybeValue {
@@ -852,7 +877,7 @@ class Interpreter {
         for (let i = 0; i < call.kwargs.length; i++) {
           kwargs.set(call.kwargs[i]!.name, resolved[argValues.length + i]!);
         }
-        return this.#invoke(def, args, kwargs, carried);
+        return this.#invoke(def, call.name, args, kwargs, carried);
       });
     }
     throw sauceError(
@@ -965,8 +990,13 @@ class Interpreter {
    *  declared input shape through one of the four documented conversions,
    *  or the seam is a type error. A CONVERTING stage (`stage`) is checked
    *  against its declared shapes and passed through unconverted -- it turns
-   *  the stream into a value, which is not a seam conversion. */
-  #resolveStream(def: BuiltinDef, carried: SauceValue | null): SauceValue | null {
+   *  the stream into a value, which is not a seam conversion.
+   *
+   *  A stage's stream is always PRESENT here by the time #invoke calls: the
+   *  pipeline seam carried it, or the call form's shift put args[0] in its
+   *  place. The null-carried branch below is the defensive invariant --
+   *  unreachable unless #invoke's shift gate regresses. */
+  #resolveStream(def: BuiltinDef, name: string, carried: SauceValue | null): SauceValue | null {
     if (def.stage !== undefined) {
       if (carried === null) return null;
       const value = seamValueOf(carried);
@@ -982,11 +1012,7 @@ class Interpreter {
     }
     if (def.input === undefined) return null;
     if (carried === null) {
-      throw sauceError(
-        "type_error",
-        `the stage consumes ${def.input} but the pipeline provides no stream`,
-        "pipe a value into this stage, or call it without '|' as the first stage",
-      );
+      throw stageWithoutStreamError(name, def.input);
     }
     const from = shapeOf(carried);
     if (from === null) {
@@ -999,16 +1025,54 @@ class Interpreter {
     return convertStream(seamValueOf(carried), from, def.input, this.#limits.maxLineBytes);
   }
 
+  /** The lenient stage call form: a stage invoked WITHOUT a carried stream
+   *  takes the stream as its FIRST argument when the meaning parses
+   *  unambiguously -- args[0] is seam-convertible to the declared input, and
+   *  the remaining positional count matches one of the stage's declared call
+   *  arities (`callParams`, absent = 0). This is what keeps the misparse
+   *  guards errors: `tail("80")` has one argument where tail wants a stream
+   *  plus one, `sub("a", "b")` two where sub wants three -- neither parses,
+   *  and the caller refuses teaching both forms. Null = the form does not
+   *  parse. Kwargs never shift (positional count only). */
+  #stageCallForm(
+    def: BuiltinDef,
+    args: readonly SauceValue[],
+  ): { carried: SauceValue; args: SauceValue[] } | null {
+    const counts =
+      def.callParams === undefined
+        ? [0]
+        : typeof def.callParams === "number"
+          ? [def.callParams]
+          : [...def.callParams];
+    if (!counts.some((n) => args.length === n + 1)) return null;
+    const first = args[0]!;
+    const from = shapeOf(first);
+    if (from === null || !seamConvertible(from, def.input!)) return null;
+    return { carried: first, args: args.slice(1) };
+  }
+
   #invoke(
     def: BuiltinDef,
+    name: string,
     args: SauceValue[],
     kwargs: Map<string, SauceValue>,
     carried: SauceValue | null,
   ): MaybeValue {
-    const stream = this.#resolveStream(def, carried);
+    // A stage invoked without a carried stream: the call form shifts args[0]
+    // into the stream when the arity parses, and refuses otherwise (the old
+    // "the pipeline provides no stream" error described the failing program;
+    // this one teaches both forms).
+    let callArgs = args;
+    if (carried === null && def.input !== undefined) {
+      const shifted = args.length > 0 ? this.#stageCallForm(def, args) : null;
+      if (shifted === null) throw stageWithoutStreamError(name, def.input);
+      carried = shifted.carried;
+      callArgs = shifted.args;
+    }
+    const stream = this.#resolveStream(def, name, carried);
     const ctx = this.#makeCtx(stream);
     this.#tick(); // a command/builtin call is a step (5.1)
-    const result = def.call(args, kwargs, ctx);
+    const result = def.call(callArgs, kwargs, ctx);
     // The builtin's internal allocations are its own accounting problem
     // (chargeMemory, P3 stdlib contract); the evaluator charges the shallow
     // footprint of whatever crossed the boundary back. A future's footprint
@@ -1086,10 +1150,26 @@ class Interpreter {
             this.#chargeMemory(estimateBytes(joined));
             return joined;
           }
+          // string + list / list + string coerce the list through streamText
+          // (the to_text conversion: elements joined with \n, records
+          // JSON-ified) and concatenate. NARROW on purpose: a list with any
+          // other element (number, bytes, bool, null, nested list) is a clean
+          // type_error -- streamText's own -- never a silent coercion.
+          // number + list and list + list stay errors.
+          if (typeof left === "string" && isList(right)) {
+            const joined = left + streamText(right, "+");
+            this.#chargeMemory(estimateBytes(joined));
+            return joined;
+          }
+          if (isList(left) && typeof right === "string") {
+            const joined = streamText(left, "+") + right;
+            this.#chargeMemory(estimateBytes(joined));
+            return joined;
+          }
           throw sauceError(
             "type_error",
-            `+ adds numbers and concatenates strings (2.2), got ${describeValue(left)} + ${describeValue(right)}`,
-            "there is no coercion table in sauce; convert explicitly (str/to_text) or fix the operand types",
+            `+ adds numbers and concatenates strings; a string + list coerces the list only when every element is a string or record, got ${describeValue(left)} + ${describeValue(right)}`,
+            "the list coercion is narrow on purpose (to_text's conversion: elements joined with \\n); convert explicitly (str/to_text) or fix the operand types",
           );
         });
       }
@@ -1272,5 +1352,31 @@ function noStageFormError(name: string): SauceError {
     "type_error",
     `'${name}' declares no stage form, so it is a call, not a pipeline stage -- it cannot consume the carried stream`,
     "pipe into a builtin that declares a stage form (head, tail, slice, sort, uniq, count_by, trim, sub, suball, fields, find_line, to_text, to_bytes), or bind the stream and call: xs = read_lines \"f\"; len(xs)",
+  );
+}
+
+/** The stage invoked without a stream whose call form does not parse: the
+ *  stream is missing, and the args that are there do not shift into it (the
+ *  first arg is not seam-convertible, or the count does not match one of the
+ *  stage's declared call arities). The hint teaches BOTH forms -- the old
+ *  hint ("call it without '|' as the first stage") described the failing
+ *  program itself. */
+function stageWithoutStreamError(name: string, input: StreamShape): SauceError {
+  return sauceError(
+    "type_error",
+    `the stage consumes ${input}, but '${name}' was invoked without a stream`,
+    `pipe a value into this stage (xs | ${name} 2), or call it with the stream as its first argument (${name}(xs, 2))`,
+  );
+}
+
+/** A recognized redirect token on a command that is not an external program:
+ *  a variable head or a builtin has no stdout/stderr to redirect -- dropping
+ *  the token in silence is the silent-wrong-answer class, so it refuses. The
+ *  hint points at the exec door, where the token's meaning lives. */
+function redirectOnNonExecError(name: string): SauceError {
+  return sauceError(
+    "type_error",
+    `'${name}' is not an external program, so a redirect token has nothing to redirect`,
+    "redirect tokens are exec-door operators for external programs (prog 2>&1); builtins and variables take no redirects -- for the merged stream use exec([\"prog\", ...], merge: true), or bind the record (r = exec([...])) and read r.stdout / r.stderr",
   );
 }

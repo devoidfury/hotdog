@@ -8,12 +8,18 @@
 // broker; this module is everything else the design's 2.4 table names that
 // needs no host implementation.
 //
-// Two forms exist and they are NOT interchangeable (the evaluator's rule):
+// Two forms exist, and they are interchangeable WHEREVER THE MEANING PARSES
+// (relaxing the old "they are NOT interchangeable" rule):
 //   - a STAGE declares an input shape (`input: "lines"`) and consumes the
 //     pipeline's carried stream -- `read_lines "f" | head 2`;
-//   - a CALL takes arguments and consumes no stream -- `lines(read "f")`.
-// A stage called without a stream, or a call used after '|', is a clean
-// type_error naming the form (the hints teach it back).
+//   - the same stage CALLED takes the stream as its FIRST argument --
+//     `head(read_lines "f", 2)` -- when the arity parses: args[0] is
+//     seam-convertible to the declared input and the remaining positional
+//     count matches the stage's `callParams` (absent = 0). A call that does
+//     not parse cleanly (`tail("80")`, `sub("a", "b")`) is a clean
+//     type_error teaching both forms;
+//   - a CALL (no `input`) takes arguments and consumes no stream --
+//     `lines(read "f")`; a call used after '|' is still a clean type_error.
 //
 // Deliberate omissions (each is a promotion candidate, open item 2 -- not
 // part of the 2.4 v1 candidate vocabulary): line_count, hash, which, diff,
@@ -72,7 +78,8 @@ export function pureCommands(): Record<string, BuiltinDef> {
 
     /** join(sep, list) -> string: concatenate a list of strings with a
      *  separator (the explicit lines->text conversion). Strict: every
-     *  element must be a string (2.2 has no coercion table). */
+     *  element must be a string -- the narrow `+` list coercion is `+`
+     *  only; join stays explicit. */
     join: {
       call: (args, _kw, ctx) => {
         const sep = stringArg(args[0], "join", "a separator string");
@@ -117,6 +124,7 @@ export function pureCommands(): Record<string, BuiltinDef> {
      *  must not die on one short line). */
     fields: {
       input: "lines",
+      callParams: 2,
       call: (args, _kw, ctx) => {
         const sep = stringArg(args[0], "fields", "a separator string");
         const i = intArg(args[1], "fields", "a 1-based field index");
@@ -140,6 +148,7 @@ export function pureCommands(): Record<string, BuiltinDef> {
      *  UTF-16 code units -- the same rule `<` uses). */
     sort: {
       input: "lines",
+      callParams: 0,
       call: (_args, _kw, ctx) => {
         const out = [...(ctx.stream as string[])].sort();
         chargeLines(ctx, out);
@@ -151,6 +160,7 @@ export function pureCommands(): Record<string, BuiltinDef> {
      *  first, then uniq, for the distinct set). */
     uniq: {
       input: "lines",
+      callParams: 0,
       call: (_args, _kw, ctx) => {
         const out: string[] = [];
         for (const line of ctx.stream as string[]) {
@@ -166,6 +176,7 @@ export function pureCommands(): Record<string, BuiltinDef> {
      *  (ties by value), the `uniq -c | sort -rn` shape. */
     count_by: {
       input: "lines",
+      callParams: 0,
       call: (_args, _kw, ctx) => {
         const counts = new Map<string, number>();
         for (const line of ctx.stream as string[]) {
@@ -188,6 +199,7 @@ export function pureCommands(): Record<string, BuiltinDef> {
     /** trim -- stage: strip leading/trailing whitespace from each line. */
     trim: {
       input: "lines",
+      callParams: 0,
       call: (_args, _kw, ctx) => {
         const out = (ctx.stream as string[]).map((line) => line.trim());
         chargeLines(ctx, out);
@@ -200,6 +212,7 @@ export function pureCommands(): Record<string, BuiltinDef> {
      *  is literal -- no backreferences (documented tightening). */
     sub: {
       input: "lines",
+      callParams: 2,
       call: (args, _kw, ctx) => {
         const pattern = stringArg(args[0], "sub", "a regex pattern");
         const replacement = stringArg(args[1], "sub", "a replacement string");
@@ -216,6 +229,7 @@ export function pureCommands(): Record<string, BuiltinDef> {
      *  (sed 's/old/new/g'). */
     suball: {
       input: "lines",
+      callParams: 2,
       call: (args, _kw, ctx) => {
         const pattern = stringArg(args[0], "suball", "a regex pattern");
         const replacement = stringArg(args[1], "suball", "a replacement string");
@@ -239,6 +253,7 @@ export function pureCommands(): Record<string, BuiltinDef> {
      *  matching the regex, or null when nothing matches (grep -n's locate). */
     find_line: {
       input: "lines",
+      callParams: 1,
       call: (args, _kw, ctx) => {
         const pattern = stringArg(args[0], "find_line", "a regex pattern");
         const lines = ctx.stream as string[];
@@ -326,9 +341,10 @@ export function pureCommands(): Record<string, BuiltinDef> {
       },
     },
 
-    /** str(v) -> string: the explicit stringifier (2.2 has no coercion
-     *  table; str is the table's one door). Strings pass through; numbers
-     *  and bools stringify; null is "null"; lists and records are JSON. */
+    /** str(v) -> string: the explicit stringifier (2.2 has no general
+     *  coercion table; str is the explicit door -- the narrow string+list
+     *  `+` coercion is `+` only). Strings pass through; numbers and bools
+     *  stringify; null is "null"; lists and records are JSON. */
     str: {
       call: (args, _kw, ctx) => {
         const v = args[0];
@@ -413,8 +429,10 @@ const STAGE_SHAPES = ["text", "lines", "bytes", "records"] as const;
 
 /** The text a value or stream becomes: text passes through, bytes decode with
  *  U+FFFD replacement (2.2's declared policy), lines join with \n, and a
- *  record becomes its JSON text. `name` names the builtin in the error. */
-function streamText(v: SauceValue, name: string): string {
+ *  record becomes its JSON text. `name` names the builtin in the error.
+ *  Exported for the evaluator's `+` coercion: string + list concatenates
+ *  through THIS conversion -- one place owns the list->text rule. */
+export function streamText(v: SauceValue, name: string): string {
   if (typeof v === "string") return v;
   if (isBytes(v)) return new TextDecoder("utf-8").decode(v.data);
   if (isList(v)) {

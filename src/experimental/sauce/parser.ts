@@ -24,7 +24,11 @@
 //   add      ::= primary ("+" primary)*
 //   primary  ::= literal | var | call | group | list
 //                postfix: ("." IDENT | "[" expr "]" | "[" expr ":" expr "]")*
-//   call     ::= IDENT "(" (expr | IDENT ":" expr)* ")"
+//   call     ::= IDENT "(" callArg ("," callArg)* ")"      (* both optional *)
+//   callArg  ::= expr ("|" term)*                          (* a pipeline
+//                parses inside an argument list, running to the next ',' or
+//                ')' at that depth -- sugar stage args are plain words and
+//                ',' there is the argument separator, rule 2.6.4 *)
 //   group    ::= "(" pipeline ")"
 //   block    ::= "{" NL* stmt* "}"
 //
@@ -36,7 +40,7 @@
 // (rule 2.6.4's promise): a cmdcall re-lexes its span in sugar mode, which is
 // deterministic, not a retry.
 //
-// Ruling A (owner, 2026-12-11): the string boundary. In EXPRESSION positions
+// Ruling A: the string boundary. In EXPRESSION positions
 // -- a binding's RHS and a group's contents -- a quoted first lexeme is a
 // string VALUE, not a command word: `s = "hello"` binds "hello",
 // `s = "a" + "b"` is "ab", `("" + "a") + "b"` groups. Statement-level sugar
@@ -106,6 +110,10 @@ class Parser {
    *  pipeline or a group's contents. A quoted first lexeme there is a string
    *  value unless another sugar word follows it (sugarWordsFollow). */
   #exprPosition = false;
+  /** True while parsing a call argument's pipeline stages. A sugar stage's
+   *  word list then ENDS at ',' -- the argument separator, syntax -- instead
+   *  of refusing the rule-2.6.4 comma error it gets at statement level. */
+  #inCallArg = false;
 
   constructor(src: string) {
     this.#src = src;
@@ -405,12 +413,15 @@ class Parser {
     }
 
     // A redirect at term start (test-flight-3 defect 5): `>f` / `<f` as a
-    // whole statement. The sugar scanner refuses redirect-shaped words in
-    // command position; a bare `>` / `<` at term start is the same intent
-    // wearing an expression token, and it gets the same doctrine back.
+    // whole statement. File redirection is out of scope -- the allowlist
+    // (2>&1, 2>/dev/null, >/dev/null, 1>/dev/null) belongs INSIDE a command
+    // call; a statement cannot start with one. The sugar scanner refuses
+    // redirect-shaped words in command position; a bare `>` / `<` at term
+    // start is the same intent wearing an expression token, and it gets the
+    // same doctrine back.
     if (t1.kind === "gt" || t1.kind === "lt") {
       return this.#error(t1, `unexpected ${describe(t1)} at the start of a statement`,
-        "sauce has no shell redirection of any kind: stderr is always in the exec record's stderr field and output files are written with the write builtin");
+        "file redirection is out of scope -- write output files with the write builtin; the four redirect tokens sauce recognizes (`2>&1`, `2>/dev/null`, `>/dev/null`, `1>/dev/null`) belong inside a command call");
     }
 
     return this.#error(t1, `unexpected ${describe(t1)} at the start of a statement`,
@@ -418,7 +429,9 @@ class Parser {
   }
 
   #parseCmdCall(t1: Token): CmdCall {
-    const scan = lexSugarWords(this.#src, t1.offset, t1.line, t1.col);
+    const scan = lexSugarWords(this.#src, t1.offset, t1.line, t1.col, {
+      stopAtComma: this.#inCallArg,
+    });
     this.#lexer.seekPast(scan.end);
     if (scan.argv.length === 0) {
       // Unreachable by construction (the dispatch guarantees a word or a
@@ -426,7 +439,16 @@ class Parser {
       // can never be violated silently.
       return this.#error(t1, "empty command", undefined);
     }
-    return { kind: "cmdcall", pos: posOf(t1), argv: scan.argv, rejoin: scan.words.join(" ") };
+    const node: CmdCall = {
+      kind: "cmdcall",
+      pos: posOf(t1),
+      argv: scan.argv,
+      rejoin: scan.words.join(" "),
+    };
+    // Redirect tokens ride the node as exec-door operators, never argv;
+    // absent otherwise (the AST shape stays minimal for the common call).
+    if (scan.redirects.length > 0) node.redirects = scan.redirects;
+    return node;
   }
 
   // ── expressions ──────────────────────────────────────────────────────────
@@ -595,7 +617,7 @@ class Parser {
           const value = this.#parseExpr();
           kwargs.push({ name: t.text, value, pos: posOf(t) });
         } else {
-          args.push(this.#parseExpr());
+          args.push(this.#parseCallArg());
         }
         if (this.#peek().kind === "comma") {
           this.#next();
@@ -607,6 +629,34 @@ class Parser {
     this.#expect("rparen", "')' to close the call");
     this.#leave();
     return { kind: "call", pos: posOf(nameTok), name: nameTok.text, args, kwargs };
+  }
+
+  /** A call argument: a full expression, optionally continued with pipeline
+   *  stages -- `f(x | stage args...)`. Inside a call argument list, '|'
+   *  starts a pipeline that runs until the next ',' or ')' at this depth:
+   *  sugar stage args are plain words and ',' there is the argument
+   *  separator (rule 2.6.4's comma is syntax HERE), so a sugar stage's word
+   *  list ends at the boundary instead of refusing it. The stages parse as
+   *  pipeline terms; a continued argument wraps as a Group -- the AST's one
+   *  Expr that holds a pipeline -- which the evaluator runs with no carried
+   *  stream. A lone expression is returned unwrapped (the common case). */
+  #parseCallArg(): Expr {
+    this.#enter();
+    const first = this.#parseExpr();
+    if (this.#peek().kind !== "pipe") {
+      this.#leave();
+      return first;
+    }
+    const terms: Term[] = [first];
+    while (this.#peek().kind === "pipe") {
+      this.#next();
+      this.#inCallArg = true;
+      const term = this.#parseTerm();
+      this.#inCallArg = false;
+      terms.push(term);
+    }
+    this.#leave();
+    return { kind: "group", pos: first.pos, pipeline: { kind: "pipeline", terms } };
   }
 }
 

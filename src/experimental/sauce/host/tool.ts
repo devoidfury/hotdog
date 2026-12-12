@@ -37,13 +37,17 @@ import { runSauce } from "./run.ts";
 export const SAUCE_TOOL_DESCRIPTION =
   "Run a sauce script -- a shell-like language. One call can replace a sequence of " +
   "model<->tool round trips. There is no shell string, no word splitting, no globbing, " +
-  "no $VAR expansion, and no redirection of any kind (>, >>, <, 2>&1). " +
-  "stderr stays in the exec record and output files are written with write. " +
+  "no $VAR expansion. Redirection: exactly four tokens are recognized in a command call " +
+  "-- 2>&1 (merge stderr into stdout), 2>/dev/null (the value is stdout), >/dev/null and " +
+  "1>/dev/null (the value is stderr); every other redirect shape refuses -- file " +
+  "redirection is out of scope (output files are written with write). " +
   "Sugar: a statement starting with a bare word or quoted string is a command call, each word " +
   "exactly one argument (`git status --short` runs git with argv [\"git\",\"status\",\"--short\"]). " +
   "Pipelines move values: `read_lines \"f\" | head 20`; a stage is a builtin that " +
   "declares a stage form -- external commands are not stages (argv in, record out), so " +
-  "sequence external work with `;` or bind the record. Doors: `exec` is the only program " +
+  "sequence external work with `;` or bind the record. A stage also runs as a call with " +
+  "the stream first (`tail(xs, 2)`), and a pipeline parses inside a call's argument list " +
+  "(`to_text(r.stdout | tail 2)`). Doors: `exec` is the only program " +
   "door (argv only, no shell); read/read_lines/write/list_dir/glob/grep/find/cd are the " +
   "file doors; every operation is mediated (gate, caps, journal) and errors carry hints. " +
   "Options `timeout_ms` and `max_output_chars` tighten the host defaults; values above " +

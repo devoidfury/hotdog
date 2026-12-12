@@ -4,7 +4,9 @@
 // list, record. Representation choice, and why:
 //
 //   - null / boolean / number / string are the JS natives of the same names
-//     (one numeric type, no bigint, no coercion table -- 2.2).
+//     (one numeric type, no bigint, no numeric coercion -- 2.2; the narrow
+//     string+list `+` coercion is the single exception, and it reuses the
+//     to_text conversion).
 //   - bytes is a SauceBytes wrapper over Uint8Array. A bare Uint8Array would
 //     be confusable with the host's own byte buffers; the wrapper makes the
 //     value model total and the type guard exact.

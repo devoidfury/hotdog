@@ -100,6 +100,21 @@ export function seamValueOf(v: SauceValue): SauceValue {
   return v;
 }
 
+/** Whether a shape has a documented seam path to another: the four
+ *  documented conversions plus identity (2.3). Pure predicate -- the work is
+ *  convertStream's; this only answers "is there a path", for the evaluator's
+ *  stage call form (a stage invoked with the stream as its first argument),
+ *  which must not throw to ask. */
+export function seamConvertible(from: StreamShape, to: StreamShape): boolean {
+  if (from === to) return true;
+  return (
+    (from === "text" && to === "lines") ||
+    (from === "lines" && to === "text") ||
+    (from === "bytes" && to === "lines") ||
+    (from === "bytes" && to === "text")
+  );
+}
+
 /** The four documented seam conversions. `from === to` passes through. Any
  *  pair outside the four (anything touching `records`, or lines/bytes ->
  *  each other in an undocumented direction) is a type error at the seam. */

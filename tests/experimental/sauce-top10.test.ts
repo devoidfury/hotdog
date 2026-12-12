@@ -2,7 +2,7 @@
 // of the top-10 mined families (6.3, 95.8% of the corpus), the canonical
 // sauce expression the prompt chunk teaches is run end to end against a
 // seeded workspace. The report's dry-run table records these expressions;
-// a real-model dry-run is the owner's follow-up, not this node's.
+// a real-model dry-run is a follow-up, not this node's.
 //
 // Substitutions (recorded in the report): family 4 (bun run test) and
 // family 9 (bun x tsc) stand in with fast programs -- the families' sauce
@@ -272,22 +272,16 @@ describe("the prompt chunk (7.1/7.2)", () => {
   });
 
   // Flight-3: the chunk's new guidance -- the pipeline boundary (defect 4),
-  // the no-redirect sentence (owner's addition), the glob recursion and
-  // mediated-find semantics (defects 2/3). Each sentence is pinned so a
-  // rewrite cannot quietly drop the doctrine.
-  it("flight-3: the chunk carries the pipeline boundary, no-redirect, glob and find guidance", () => {
+  // the glob recursion and mediated-find semantics (defects 2/3). Each
+  // sentence is pinned so a rewrite cannot quietly drop the doctrine. The
+  // redirect doctrine changed with the four-token allowlist -- the
+  // new sentence is pinned in the flex test below.
+  it("flight-3: the chunk carries the pipeline boundary, glob and find guidance", () => {
     const chunk = buildSauceChunk();
     // Defect 4: the pipeline boundary, stated plainly.
     expect(chunk).toContain("A pipeline stage is a builtin that declares a stage form");
     expect(chunk).toContain("external commands are not stages (argv in, record out -- no stdin)");
     expect(chunk).toContain("sequence external work with `;` or bind the record");
-    // Owner's addition: no shell redirection of any kind, with the intent's
-    // three homes named (stderr field / write builtin / the record).
-    expect(chunk).toContain("sauce has no shell redirection of any kind");
-    expect(chunk).toContain("no `>`, `>>`, `<`, `2>&1`, no redirect shape");
-    expect(chunk).toContain("`stderr` field");
-    expect(chunk).toContain("`write` builtin");
-    expect(chunk).toContain("`r.stdout` / `r.stderr`");
     // Defect 2: glob recursion discoverability.
     expect(chunk).toContain("glob patterns are not shell globs");
     expect(chunk).toContain("recursion needs `**`");
@@ -297,6 +291,29 @@ describe("the prompt chunk (7.1/7.2)", () => {
     expect(chunk).toContain("not GNU find");
     expect(chunk).toContain('exec(["find", ...])');
     expect(chunk).toContain('find "pat" "dir"');
+  });
+
+  // The leniency package: the chunk carries the
+  // stage call forms, the pipeline-as-argument rule, the + coercion and the
+  // redirect allowlist -- each pinned, so the model-facing doctrine cannot
+  // drift from the runtime.
+  it("flex: the chunk carries the leniency guidance", () => {
+    const chunk = buildSauceChunk();
+    // Stage call forms: both forms work where the meaning parses.
+    expect(chunk).toContain("A stage also runs as a call with the stream first");
+    expect(chunk).toContain("if the meaning parses, both forms work");
+    // Pipelines parse inside a call's argument list.
+    expect(chunk).toContain("A pipeline parses inside an argument list");
+    // + coercion: the narrow string+list rule.
+    expect(chunk).toContain("`+` concatenates a string with a list of strings or records");
+    // The redirect allowlist (the old no-redirect doctrine is gone).
+    expect(chunk).toContain("Redirection: four tokens are recognized in a command call");
+    expect(chunk).toContain("`2>&1`");
+    expect(chunk).toContain("`2>/dev/null`");
+    expect(chunk).toContain("`>/dev/null`");
+    expect(chunk).toContain("`1>/dev/null`");
+    expect(chunk).toContain("file redirection is out of scope");
+    expect(chunk).toContain("`write` builtin");
   });
 
   // Flight-3 defect 6: the shell-token audit. The top-pattern table's bash

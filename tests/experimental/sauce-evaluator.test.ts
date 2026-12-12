@@ -388,10 +388,18 @@ describe("pipelines and seams (2.3, 2.6.7)", () => {
     expect(plain(R(`mktext | (upper | joinl)`).value)).toBe("ALPHA|BETA");
   });
 
-  it("calling an input-consuming stage without a stream is a type_error", () => {
-    const res = R(`x = upper("no stream")`);
-    expect(res.ok).toBe(false);
-    expect(res.error?.kind).toBe("type_error");
+  it("a stage called without a stream takes the stream as its first argument", () => {
+    // The leniency rule: wherever the meaning parses, both forms work (the
+    // old strict "two forms are NOT interchangeable" rule is relaxed). The
+    // harness stages here are zero-parameter (callParams absent = 0), so
+    // upper(xs) shifts the stream in -- the old type_error is gone BY DESIGN.
+    // The misparse guards (an arity that does not parse: tail("80"),
+    // sub("a", "b")) still refuse, teaching both forms -- pinned in
+    // sauce-flex.test.ts against the real stages.
+    expect(plain(R(`x = upper("no stream")`).value)).toEqual(["NO STREAM"]);
+    expect(plain(R(`x = upper(mklines())`).value)).toEqual(["X", "Y"]);
+    expect(plain(R(`x = joinl(mklines())`).value)).toBe("x|y");
+    expect(plain(R(`x = first(mklines())`).value)).toBe("x");
   });
 
   it("bindings take the pipeline result and flow it on (2.6.7)", () => {

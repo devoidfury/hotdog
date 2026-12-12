@@ -491,6 +491,121 @@ describe("golden: bindings and pipelines 2.3", () => {
   });
 });
 
+// The leniency package: a pipeline parses inside a call's argument list
+// (wrapping as a Group -- the AST's one Expr that holds a pipeline), and
+// the recognized redirect tokens ride the cmdcall node as operators, never
+// argv.
+describe("golden: leniency -- pipelines as call arguments, redirect tokens", () => {
+  it("a pipeline argument wraps as a group: to_text(xs | tail 2)", () => {
+    expect(golden("to_text(xs | tail 2)")).toEqual({
+      kind: "program",
+      statements: [
+        {
+          kind: "pipeline",
+          terms: [
+            {
+              kind: "call",
+              name: "to_text",
+              args: [
+                {
+                  kind: "group",
+                  pipeline: {
+                    kind: "pipeline",
+                    terms: [
+                      { kind: "var", name: "xs" },
+                      { kind: "cmdcall", argv: ["tail", "2"], rejoin: "tail 2" },
+                    ],
+                  },
+                },
+              ],
+              kwargs: [],
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  it("the argument boundary is the comma: f(x | g y, z) has two arguments", () => {
+    expect(golden("f(x | g y, z)")).toEqual({
+      kind: "program",
+      statements: [
+        {
+          kind: "pipeline",
+          terms: [
+            {
+              kind: "call",
+              name: "f",
+              args: [
+                {
+                  kind: "group",
+                  pipeline: {
+                    kind: "pipeline",
+                    terms: [
+                      { kind: "var", name: "x" },
+                      { kind: "cmdcall", argv: ["g", "y"], rejoin: "g y" },
+                    ],
+                  },
+                },
+                { kind: "var", name: "z" },
+              ],
+              kwargs: [],
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  it("a literal argument beside a pipeline argument: join(\",\", xs | head 3)", () => {
+    const call = term('join(",", xs | head 3)');
+    expect(call.kind).toBe("call");
+    const args = call.args as Rec[];
+    expect(args).toHaveLength(2);
+    expect(args[0]).toMatchObject({ kind: "lit", value: "," });
+    expect(args[1]).toMatchObject({ kind: "group" });
+  });
+
+  it("a lone expression argument stays unwrapped (no extra group node)", () => {
+    expect(golden("f(x)")).toEqual({
+      kind: "program",
+      statements: [
+        { kind: "pipeline", terms: [{ kind: "call", name: "f", args: [{ kind: "var", name: "x" }], kwargs: [] }] },
+      ],
+    });
+  });
+
+  it("the allowlisted redirect tokens ride the node as operators, never argv", () => {
+    expect(golden("bun run test 2>&1")).toEqual({
+      kind: "program",
+      statements: [
+        {
+          kind: "pipeline",
+          terms: [
+            { kind: "cmdcall", argv: ["bun", "run", "test"], rejoin: "bun run test", redirects: ["2>&1"] },
+          ],
+        },
+      ],
+    });
+    // Several tokens in one command, in source order.
+    expect(term("cmd 2>&1 2>/dev/null").redirects).toEqual(["2>&1", "2>/dev/null"]);
+  });
+
+  it("a QUOTED redirect token is argv data -- the node carries no redirects", () => {
+    expect(golden('echo "2>&1"')).toEqual({
+      kind: "program",
+      statements: [
+        { kind: "pipeline", terms: [{ kind: "cmdcall", argv: ["echo", "2>&1"], rejoin: 'echo "2>&1"' }] },
+      ],
+    });
+  });
+
+  it("a pipeline argument that does not close still refuses", () => {
+    expectParseError("f(x |)", /unexpected/);
+    expectParseError("f(| x)", /expected an expression/);
+  });
+});
+
 describe("golden: error cases carry line/col and a hint", () => {
   it("reports position and a recovery hint", () => {
     try {

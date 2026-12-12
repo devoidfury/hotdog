@@ -1114,9 +1114,4 @@ describe('ToolExecutor', () => {
       expect(mangled).not.toContain(forged);
     });
   });
-
-  describe('tool_call display wiring', () => {
-
-
-  });
 });

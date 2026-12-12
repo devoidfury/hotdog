@@ -3,7 +3,7 @@
 // the chat runs over FakeWebSocket and the composer textarea is attached
 // through dom-refs directly (no App boot -- app.test.tsx owns that).
 
-import { describe, it, expect, afterEach } from "bun:test";
+import { describe, it, expect, afterEach, jest } from "bun:test";
 import { createChat, type ChatController } from "@extensions/webui/ui/chat/chat.ts";
 import { setChat } from "@extensions/webui/ui/session.ts";
 import { attachChatInput } from "@extensions/webui/ui/dom-refs.ts";
@@ -359,6 +359,13 @@ function searchReqs(ws: FakeWebSocket): Array<Record<string, unknown>> {
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+// The atom-driven repaint is queued as a microtask. The three timeout tests
+// below run under fake timers (which do NOT freeze microtasks), so they yield
+// here instead of sleeping to let the render land before asserting the DOM.
+async function settleRenders(): Promise<void> {
+  for (let i = 0; i < 4; i++) await Promise.resolve();
+}
+
 function replySearch(
   ws: FakeWebSocket,
   requestId: unknown,
@@ -562,12 +569,21 @@ describe("command palette files mode", () => {
     await Promise.resolve();
     replyNames(ws);
     const input = host.querySelector("#command-palette-input")!;
-    fireInput(input, "@slow");
-    await sleep(SEARCH_DEBOUNCE_MS + SEARCH_TIMEOUT_MS + 150);
-    expect(host.querySelector(".combobox-empty")!.textContent).toContain("newer daemon");
-    fireKey(input, "Enter");
-    expect(paletteAtom()).not.toBeNull();
-    expect(sent(ws).some((f) => f.type === "command")).toBe(false);
+    // The real 3s "server did not answer" wait, driven by fake timers: the
+    // coverage is the timeout path, not the wall-clock duration.
+    jest.useFakeTimers();
+    try {
+      fireInput(input, "@slow");
+      jest.advanceTimersByTime(SEARCH_DEBOUNCE_MS); // debounce fires: request out, timeout armed
+      jest.advanceTimersByTime(SEARCH_TIMEOUT_MS); // still no answer: the timeout lands
+      await settleRenders();
+      expect(host.querySelector(".combobox-empty")!.textContent).toContain("newer daemon");
+      fireKey(input, "Enter");
+      expect(paletteAtom()).not.toBeNull();
+      expect(sent(ws).some((f) => f.type === "command")).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("a mid-flight connection swap drops the old-daemon timer (no misreport about the new daemon)", async () => {
@@ -577,17 +593,23 @@ describe("command palette files mode", () => {
     await Promise.resolve();
     replyNames(ws);
     const input = host.querySelector("#command-palette-input")!;
-    fireInput(input, "@gam");
-    await sleep(SEARCH_DEBOUNCE_MS + 40);
-    expect(searchReqs(ws)).toHaveLength(1);
-    setChat(null); // logout under the in-flight request; the old socket never answers
-    await sleep(SEARCH_TIMEOUT_MS + 150);
-    const paneText = host.querySelector(".combobox-empty")?.textContent ?? "";
-    expect(paneText).not.toContain("newer daemon");
-    // The drop still unfreezes the pane: inert empty, not a "Searching..." freeze.
-    expect(paneText).not.toContain("Searching");
-    expect(paletteAtom()!.files!.loading).toBe(false);
-    expect(host.querySelector('[role="status"]')).toBeNull();
+    jest.useFakeTimers();
+    try {
+      fireInput(input, "@gam");
+      jest.advanceTimersByTime(SEARCH_DEBOUNCE_MS); // request out, timeout armed
+      expect(searchReqs(ws)).toHaveLength(1);
+      setChat(null); // logout under the in-flight request; the old socket never answers
+      jest.advanceTimersByTime(SEARCH_TIMEOUT_MS); // timeout fires into the swap-drop branch
+      await settleRenders();
+      const paneText = host.querySelector(".combobox-empty")?.textContent ?? "";
+      expect(paneText).not.toContain("newer daemon");
+      // The drop still unfreezes the pane: inert empty, not a "Searching..." freeze.
+      expect(paneText).not.toContain("Searching");
+      expect(paletteAtom()!.files!.loading).toBe(false);
+      expect(host.querySelector('[role="status"]')).toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("an owner swap drops the REPLY and unfreezes the pane (no freeze behind the disarmed timer)", async () => {
@@ -597,19 +619,26 @@ describe("command palette files mode", () => {
     await Promise.resolve();
     replyNames(ws);
     const input = host.querySelector("#command-palette-input")!;
-    fireInput(input, "@gam");
-    await sleep(SEARCH_DEBOUNCE_MS + 40);
-    const requestId = searchReqs(ws).at(-1)!.requestId;
-    makeChat(); // logout/re-login swap: the reply arrives from the dead owner
-    replySearch(ws, requestId, { matches: [{ root: "/rt", path: "gamma.ts" }] });
-    // Dropped -- but the reply cleared the pane's only unfreeze mechanism
-    // on its way out, so it must land non-loading.
-    expect(paletteAtom()!.files!.loading).toBe(false);
-    expect(rowTexts(host)).toEqual([]); // the stale owner's matches never render
-    expect(host.querySelector('[role="status"]')).toBeNull();
-    // The disarmed timeout also never misreports the old daemon afterwards.
-    await sleep(SEARCH_TIMEOUT_MS + 150);
-    expect(paletteAtom()!.files!.error).toBe(null);
+    jest.useFakeTimers();
+    try {
+      fireInput(input, "@gam");
+      jest.advanceTimersByTime(SEARCH_DEBOUNCE_MS); // request out, timeout armed
+      const requestId = searchReqs(ws).at(-1)!.requestId;
+      makeChat(); // logout/re-login swap: the reply arrives from the dead owner
+      replySearch(ws, requestId, { matches: [{ root: "/rt", path: "gamma.ts" }] });
+      // Dropped -- but the reply cleared the pane's only unfreeze mechanism
+      // on its way out, so it must land non-loading.
+      expect(paletteAtom()!.files!.loading).toBe(false);
+      await settleRenders();
+      expect(rowTexts(host)).toEqual([]); // the stale owner's matches never render
+      expect(host.querySelector('[role="status"]')).toBeNull();
+      // The disarmed timeout also never misreports the old daemon afterwards.
+      jest.advanceTimersByTime(SEARCH_TIMEOUT_MS); // the timer was cleared; nothing lands
+      await settleRenders();
+      expect(paletteAtom()!.files!.error).toBe(null);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("the ignore hint rides ONLY replies that attest ignored", async () => {

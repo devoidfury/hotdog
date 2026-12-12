@@ -30,10 +30,6 @@ function makeMockTM(overrides: Partial<Record<string, any>> = {}): any {
   };
 }
 
-describe("SubagentTool base class", () => {
-
-});
-
 describe("DelegateTaskTool", () => {
   it("has correct tool name", () => {
     expect(DelegateTaskTool.TOOL_NAME).toBe("delegate_task");

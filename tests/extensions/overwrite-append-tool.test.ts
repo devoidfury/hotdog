@@ -102,19 +102,9 @@ describe('OverwriteTool.execute', () => {
 // ── OverwriteTool: error cases ──────────────────────────────────────────────
 
 describe('OverwriteTool.execute — error cases', () => {
-  it('returns error on invalid JSON input', async () => {
-    const tool = new OverwriteTool();
-    const result = await tool.execute('not json', toolCtx({ workspaceRoots: [dir] }));
-    expect(resultStr(result)).toContain('Error parsing arguments');
-  });
-
-  it('returns error on missing required fields', async () => {
-    const tool = new OverwriteTool();
-    const result1 = await tool.execute({ content: 'hello' }, toolCtx({ workspaceRoots: [dir] }));
-    const result2 = await tool.execute({ path: 'file.txt' }, toolCtx({ workspaceRoots: [dir] }));
-    expect(resultStr(result1)).toContain('Error parsing arguments');
-    expect(resultStr(result2)).toContain('Error parsing arguments');
-  });
+  // Argument validation (bad JSON, missing fields) lives in the shared
+  // writeWithinWorkspace helper, pinned exhaustively in
+  // tests/utils/file-utils.test.ts; only tool-boundary cases stay here.
 
   it('rejects path outside cwd boundary', async () => {
     const tool = new OverwriteTool();
@@ -254,19 +244,8 @@ describe('AppendTool.execute', () => {
 // ── AppendTool: error cases ─────────────────────────────────────────────────
 
 describe('AppendTool.execute — error cases', () => {
-  it('returns error on invalid JSON input', async () => {
-    const tool = new AppendTool();
-    const result = await tool.execute('not json', toolCtx({ workspaceRoots: [dir] }));
-    expect(resultStr(result)).toContain('Error parsing arguments');
-  });
-
-  it('returns error on missing required fields', async () => {
-    const tool = new AppendTool();
-    const result1 = await tool.execute({ content: 'hello' }, toolCtx({ workspaceRoots: [dir] }));
-    const result2 = await tool.execute({ path: 'file.txt' }, toolCtx({ workspaceRoots: [dir] }));
-    expect(resultStr(result1)).toContain('Error parsing arguments');
-    expect(resultStr(result2)).toContain('Error parsing arguments');
-  });
+  // Argument validation lives in the shared writeWithinWorkspace helper
+  // (see tests/utils/file-utils.test.ts); only tool-boundary cases stay here.
 
   it('rejects path outside cwd boundary', async () => {
     const tool = new AppendTool();

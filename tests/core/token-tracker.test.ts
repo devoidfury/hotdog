@@ -6,16 +6,10 @@ import { describe, it, expect } from "bun:test";
 describe("TokenTracker", () => {
   it("creates with zeroed counters", () => {
     const tracker = new TokenTracker();
-    const usage = tracker.getUsage();
-    expect(usage.sessionPromptTokens).toBe(0);
-    expect(usage.sessionCachedTokens).toBe(0);
-    expect(usage.sessionCompletionTokens).toBe(0);
-    expect(usage.sessionTotalTokens).toBe(0);
-    expect(usage.turns).toBe(0);
-    expect(usage.promptTokens).toBe(0);
-    expect(usage.cachedTokens).toBe(0);
-    expect(usage.completionTokens).toBe(0);
-    expect(usage.totalTokens).toBe(0);
+    expect(tracker.getUsage()).toEqual({
+      sessionPromptTokens: 0, sessionCachedTokens: 0, sessionCompletionTokens: 0, sessionTotalTokens: 0,
+      turns: 0, promptTokens: 0, cachedTokens: 0, completionTokens: 0, totalTokens: 0,
+    });
   });
 
   it("accumulates basic usage", () => {

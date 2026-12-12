@@ -105,99 +105,33 @@ describe("SERVICES_REGISTER hook integration", () => {
     expect(HOOKS.SERVICES_REGISTER).toBe("services:register");
   });
 
-  it("ExtensionLoader fires SERVICES_REGISTER during load", async () => {
-    const { createHooks } = await import("@core/hooks.ts");
-    const { createToolRegistry } = await import(
-      "../../src/core/extensions/tool-registry.ts"
-    );
-    const { createServiceRegistry } = await import(
-      "../../src/core/extensions/service-registry.ts"
-    );
-    const { createExtensionLoader } = await import(
-      "../../src/core/extensions/extensions.ts"
-    );
-    const { createSubcommandRegistry } = await import(
-      "../../src/core/extensions/registries.ts"
-    );
-    const { HOOKS } = await import("@core/hooks.ts");
+  it("ExtensionLoader fires SERVICES_REGISTER and the service is usable", async () => {
+    const { createHooks, HOOKS } = await import("@core/hooks.ts");
+    const { createToolRegistry } = await import("@core/extensions/tool-registry.ts");
+    const { createServiceRegistry } = await import("@core/extensions/service-registry.ts");
+    const { createExtensionLoader } = await import("@core/extensions/extensions.ts");
+    const { createSubcommandRegistry } = await import("@core/extensions/registries.ts");
 
-    const hooks = createHooks();
-    const toolRegistry = createToolRegistry();
     const services = createServiceRegistry();
-    const configRegistry = new ConfigRegistry();
-    const cliSubcommandRegistry = createSubcommandRegistry();
-
-    const completion = createCompletionService();
-    const core = { hooks, toolRegistry, services, configRegistry, cliSubcommandRegistry, completion };
+    const core = {
+      hooks: createHooks(),
+      toolRegistry: createToolRegistry(),
+      services,
+      configRegistry: new ConfigRegistry(),
+      cliSubcommandRegistry: createSubcommandRegistry(),
+      completion: createCompletionService(),
+    };
     const loader = createExtensionLoader(core);
 
-    // Create a mock extension that registers a service via the hook
-    const mockExtension = {
+    await loader.load("test-ext", {
       hooks: {
         [HOOKS.SERVICES_REGISTER]: (registry: ServiceRegistry) => {
-          registry.register("test-service", {
-            doSomething: () => "works",
-          });
+          registry.register("test-service", { doSomething: () => "works" });
         },
       },
-    };
-
-    await loader.load("test-ext", mockExtension);
+    });
 
     expect(services.has("test-service")).toBe(true);
     expect((services.get("test-service") as { doSomething: () => string }).doSomething()).toBe("works");
-  });
-
-  it("services registered via hook are available to downstream extensions", async () => {
-    const { createHooks } = await import("@core/hooks.ts");
-    const { createToolRegistry } = await import(
-      "../../src/core/extensions/tool-registry.ts"
-    );
-    const { createServiceRegistry } = await import(
-      "../../src/core/extensions/service-registry.ts"
-    );
-    const { createExtensionLoader } = await import(
-        "../../src/core/extensions/extensions.ts"
-    );
-    const { createSubcommandRegistry } = await import(
-      "../../src/core/extensions/registries.ts"
-    );
-    const { HOOKS } = await import("@core/hooks.ts");
-
-    const hooks = createHooks();
-    const toolRegistry = createToolRegistry();
-    const services = createServiceRegistry();
-    const configRegistry = new ConfigRegistry();
-    const cliSubcommandRegistry = createSubcommandRegistry();
-
-    const completion = createCompletionService();
-    const core = { hooks, toolRegistry, services, configRegistry, cliSubcommandRegistry, completion };
-    const loader = createExtensionLoader(core);
-
-    // Extension A provides a service
-    const extA = {
-      hooks: {
-        [HOOKS.SERVICES_REGISTER]: (registry: ServiceRegistry) => {
-          registry.register("session", {
-            start: () => "started",
-            stop: () => "stopped",
-          });
-        },
-      },
-    };
-
-    // Extension B consumes the service — but since services are registered
-    // synchronously during load, the service is available in core.services
-    // by the time extension B's create() runs.
-    let consumedService: { start: () => string } | null = null;
-
-    // Load A first
-    await loader.load("ext-a", extA);
-    expect(services.has("session")).toBe(true);
-
-    // At this point, core.services already has "session" available
-    // for any subsequent extension that needs it.
-    consumedService = services.get("session") as { start: () => string };
-    expect(consumedService.start()).toBe("started");
   });
 });

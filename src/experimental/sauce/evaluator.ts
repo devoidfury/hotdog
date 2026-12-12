@@ -198,6 +198,13 @@ export interface RunResult {
   error: SauceErrorInfo | null;
   /** Steps consumed (never above the step budget). */
   steps: number;
+  /** Every TOP-LEVEL statement's value, in order -- parallel to
+   *  program.statements, null where the statement yielded nothing. Blocks and
+   *  function bodies are NOT traced (a loop body would print per iteration);
+   *  the host renders this when a program ends with nothing at all
+   *  (auto-print, host/run.ts). After a failure it holds only the statements
+   *  that completed. */
+  trace: readonly (SauceValue | null)[];
 }
 
 export function run(program: Program, options: RunOptions = {}): RunResult {
@@ -297,29 +304,30 @@ class Interpreter {
 
   runProgram(program: Program): RunResult | Promise<RunResult> {
     const global = newEnv(null);
+    const trace: (SauceValue | null)[] = [];
     try {
       // #runStatements chains through every statement (a future at a
       // statement boundary continues the remainder, 2.3), so the program's
       // value is its LAST statement's -- sync or async alike.
-      const v = this.#runStatements(program.statements, global, 0, null);
+      const v = this.#runStatements(program.statements, global, 0, null, trace);
       if (v instanceof Promise) {
         return v.then(
-          (x) => ({ ok: true, value: x, error: null, steps: this.#steps }),
-          (e) => this.#fail(e),
+          (x) => ({ ok: true, value: x, error: null, steps: this.#steps, trace }),
+          (e) => this.#fail(e, trace),
         );
       }
-      return { ok: true, value: v, error: null, steps: this.#steps };
+      return { ok: true, value: v, error: null, steps: this.#steps, trace };
     } catch (e) {
-      return this.#fail(e);
+      return this.#fail(e, trace);
     }
   }
 
   /** The failure fold, shared by the sync catch and the async rejection path.
    *  SauceErrors become the error result; signals escaping their scope are
    *  control_error; anything else is an evaluator bug and propagates. */
-  #fail(e: unknown): RunResult {
+  #fail(e: unknown, trace: readonly (SauceValue | null)[]): RunResult {
     if (e instanceof SauceError) {
-      return { ok: false, value: null, error: e.toInfo(), steps: this.#steps };
+      return { ok: false, value: null, error: e.toInfo(), steps: this.#steps, trace };
     }
     if (e instanceof ReturnSignal || e instanceof BreakSignal || e instanceof ContinueSignal) {
       const word = e instanceof ReturnSignal ? "return" : e instanceof BreakSignal ? "break" : "continue";
@@ -334,6 +342,7 @@ class Interpreter {
             : "break and continue only appear inside a for or while body",
         ).toInfo(),
         steps: this.#steps,
+        trace,
       };
     }
     throw e; // an evaluator bug: surface it, do not pass it as an error result
@@ -489,13 +498,20 @@ class Interpreter {
     env: Env,
     i: number,
     initial: SauceValue | null,
+    /** Top-level only (runProgram passes it, blocks do not): one entry per
+     *  statement, in order, for the host's auto-print. */
+    trace: (SauceValue | null)[] | null = null,
   ): MaybeValue {
     let last: SauceValue | null = initial;
     for (; i < stmts.length; i++) {
       const v = this.#evalStmt(stmts[i]!, env);
       if (v instanceof Promise) {
-        return v.then((x) => this.#runStatements(stmts, env, i + 1, x));
+        return v.then((x) => {
+          trace?.push(x);
+          return this.#runStatements(stmts, env, i + 1, x, trace);
+        });
       }
+      trace?.push(v);
       last = v;
     }
     return last;

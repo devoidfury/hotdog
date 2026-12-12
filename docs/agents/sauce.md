@@ -34,6 +34,25 @@ The frozen vocabulary (2.4): files `read`/`read_lines`/`write`/`list_dir`/`glob`
 - **Budgets are fatal (5.x).** Step (50M), frame (1000), memory (64 MiB), output (16 MiB / 100k items), wall (60 s default / 300 s ceiling, clamp-down-never-honor), op cap (255). Budget errors are uncatchable; regex errors are catchable but recharged per attempt, so a catch-and-retry loop still dies of step_limit.
 - **The jail is the boundary.** A sauce-spawned program gets the real `planFor` fence (bwrap/seatbelt, probe-and-degrade, reported never silent) and the process-group kill ladder. sauce removes the realm; it does not remove the jail.
 
+## Auto-print: a program that returns nothing still answers
+
+A program's value is its LAST statement's, so a program ending in a loop, a bare `cd` or an untaken `if` yields null -- and an empty result used to come back as a header plus a digest and nothing else: the model could see that work happened and never what any step produced. When a successful run renders to an empty output block, the host traces it instead (`set -x` shape, `host/run.ts`):
+
+```
+--- [auto-print: the program returned no value; each statement and its result] ---
++ for x in 1..3 {
+  write "f.txt" "x"
+}
+= null
++ cd "src"
+= null
+```
+
+- **The trigger is the rendered result, not the AST.** Any successful program whose output block would be empty (a null value, an empty string) prints the trace; a program that returns a value is byte-identical to before. A FAILED run keeps the error path -- the error and the not-undone tail are the answer there.
+- **Top-level statements only.** The evaluator carries `RunResult.trace`, one entry per top-level statement (parallel to `program.statements`, null where the statement yielded nothing); a block or function body is not traced, because a loop body would print once per iteration. Entries are pushed as statements complete, so a failure's trace holds only what ran.
+- **The source text is sliced, not stored.** Consecutive statement starts partition the source, so each statement's span runs from its own first token to the next statement's first token (EOF for the last) and the trailing separator, comment and newlines are trimmed. `Pos` already carries line/col, so the frozen AST is untouched -- a pipeline statement has no pos of its own, and its first term's is the statement's.
+- **The trace rides the ordinary caps.** It is the output block: journaled under the same cap and elided at `max_output_chars` like any other result.
+
 ## Pilot-review fixes (2026-12-10)
 
 A first-contact pilot (reading only this page and the system-prompt chunk) found one Critical and eight further defects in the P3 surface. The fixes landed in the same tree; the prose below is the fix worktree's `docs-sync-notes.md`, merged verbatim.

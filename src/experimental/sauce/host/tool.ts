@@ -35,15 +35,12 @@ import { OUTPUT_KEEP_CHARS, SAUCE_TOOL_NAME } from "../options.ts";
 import { runSauce } from "./run.ts";
 
 export const SAUCE_TOOL_DESCRIPTION =
-  "Run a sauce program -- the shell language whose program plane is not a runtime. " +
-  "One call replaces a sequence of model<->tool round trips: search, bounded reads, " +
-  "bounded transforms, test/typecheck runs, git inspection. Programs are parsed to an " +
-  "AST and interpreted; no JavaScript is ever evaluated from your text, so there is no " +
-  "shell string, no word splitting, no globbing, no $VAR expansion, and no redirection " +
-  "of any kind (>, >>, <, 2>&1): stderr stays in the exec record and output files are " +
-  "written with write. Sugar: a statement " +
-  "starting with a bare word or quoted string is a command call, each word exactly one " +
-  "argument (`git status --short` runs git with argv [\"git\",\"status\",\"--short\"]). " +
+  "Run a sauce script -- a shell-like language. One call can replace a sequence of " +
+  "model<->tool round trips. There is no shell string, no word splitting, no globbing, " +
+  "no $VAR expansion, and no redirection of any kind (>, >>, <, 2>&1). " +
+  "stderr stays in the exec record and output files are written with write. " +
+  "Sugar: a statement starting with a bare word or quoted string is a command call, each word " +
+  "exactly one argument (`git status --short` runs git with argv [\"git\",\"status\",\"--short\"]). " +
   "Pipelines move values: `read_lines \"f\" | head 20`; a stage is a builtin that " +
   "declares a stage form -- external commands are not stages (argv in, record out), so " +
   "sequence external work with `;` or bind the record. Doors: `exec` is the only program " +

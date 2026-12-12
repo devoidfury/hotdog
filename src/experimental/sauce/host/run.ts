@@ -15,7 +15,7 @@ import type { Workspace } from "@utils/workspace.ts";
 import type { ApprovalRules } from "@utils/approvals/rules.ts";
 import { execFenceBackend } from "@utils/exec-plan.ts";
 import { parse } from "../parser.ts";
-import { SauceParseError } from "../ast.ts";
+import { SauceParseError, type Pos, type Program, type Stmt } from "../ast.ts";
 import { runAsync } from "../evaluator.ts";
 import type { SauceLimits } from "../limits.ts";
 import { SauceBytes, type SauceValue } from "../value.ts";
@@ -101,7 +101,11 @@ export async function runSauce(source: string, opts: RunSauceOptions): Promise<S
     });
     steps = run.steps;
     const elapsedMs = Date.now() - started;
-    const output = renderValue(run.value);
+    let output = renderValue(run.value);
+    // Auto-print: a program that ends with nothing (a loop, a bare `cd`, an
+    // untaken `if`) would come back as a header and a digest and no answer.
+    // The trace stands in for it.
+    if (run.ok && output === "") output = renderAutoPrint(source, program, run.trace);
     // The full output bytes land in the journal; the assembled result's
     // elision marker points here (codemode's "full bytes: <journalPath>").
     // M3: the journaled value is capped at the run's output budget -- the
@@ -182,6 +186,55 @@ function renderValue(v: SauceValue | null): string {
   if (v === null) return "";
   if (typeof v === "string") return v;
   return JSON.stringify(toPlain(v)) ?? "";
+}
+
+/** Auto-print (`set -x` shape): a program that returned nothing shows every
+ *  top-level statement's SOURCE followed by the value it produced, so an
+ *  empty result still answers "what ran, and what did each step give me".
+ *  Top-level only -- a traced loop body would print once per iteration. */
+function renderAutoPrint(
+  source: string,
+  program: Program,
+  trace: readonly (SauceValue | null)[],
+): string {
+  const spans = statementSpans(source, program);
+  const out = ["--- [auto-print: the program returned no value; each statement and its result] ---"];
+  for (let i = 0; i < spans.length; i++) {
+    out.push(`+ ${spans[i]}`, `= ${renderTraceValue(trace[i])}`);
+  }
+  return out.join("\n");
+}
+
+/** Each top-level statement's source text. Consecutive statement starts
+ *  partition the source, so a statement's slice runs from its own first token
+ *  to the next statement's first token (EOF for the last); the separators,
+ *  comments and trailing newlines that ride along are trimmed. A pipeline
+ *  statement carries no pos of its own -- its first term's is the
+ *  statement's. */
+function statementSpans(source: string, program: Program): string[] {
+  const lineStarts = [0];
+  for (let i = 0; i < source.length; i++) {
+    if (source[i] === "\n") lineStarts.push(i + 1);
+  }
+  const offsetOf = (p: Pos): number => (lineStarts[p.line - 1] ?? 0) + p.col - 1;
+  const starts = program.statements.map((s) => offsetOf(statementPos(s)));
+  // A trailing ';' is a separator, not part of the statement (a quoted word
+  // cannot end the slice: its closing quote does).
+  return starts.map((start, i) =>
+    source.slice(start, i + 1 < starts.length ? starts[i + 1]! : source.length).replace(/[;\s]+$/, ""),
+  );
+}
+
+function statementPos(s: Stmt): Pos {
+  return s.kind === "pipeline" ? s.terms[0]!.pos : s.pos;
+}
+
+/** A traced value, rendered where an empty line would be ambiguous: null says
+ *  null, an empty string says `""`. */
+function renderTraceValue(v: SauceValue | null | undefined): string {
+  if (v === null || v === undefined) return "null";
+  if (v === "") return '""';
+  return renderValue(v);
 }
 
 function toPlain(v: SauceValue): unknown {

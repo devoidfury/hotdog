@@ -422,6 +422,39 @@ describe("main rescue subcommand", () => {
     expect(stdout).toContain("rescue");
   });
 
+  it("accepts a disabled extension's config block as a known key", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rescue-disabled-"));
+    try {
+      // webui is disabled, so its metadata never reaches configRegistry's
+      // params -- but the block is still legal config, not an unknown key.
+      await fs.writeFile(path.join(dir, "defaults.json"), '{ "webui": { "enabled": false } }\n');
+      const { exitCode, stdout } = await runMain(["--config-dir", dir, "rescue"]);
+      expect(exitCode).toBe(0);
+      expect(stdout).not.toContain("UNKNOWN key");
+      expect(stdout).toContain("No problems found.");
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("accepts the injected enable switch for an extension with no configSchema", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rescue-switch-"));
+    try {
+      // sauce declares no configSchema: its only config key is the uniform
+      // <camelCase(name)>.enabled switch core injects at manifest normalization.
+      await fs.writeFile(
+        path.join(dir, "defaults.json"),
+        '{ "extensionPaths": ["@extensions", "@experimental"], "sauce": { "enabled": false } }\n',
+      );
+      const { exitCode, stdout } = await runMain(["--config-dir", dir, "rescue"]);
+      expect(exitCode).toBe(0);
+      expect(stdout).not.toContain("UNKNOWN key");
+      expect(stdout).toContain("No problems found.");
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("recognizes layer key names that differ from schema property names", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rescue-layers-"));
     try {

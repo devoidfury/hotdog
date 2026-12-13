@@ -759,6 +759,31 @@ export async function resolveExtensionsToLoad(
   return getExtensionsToLoad(extensionPaths, extensionAutoload, extensions, config);
 }
 
+/** Every discovered extension, enabled or not -- what config diagnostics needs:
+ *  an `enabled: false` extension drops out of resolveExtensionsToLoad (and so
+ *  out of the registered config params), but its config block is still legal
+ *  config, not an unknown key. */
+export async function resolveDiscoveredExtensions(
+  config: CoreConfigWithExtensions,
+): Promise<ExtensionMetadata[]> {
+  const { extensionPaths } = extensionSelection(config);
+  const serviceOverrides = (config.services as Record<string, string>) || {};
+  return discoverExtensions(extensionPaths, serviceOverrides);
+}
+
+/** The top-level config keys every discovered extension declares, enabled or
+ *  not. The uniform `<camelCase(name)>.enabled` switch rides the manifest's
+ *  configSchema by normalization time, so it is covered here too. */
+export async function discoverExtensionConfigKeys(
+  config: CoreConfigWithExtensions,
+): Promise<string[]> {
+  const keys = new Set<string>();
+  for (const ext of await resolveDiscoveredExtensions(config)) {
+    for (const entry of extractSchemaDefaults(ext.configSchema)) keys.add(entry.key);
+  }
+  return Array.from(keys);
+}
+
 export async function registerExtensionMetadata(
   config: CoreConfigWithExtensions,
   configRegistry: ConfigRegistry,

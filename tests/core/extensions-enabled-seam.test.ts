@@ -19,6 +19,7 @@ import { readdirSync, existsSync, mkdtempSync, writeFileSync, rmSync } from "nod
 
 import {
   ExtensionLoader,
+  discoverExtensionConfigKeys,
   discoverExtensionsInDir,
   extensionConfigKey,
   getExtensionConfigDefaults,
@@ -280,6 +281,36 @@ export function create() {
       expect(selected).toEqual([]);
     } finally {
       await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("config diagnostics see disabled extensions", () => {
+  it("discoverExtensionConfigKeys returns declared and injected keys even when disabled", async () => {
+    const tmp = await fs.mkdtemp(nodePath.join(os.tmpdir(), "hotdog-ext-keys-"));
+    const dir = nodePath.join(tmp, "seam-probe");
+    try {
+      await fs.mkdir(dir);
+      // A manifest-declared block plus no hand-rolled enable switch: the
+      // uniform one is injected into this schema at normalization time.
+      await fs.writeFile(
+        nodePath.join(dir, "extension.json"),
+        JSON.stringify({
+          provides: [],
+          configSchema: {
+            probeBox: { type: "object", properties: { mode: { type: "string", default: "a" } } },
+          },
+        }),
+      );
+      await fs.writeFile(nodePath.join(dir, "index.ts"), "export function create() { return {}; }\n");
+
+      const config = { extensionPaths: [tmp], extensionAutoload: true, extensions: [], seamProbe: { enabled: false } };
+      expect((await resolveExtensionsToLoad(config as never)).length).toBe(0);
+      const keys = await discoverExtensionConfigKeys(config as never);
+      expect(keys).toContain("probeBox");
+      expect(keys).toContain("seamProbe");
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
     }
   });
 });

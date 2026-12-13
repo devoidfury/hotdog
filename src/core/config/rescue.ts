@@ -12,7 +12,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveConfigDirChain, DEFAULT_CONFIG_FILENAME, DEFAULT_SYSTEM_PROMPT_FILENAME } from "./defaults.ts";
 import { interpolateEnvVars, normalizeConfigKeys, validateConfig } from "./index.ts";
-import { CONFIG_SCHEMA, extractConfigLayerKeys } from "./schema-loader.ts";
+import { CONFIG_SCHEMA, extractConfigLayerKeys, type CoreConfigWithExtensions } from "./schema-loader.ts";
 import { ACCESS_SUBPATH, readAccessRuleSet, readSelection, type AccessFinding } from "@utils/approvals/access.ts";
 import { camelCase, suggestCandidates } from "@utils/strings.ts";
 import {
@@ -28,6 +28,7 @@ import {
   stripJsonc,
 } from "@utils/jsonc.ts";
 import type { ConfigParamDef } from "@core/extensions/config.ts";
+import { discoverExtensionConfigKeys } from "@core/extensions/extensions.ts";
 
 // Keys a defaults.json may carry that are not in CONFIG_SCHEMA: the providers
 // block, the legacy workspace passthroughs buildAgentConfig reads directly,
@@ -697,7 +698,26 @@ export async function runRescue(opts: RescueOptions): Promise<number> {
     profiles_dir: { path: string; exists: boolean };
   } | null = null;
   if (usableText !== null) {
-    problems += await checkKeys(usableText, opts.configParams ?? [], log, findings);
+    // Extensions the diagnosed file can see own its top-level keys, but a
+    // disabled one is filtered out of the registered params (metadata
+    // registration only sees the enabled set) -- discover them here so
+    // `webui: { enabled: false }` and every other disabled block is not
+    // misread as an unknown key. Best-effort: rescue must outlive malformed
+    // specs or an extension tree it cannot scan.
+    let extensionConfigKeys: string[] = [];
+    try {
+      const parsed = normalizeConfigKeys(
+        JSON.parse(usableText) as Record<string, unknown>,
+      ) as CoreConfigWithExtensions;
+      extensionConfigKeys = await discoverExtensionConfigKeys(parsed);
+    } catch {}
+    problems += await checkKeys(
+      usableText,
+      opts.configParams ?? [],
+      extensionConfigKeys,
+      log,
+      findings,
+    );
     problems += checkSchema(usableText, opts.configParams ?? [], log, findings);
     problems += checkAccessRuleSets(usableText, configDir, log, findings);
     log();
@@ -821,6 +841,7 @@ async function repairFile(
 async function checkKeys(
   text: string,
   configParams: ConfigParamDef[],
+  extensionKeys: string[],
   log: (s?: string) => void,
   findings?: RescueFinding[],
 ): Promise<number> {
@@ -830,6 +851,7 @@ async function checkKeys(
     ...extractConfigLayerKeys(CONFIG_SCHEMA),
     ...EXTRA_KNOWN_KEYS,
     ...configParams.map((p) => p.key),
+    ...extensionKeys,
   ];
   const removedHit = (key: string) =>
     REMOVED_KEYS.find((r) => normalizeKey(r.key) === normalizeKey(key));

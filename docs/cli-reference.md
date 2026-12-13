@@ -17,7 +17,7 @@ hotdog sessions cleanup          # Remove old sessions; also reclaims leaked
                                  # <id>.baton.json mirrors (paired mirrors go
                                  # with their session; orphaned mirrors whose log
                                  # is gone go once past the same --older-than cutoff)
-hotdog rescue                    # Diagnose config files (paths, syntax, unknown keys, out-of-set enum values)
+hotdog rescue                    # Diagnose config files (paths, syntax, unknown keys, unset $VAR refs, out-of-set enum values)
 hotdog rescue fix                # ...and repair: strip comments/trailing commas, reset out-of-set enums to their schema default (.bak kept)
 hotdog rescue --json             # ...as a JSON envelope (stdout pure JSON; findings, files, totals)
 hotdog extension validate <dir>  # Diagnose an extension (or a bundle root to scan): strict-JSON manifest

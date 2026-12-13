@@ -11,7 +11,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveConfigDirChain, DEFAULT_CONFIG_FILENAME, DEFAULT_SYSTEM_PROMPT_FILENAME } from "./defaults.ts";
-import { interpolateEnvVars, normalizeConfigKeys, validateConfig } from "./index.ts";
+import { envRefName, interpolateEnvVars, normalizeConfigKeys, validateConfig } from "./index.ts";
 import { CONFIG_SCHEMA, extractConfigLayerKeys, type CoreConfigWithExtensions } from "./schema-loader.ts";
 import { ACCESS_SUBPATH, readAccessRuleSet, readSelection, type AccessFinding } from "@utils/approvals/access.ts";
 import { camelCase, suggestCandidates } from "@utils/strings.ts";
@@ -23,6 +23,7 @@ import {
   maskJsonc,
   MAX_SCAN_DEPTH,
   scanKeys,
+  scanStringValues,
   scanTopLevelKeys,
   stringEnd,
   stripJsonc,
@@ -204,6 +205,51 @@ export function findEnumViolations(text: string, configParams: ConfigParamDef[] 
   }
   violations.sort((a, b) => a.start - b.start);
   return violations;
+}
+
+/** A whole-string env reference into an unset variable, with its position. */
+export interface EnvViolation {
+  name: string;
+  value: string;
+  line: number;
+  column: number;
+}
+
+/**
+ * The exact strings `interpolateEnvVars` throws on: whole-string `$VAR` /
+ * `${VAR}` values whose variable the environment does not define. Positions
+ * come from the shipped bytes (maskJsonc keeps offsets 1:1), so the verdict
+ * names the line the user must edit.
+ */
+export function findEnvViolations(
+  text: string,
+  env: Record<string, string | undefined> = process.env,
+): EnvViolation[] {
+  const masked = maskJsonc(text);
+  const out: EnvViolation[] = [];
+  for (const s of scanStringValues(masked, MAX_SCAN_DEPTH)) {
+    const name = envRefName(s.value);
+    if (name === null || env[name] !== undefined) continue;
+    const { line, column } = lineColAt(masked, s.index);
+    out.push({ name, value: s.value, line, column });
+  }
+  return out;
+}
+
+function reportEnvReferences(
+  text: string,
+  log: (s?: string) => void,
+  findings?: RescueFinding[],
+): number {
+  const violations = findEnvViolations(text);
+  for (const v of violations) {
+    const message =
+      `"${v.value}" (line ${v.line}, column ${v.column}) references unset environment variable ` +
+      `"${v.name}" - export ${v.name} or remove the reference; startup fails on it`;
+    findings?.push({ type: "env-ref", key: v.name, line: v.line, message });
+    log(`ENV: ${message}`);
+  }
+  return violations.length;
 }
 
 const WS_CHARS = " \t\n\r";
@@ -472,6 +518,7 @@ export interface RescueFinding {
     | "unknown-key"
     | "duplicate-key"
     | "removed-key"
+    | "env-ref"
     | "schema"
     | "enum"
     | "access-rule-set";
@@ -602,6 +649,14 @@ export async function runRescue(opts: RescueOptions): Promise<number> {
       entry.fixable = report.fixable === true;
     }
 
+    // Env-reference stage: a whole-string `$VAR` / `${VAR}` with no value in
+    // the environment is fatal at boot (interpolateEnvVars throws), and boot's
+    // message sends the user here -- so rescue must name it. Only a file that
+    // parses reaches interpolation; the syntax stage owns the rest.
+    if (report.status === "ok") {
+      problems += reportEnvReferences(report.rawText, log, findings);
+    }
+
     // Enum stage: schema-driven, over the SHIPPED bytes (maskJsonc keeps
     // offsets exact for JSONC files). Reported before any repair so the
     // line/column names the file the user is looking at.
@@ -659,6 +714,11 @@ export async function runRescue(opts: RescueOptions): Promise<number> {
         entry.fixed = true;
         entry.backup = backup;
         if (file === inUse) usableText = target;
+        // The repaired bytes parse now: the env stage could not read the file
+        // before the repair, so judge the target (what was just written).
+        if (report.status === "broken") {
+          problems += reportEnvReferences(target, log, findings);
+        }
         for (const v of violations) {
           const accepted = v.accepted.map((x) => JSON.stringify(x)).join(", ");
           log(

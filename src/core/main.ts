@@ -334,7 +334,7 @@ export async function main(): Promise<number> {
     });
   cliSubcommandRegistry.register("rescue", {
     description:
-      "Diagnose config files: paths, resolution chain, syntax, invalid enum values. 'fix' repairs comments/trailing commas and resets out-of-set enums to their schema default (.bak kept)",
+      "Diagnose config files: paths, resolution chain, syntax, unknown keys, unset $VAR references, invalid enum values. 'fix' repairs comments/trailing commas and resets out-of-set enums to their schema default (.bak kept)",
     handler: rescueHandler,
   });
   // Extension diagnostics ride the same above-the-config seat: validating an
@@ -486,7 +486,7 @@ export async function main(): Promise<number> {
     built = await buildConfigOnce(cli as CliArgv, skipRemoteModelFetch);
   } catch (e) {
     logger.error(formatError(e));
-    console.error("Run `hotdog rescue` for config diagnostics (paths, syntax, unknown keys).");
+    console.error("Run `hotdog rescue` for config diagnostics (paths, syntax, unknown keys, unset $VAR references).");
     // Out-of-set enum values parse fine and fail here, in validation: name the
     // repair command the way the broken-syntax path does, plus every offending
     // key and its accepted set (boot keeps failing; rescue makes getting

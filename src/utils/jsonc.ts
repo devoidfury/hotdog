@@ -314,6 +314,60 @@ export function scanKeys(text: string, maxDepth: number): Array<{ key: string; l
   return keys;
 }
 
+/**
+ * Every string VALUE in the file (not keys, not strings nested inside them):
+ * opening-quote index and line, depth. Comments and trailing commas are not
+ * masked here -- callers pass maskJsonc(text) when they need positions that
+ * match the shipped bytes.
+ */
+export function scanStringValues(
+  text: string,
+  maxDepth: number,
+): Array<{ value: string; line: number; index: number; depth: number }> {
+  const values: Array<{ value: string; line: number; index: number; depth: number }> = [];
+  const n = text.length;
+  let i = 0;
+  let depth = 0;
+  let line = 1;
+  while (i < n) {
+    const c = text[i]!;
+    if (c === "\n") {
+      line++;
+      i++;
+      continue;
+    }
+    if (c === '"') {
+      const startLine = line;
+      const start = i;
+      let j = i + 1;
+      while (j < n) {
+        const s = text[j]!;
+        if (s === "\\") {
+          if (text[j + 1] === "\n") line++;
+          j += 2;
+          continue;
+        }
+        if (s === "\n") line++;
+        if (s === '"') break;
+        j++;
+      }
+      let k = j + 1;
+      while (k < n && /\s/.test(text[k]!)) k++;
+      // A key is a string followed by ':' -- everything else at object/array
+      // depth is a value.
+      if (depth >= 1 && depth <= maxDepth && text[k] !== ":") {
+        values.push({ value: text.slice(start + 1, j), line: startLine, index: start, depth });
+      }
+      i = j + 1;
+      continue;
+    }
+    if (c === "{" || c === "[") depth++;
+    if (c === "}" || c === "]") depth--;
+    i++;
+  }
+  return values;
+}
+
 export function lineColAt(text: string, index: number): { line: number; column: number } {
   let line = 1;
   let lineStart = 0;

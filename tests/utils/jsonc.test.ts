@@ -3,7 +3,7 @@
 // the settings editor.
 
 import { describe, it, expect } from "bun:test";
-import { findJsonError, lineColAt, maskJsonc, maskJsoncComments, scanTopLevelKeys, stripJsonc } from "@utils/jsonc.ts";
+import { findJsonError, lineColAt, maskJsonc, maskJsoncComments, scanStringValues, scanTopLevelKeys, stripJsonc } from "@utils/jsonc.ts";
 
 describe("stripJsonc", () => {
   it("removes line and block comments with line numbers", () => {
@@ -102,6 +102,22 @@ describe("scanTopLevelKeys", () => {
     const keys = scanTopLevelKeys(src);
     expect(keys.map((k) => k.key)).toEqual(["a", "s", "o", "arr"]);
     expect(keys[1]!.line).toBe(3);
+  });
+});
+
+describe("scanStringValues", () => {
+  it("reports value strings, never keys, with quote index and line", () => {
+    const src = '{\n  "a": "one",\n  "s": "has : and \\" inside",\n  "arr": ["x", 1]\n}\n';
+    const values = scanStringValues(src, 10);
+    expect(values.map((v) => v.value)).toEqual(["one", 'has : and \\" inside', "x"]);
+    expect(values.map((v) => v.line)).toEqual([2, 3, 4]);
+    expect(src[values[0]!.index]).toBe('"');
+  });
+
+  it("respects maxDepth", () => {
+    const src = '{"a": {"b": "deep"}, "c": "shallow"}';
+    expect(scanStringValues(src, 1).map((v) => v.value)).toEqual(["shallow"]);
+    expect(scanStringValues(src, 2).map((v) => v.value)).toEqual(["deep", "shallow"]);
   });
 });
 

@@ -13,6 +13,7 @@ import { resetLoggerForTesting } from "@utils/logger.ts";
 import {
   diagnoseConfigFile,
   findEnumViolations,
+  findEnvViolations,
   applyEnumRepairs,
   enumHintsFromValidationErrors,
   runRescue,
@@ -51,6 +52,31 @@ describe("diagnoseConfigFile", () => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// ── findEnvViolations ────────────────────────────────────────────────────────
+
+describe("findEnvViolations", () => {
+  it("names unset whole-string $VAR / ${VAR} values with their line", () => {
+    const text = JSON.stringify(
+      { apiKey: "$MISSING_A", nested: { url: "${MISSING_B}" }, partial: "http://x/$MISSING_C" },
+      null,
+      2,
+    );
+    const hits = findEnvViolations(text, {});
+    expect(hits.map((h) => h.name)).toEqual(["MISSING_A", "MISSING_B"]);
+    expect(hits.map((h) => h.line)).toEqual([2, 4]);
+  });
+
+  it("is silent when the variable is set, and for keys and partial strings", () => {
+    const text = '{\n  "apiKey": "$SET_VAR",\n  "note": "prefix $SET_VAR",\n  "$KEY_ONLY": 1\n}\n';
+    expect(findEnvViolations(text, { SET_VAR: "x" })).toEqual([]);
+  });
+
+  it("ignores references inside JSONC comments", () => {
+    const text = '{\n  // "apiKey": "$COMMENTED"\n  "a": 1\n}\n';
+    expect(findEnvViolations(text, {})).toEqual([]);
   });
 });
 
@@ -370,6 +396,64 @@ describe("main rescue subcommand", () => {
       expect(stdout).toContain('UNKNOWN key: "defailt_provider"');
       expect(stdout).toContain("did you mean");
       expect(stdout).toContain("DUPLICATE key");
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("flags an unset environment reference that boot dies on", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rescue-env-"));
+    try {
+      // Whole-string $VAR is fatal at startup (interpolateEnvVars); rescue's
+      // key/schema stages never reach it -- the env stage must name it.
+      await fs.writeFile(
+        path.join(dir, "defaults.json"),
+        '{\n  "providers": [\n    { "apiKey": "$NOT_SET_ANYWHERE" }\n  ]\n}\n',
+      );
+      const { exitCode, stdout } = await runMain(["--config-dir", dir, "rescue"]);
+      expect(exitCode).toBe(1);
+      expect(stdout).toContain('ENV: "$NOT_SET_ANYWHERE" (line 3');
+      expect(stdout).toContain('references unset environment variable "NOT_SET_ANYWHERE"');
+      expect(stdout).toContain("1 problem(s) found.");
+
+      // Exported: boot interpolates it, and rescue has nothing to report.
+      const clean = await runMain(["--config-dir", dir, "rescue"], { NOT_SET_ANYWHERE: "x" });
+      expect(clean.exitCode).toBe(0);
+      expect(clean.stdout).toContain("No problems found.");
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("--json carries the env reference as a finding", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rescue-env-json-"));
+    try {
+      await fs.writeFile(path.join(dir, "defaults.json"), '{ "apiKey": "$JSON_UNSET_VAR" }\n');
+      const { exitCode, stdout } = await runMain(["--config-dir", dir, "rescue", "--json"]);
+      expect(exitCode).toBe(1);
+      const envelope = JSON.parse(stdout);
+      expect(envelope.problems).toBe(1);
+      const finding = envelope.findings.find((f: { type: string }) => f.type === "env-ref");
+      expect(finding.key).toBe("JSON_UNSET_VAR");
+      expect(finding.line).toBe(1);
+      expect(finding.message).toContain('references unset environment variable "JSON_UNSET_VAR"');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rescue fix does not claim to repair an unset env reference", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rescue-env-fix-"));
+    try {
+      const cfg = path.join(dir, "defaults.json");
+      const original = '{\n  // comment\n  "url": "$FIX_UNSET_VAR",\n}\n';
+      await fs.writeFile(cfg, original);
+      const { exitCode, stdout } = await runMain(["--config-dir", dir, "rescue", "fix"]);
+      // The syntax repair lands; the env reference remains (no value to invent).
+      expect(stdout).toContain("FIXED");
+      expect(stdout).toContain("ENV: ");
+      expect(exitCode).toBe(1);
+      expect(JSON.parse(await fs.readFile(cfg, "utf-8"))).toEqual({ url: "$FIX_UNSET_VAR" });
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

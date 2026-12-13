@@ -133,6 +133,14 @@ export function getDefaultConfig(extParams?: Array<{ key: string; defaults: unkn
 // Whole-string only: embedded interpolation would collide with legitimate `$` in prompts, display formats, and prices.
 const ENV_REF_REGEX = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/;
 
+/** The variable name a whole-string `$VAR` / `${VAR}` config value refers to,
+ *  or null. The one reader of ENV_REF_REGEX, so diagnostics (rescue) and the
+ *  loader agree on exactly which strings are references. */
+export function envRefName(value: string): string | null {
+  const match = ENV_REF_REGEX.exec(value);
+  return match ? (match[1] ?? match[2]!) : null;
+}
+
 /**
  * Replace whole-string `$VAR` / `${VAR}` config values with environment values (recursing through objects and arrays).
  * An unset variable is a hard config error at startup: the whole-string shape
@@ -145,9 +153,8 @@ export function interpolateEnvVars(
   env: Record<string, string | undefined> = process.env,
 ): unknown {
   if (typeof value === "string") {
-    const match = ENV_REF_REGEX.exec(value);
-    if (!match) return value;
-    const name = match[1] ?? match[2]!;
+    const name = envRefName(value);
+    if (name === null) return value;
     const resolved = env[name];
     if (resolved === undefined) {
       throw new ConfigError(

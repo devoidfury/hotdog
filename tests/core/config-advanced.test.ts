@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import {
   normalizeConfigKeys,
+  envRefName,
   interpolateEnvVars,
   loadConfig,
   validateConfig,
@@ -49,6 +50,15 @@ describe("interpolateEnvVars", () => {
     expect(() => interpolateEnvVars({ apiKey: "$NOPE_MISSING" }, {})).toThrow(/NOPE_MISSING/);
     expect(() => interpolateEnvVars({ url: "${NOPE_MISSING}" }, {})).toThrow(ConfigError);
     expect(() => interpolateEnvVars([{ a: "$NOPE_MISSING" }], {})).toThrow(ConfigError);
+  });
+
+  it("envRefName names exactly the whole-string references the loader resolves", () => {
+    expect(envRefName("$A")).toBe("A");
+    expect(envRefName("${A_1}")).toBe("A_1");
+    expect(envRefName("prefix $A")).toBeNull();
+    expect(envRefName("$1BAD")).toBeNull();
+    expect(envRefName("$$A")).toBeNull();
+    expect(envRefName("$A suffix")).toBeNull();
   });
 
   it("loadConfig interpolates config-file values from process.env", async () => {

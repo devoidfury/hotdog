@@ -202,6 +202,10 @@ export class MessageBus {
   // True while the active loop was started with runUntilCancelled (drain): a
   // cancelled bus may still START queued turns, so those lane waits stand.
   #drainActive = false;
+  // The last non-cancellation error a turn threw, or null. The error reaches
+  // the sink as a COMMAND_RESULT (isRunError), so the loop keeps going for
+  // interactive use; one-shot hosts read this to map a failed run to exit 1.
+  #lastRunError: unknown = null;
 
   constructor({ sessionManager, sink, broadcastCallback, lanes }: MessageBusOptions) {
     this.#sessionManager = sessionManager;
@@ -298,6 +302,11 @@ export class MessageBus {
 
   get isCancelled(): boolean {
     return this.#abortController.signal.aborted;
+  }
+
+  /** The last turn's non-cancellation error (null after a clean turn start). */
+  get lastRunError(): unknown {
+    return this.#lastRunError;
   }
 
   isIdle(): boolean {
@@ -677,6 +686,7 @@ export class MessageBus {
     let content: string | Array<Record<string, unknown>> =
       typeof item === "string" ? item : item.content;
     this.#isRunning = true;
+    this.#lastRunError = null;
     const agent = this.#sessionManager.getAgent();
     if (!agent) {
       this.#isRunning = false;
@@ -747,6 +757,7 @@ export class MessageBus {
         LlmError.isCancelled(e);
 
       if (!isCancellation) {
+        this.#lastRunError = e;
         this.#sink.emit({
           type: OUTPUT_EVENT.COMMAND_RESULT,
           content: isExpectedError(e) ? (e as Error).message : formatError(e),

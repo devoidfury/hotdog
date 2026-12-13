@@ -900,6 +900,38 @@ describe("MessageBus — processing behavior", () => {
     // command output never sets it.
     expect((commandResults[0] as any).isRunError).toBe(true);
   });
+
+  it("records a non-cancellation error on lastRunError", async () => {
+    const agent = createMockAgent({ run: async () => { throw new Error("provider exploded"); } });
+    const sink = createMockSink();
+    const bus = new MessageBus({ sessionManager: createMockSessionManager(() => agent), sink });
+    expect(bus.lastRunError).toBeNull();
+    await bus._processMessage("test");
+    expect(bus.lastRunError).toBeInstanceOf(Error);
+  });
+
+  it("clears lastRunError on the next turn that starts clean", async () => {
+    let fail = true;
+    const agent = createMockAgent({ run: async () => { if (fail) throw new Error("boom"); } });
+    const bus = new MessageBus({ sessionManager: createMockSessionManager(() => agent), sink: createMockSink() });
+    await bus._processMessage("test");
+    expect(bus.lastRunError).toBeInstanceOf(Error);
+    fail = false;
+    await bus._processMessage("test");
+    expect(bus.lastRunError).toBeNull();
+  });
+
+  it("never records cancellation or abort escapes as run errors", async () => {
+    for (const throwIt of [
+      () => { throw LlmError.Cancelled("cancelled"); },
+      () => { const e = new Error("aborted"); e.name = "AbortError"; throw e; },
+    ]) {
+      const agent = createMockAgent({ run: async () => throwIt() });
+      const bus = new MessageBus({ sessionManager: createMockSessionManager(() => agent), sink: createMockSink() });
+      await bus._processMessage("test");
+      expect(bus.lastRunError).toBeNull();
+    }
+  });
 });
 
 describe("MessageBus getters", () => {

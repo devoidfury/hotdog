@@ -56,17 +56,18 @@ async function runOneShot(
   // Machine mode: stdout is records only -- no bare newline, no "Session:" trailer.
   const isJsonl = sink instanceof JsonlEventWriter;
 
-  // --json-schema and --json-events: one turn is the whole contract. The bus loop otherwise only ends on cancel(),
-  // so end the main session's first stopped turn by cancelling the bus; that resolves runUntilCancelled deterministically
-  // rather than relying on event-loop drain so the payload / result record below always runs. Subagent TURN_ENDs are filtered by session id.
-  if (structured || isJsonl) {
-    const mainSessionId = sessionManager.sessionId();
-    core.hooks.on(HOOKS.TURN_END, ({ stopped, agent }: { stopped: boolean; agent?: { sessionId?: string } }) => {
-      if (!stopped || !mainSessionId) return;
-      if (agent?.sessionId && agent.sessionId !== mainSessionId) return;
-      sessionManager.cancel(mainSessionId);
-    });
-  }
+  // One turn is the whole contract in every one-shot mode. The bus loop
+  // otherwise only ends on cancel(), so end the main session's first stopped
+  // turn by cancelling the bus; that resolves runUntilCancelled
+  // deterministically rather than relying on event-loop drain, so the payload
+  // / result record / exit code below always run. Subagent TURN_ENDs are
+  // filtered by session id.
+  const mainSessionId = sessionManager.sessionId();
+  core.hooks.on(HOOKS.TURN_END, ({ stopped, agent }: { stopped: boolean; agent?: { sessionId?: string } }) => {
+    if (!stopped || !mainSessionId) return;
+    if (agent?.sessionId && agent.sessionId !== mainSessionId) return;
+    sessionManager.cancel(mainSessionId);
+  });
 
   // Constructed for side-effect: attach() subscribes the sink to session events.
   // In --json schema mode there is no sink(structured), raw JSON is printed at the end instead, so skip the channel and all normal stdout.
@@ -86,6 +87,12 @@ async function runOneShot(
     const bus = sessionManager.getBus(sessionManager.sessionId()!);
     if (bus) {
       await bus.runUntilCancelled();
+      // The bus swallows a failed turn into an isRunError event and keeps the
+      // loop alive for interactive hosts. A one-shot run has no later turn to
+      // recover in, so the run's failure is this process's exit status -- the
+      // documented 1 (or the error's own code) instead of a false success.
+      const runError = bus.lastRunError;
+      if (runError != null) exitCode = (runError as { exitCode?: number }).exitCode ?? 1;
     }
     if (!structured && !isJsonl) console.log("\n");
   } catch (e: unknown) {

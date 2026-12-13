@@ -11,7 +11,7 @@
 // fixtures or mechanically derived from them (never from hotdog output).
 
 import { describe, it, expect, beforeAll, afterAll } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadJsonFixture, loadTextFixture } from "./helpers.ts";
@@ -268,4 +268,69 @@ describe("subprocess wire conformance: -p against a loopback provider", () => {
     // stream.sse delta contents concat to "Hello".
     expect(run.stdout).toContain("Hello");
   });
+});
+
+// ---------------------------------------------------------------- exit contract
+
+describe("subprocess exit contract: a failed run is not a success", () => {
+  const failSandbox = mkdtempSync(join(tmpdir(), "hotdog-wire-fail-"));
+  mkdirSync(join(failSandbox, "config"));
+  // No retries: the refused connection must surface immediately, not after
+  // the default 1+2+4+8+16s backoff ladder.
+  writeFileSync(join(failSandbox, "config", "defaults.json"), JSON.stringify({ maxRetries: 0 }));
+  afterAll(() => rmSync(failSandbox, { recursive: true, force: true }));
+
+  /** Spawn `-p` against a port that was listening a moment ago and is now closed:
+   *  a real, immediate ECONNREFUSED with no network dependency. */
+  async function runUnreachable(extra: string[]): Promise<Run> {
+    const probe = Bun.serve({ port: 0, fetch: () => new Response("x") });
+    const url = `http://127.0.0.1:${probe.port}`;
+    await probe.stop(true);
+    const proc = Bun.spawn(
+      [process.execPath, BIN, "-p", "hi", "--ai-url", url, "-k", API_KEY, "-m", MODEL, ...extra],
+      {
+        cwd: failSandbox,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: {
+          PATH: process.env.PATH ?? "/usr/bin:/bin",
+          HOME: failSandbox,
+          HOTDOG_CONFIG_DIR: join(failSandbox, "config"),
+          HOTDOG_LOG_LEVEL: "error",
+          HOTDOG_LOG_TARGET: "none",
+        },
+      },
+    );
+    const [stdout, stderr] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ]);
+    return { code: await proc.exited, stdout: stdout.replace(/\u001b\[[0-9;]*m/g, ""), stderr };
+  }
+
+  it("reports exit 1 when the provider is unreachable", async () => {
+    const failRun = await runUnreachable([]);
+    expect(failRun.code).toBe(1);
+    expect(failRun.stderr).toContain("ECONNREFUSED");
+  }, 30_000);
+
+  it("--json-events: the run-error event is followed by ok:false, exitCode 1", async () => {
+    const failRun = await runUnreachable(["--json-events"]);
+    expect(failRun.code).toBe(1);
+    const records = failRun.stdout
+      .trim()
+      .split("\n")
+      .filter((line) => line.length > 0)
+      .map((line) => JSON.parse(line) as Record<string, any>);
+    const result = records[records.length - 1]!;
+    expect(result.type).toBe("result");
+    expect(result.ok).toBe(false);
+    expect(result.exitCode).toBe(1);
+    // The contradiction this guards against: a run-error event then a clean result.
+    const runErrors = records.filter(
+      (r) => r.type === "event" && r.event === "command_result" && r.data?.isRunError === true,
+    );
+    expect(runErrors.length).toBe(1);
+    expect(records.indexOf(runErrors[0]!)).toBeLessThan(records.indexOf(result));
+  }, 30_000);
 });

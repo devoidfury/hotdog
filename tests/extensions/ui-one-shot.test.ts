@@ -452,6 +452,107 @@ describe("ui-one-shot extension", () => {
       expect(exitCode).toBe(42);
     });
 
+    it("returns 1 when the bus swallowed the run error into an event", async () => {
+      const { create } = await import("@extensions/ui-one-shot/index.ts");
+      const { SessionManager } = await import("@core/session/index.ts");
+      const core = createMockCore();
+      const ext = create(core);
+
+      // The bus keeps its loop alive after a failed turn and reports the error
+      // as an isRunError COMMAND_RESULT; runUntilCancelled resolves normally.
+      const mockBus = {
+        runUntilCancelled: async () => {},
+        lastRunError: new Error("ECONNREFUSED"),
+      };
+
+      (SessionManager as any).create = async () => ({
+        sessionId: () => "run-error-session",
+        getAgent: () => ({ sessionId: "run-error-session" }),
+        getBus: () => mockBus,
+        getTaskManager: () => null,
+        enqueue: () => {},
+        executeCommand: async () => 0,
+        onSessionEvents: () => () => {},
+        cancel: () => {},
+      });
+
+      const registry: Record<string, SubcommandDefinition> = {};
+      await ext.hooks![HOOKS.CLI_SUBCOMMANDS_REGISTER]!({ register: (name: string, def: SubcommandDefinition) => { registry[name] = def; } } as CliSubcommandRegistryLike);
+
+      const exitCode = await (registry.prompt as any).handler({ prompt: "test" }, core);
+
+      expect(exitCode).toBe(1);
+    });
+
+    it("preserves the run error's own exit code", async () => {
+      const { create } = await import("@extensions/ui-one-shot/index.ts");
+      const { SessionManager } = await import("@core/session/index.ts");
+      const core = createMockCore();
+      const ext = create(core);
+
+      const err = new Error("bad config") as Error & { exitCode: number };
+      err.exitCode = 7;
+      const mockBus = { runUntilCancelled: async () => {}, lastRunError: err };
+
+      (SessionManager as any).create = async () => ({
+        sessionId: () => "run-error-code-session",
+        getAgent: () => ({ sessionId: "run-error-code-session" }),
+        getBus: () => mockBus,
+        getTaskManager: () => null,
+        enqueue: () => {},
+        executeCommand: async () => 0,
+        onSessionEvents: () => () => {},
+        cancel: () => {},
+      });
+
+      const registry: Record<string, SubcommandDefinition> = {};
+      await ext.hooks![HOOKS.CLI_SUBCOMMANDS_REGISTER]!({ register: (name: string, def: SubcommandDefinition) => { registry[name] = def; } } as CliSubcommandRegistryLike);
+
+      const exitCode = await (registry.prompt as any).handler({ prompt: "test" }, core);
+
+      expect(exitCode).toBe(7);
+    });
+
+    it("--json-events result record reports ok:false for a swallowed run error", async () => {
+      const { create } = await import("@extensions/ui-one-shot/index.ts");
+      const { SessionManager } = await import("@core/session/index.ts");
+      const core = createMockCore();
+      const ext = create(core);
+
+      const mockBus = { runUntilCancelled: async () => {}, lastRunError: new Error("ECONNREFUSED") };
+
+      (SessionManager as any).create = async () => ({
+        sessionId: () => "json-run-error-session",
+        getAgent: () => ({ sessionId: "json-run-error-session" }),
+        getBus: () => mockBus,
+        getTaskManager: () => null,
+        enqueue: () => {},
+        executeCommand: async () => 0,
+        onSessionEvents: () => () => {},
+        cancel: () => {},
+      });
+
+      const registry: Record<string, SubcommandDefinition> = {};
+      await ext.hooks![HOOKS.CLI_SUBCOMMANDS_REGISTER]!({ register: (name: string, def: SubcommandDefinition) => { registry[name] = def; } } as CliSubcommandRegistryLike);
+
+      const writes: string[] = [];
+      const stdoutSpy = spyOn(process.stdout, "write").mockImplementation(((chunk: unknown) => {
+        writes.push(String(chunk));
+        return true;
+      }) as never);
+      try {
+        const exitCode = await (registry.prompt as any).handler({ prompt: "test", jsonEvents: true }, core);
+        expect(exitCode).toBe(1);
+        const records = writes.join("").trim().split("\n").filter((l) => l.length > 0).map((l) => JSON.parse(l));
+        const result = records[records.length - 1]!;
+        expect(result.type).toBe("result");
+        expect(result.ok).toBe(false);
+        expect(result.exitCode).toBe(1);
+      } finally {
+        stdoutSpy.mockRestore();
+      }
+    });
+
     it("calls extensions.cleanup in finally block", async () => {
       const { create } = await import("@extensions/ui-one-shot/index.ts");
       const { SessionManager } = await import("@core/session/index.ts");

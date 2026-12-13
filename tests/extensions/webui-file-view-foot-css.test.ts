@@ -10,10 +10,9 @@
 // dom-helper has no CSSOM, so these are structural pins on styles.css.
 
 import { describe, it, expect } from "bun:test";
-import { readWebuiStyles, webuiRuleBody, webuiDeclarations } from "./webui-styles.ts";
+import { readWebuiStyles, webuiDeclarations } from "./webui-styles.ts";
 
 const CSS = readWebuiStyles();
-const ruleBody = (sel: string): string => webuiRuleBody(CSS, sel);
 const declarations = (sel: string): string => webuiDeclarations(CSS, sel);
 
 describe("file viewer: head is pure sheet, chrome rides the foot (styles.css)", () => {

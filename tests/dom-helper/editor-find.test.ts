@@ -3,7 +3,7 @@
 // the honest bad-regex string, the case toggle, per-line matching, the
 // document-order walk, and the undo/dirty semantics of replace-one /
 // replace-all through the performTx seam. The widget wiring is pinned in
-// app.test.tsx's workbench-editor section.
+// app-editor.test.tsx.
 import { describe, expect, it } from "bun:test";
 import {
   expandReplacement,

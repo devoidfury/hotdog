@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 // The Ctrl+K command palette (composer/palette.tsx) on the dom-helper DOM:
 // the chat runs over FakeWebSocket and the composer textarea is attached
-// through dom-refs directly (no App boot -- app.test.tsx owns that).
+// through dom-refs directly (no App boot -- the app-wiring suites (app-*.test.tsx) own that).
 
 import { describe, it, expect, afterEach, jest } from "bun:test";
 import { createChat, type ChatController } from "@extensions/webui/ui/chat/chat.ts";

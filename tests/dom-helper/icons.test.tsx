@@ -2,8 +2,8 @@
 // Icon-mount pins on the dom-helper: the static TOOL_ICONS set (tool-block's
 // prose posture) must mount to a real SVG-namespaced subtree. Before the
 // runtime learned createElementNS, every inline <svg> here was an
-// HTMLUnknownElement rendering nothing. Not an app.tsx importer (single-booter
-// doctrine lives in app.test.tsx).
+// HTMLUnknownElement rendering nothing. Not an app.tsx importer (the boot
+// lives in app-harness.ts).
 
 import { describe, it, expect, afterEach } from "bun:test";
 import { TOOL_ICONS } from "@extensions/webui/ui/icons.tsx";

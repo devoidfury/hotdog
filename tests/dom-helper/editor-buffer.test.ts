@@ -1,7 +1,7 @@
 // The editor's PURE half, driven directly: the buffer, the transaction
 // seam (insert/delete spans, coalescing, undo/redo), auto-indent, tab
 // stops, the visual-column geometry, and the save/dirty machine. No DOM,
-// no wire -- editor.tsx/app.tsx behavior is pinned in app.test.tsx.
+// no wire -- editor.tsx/app.tsx behavior is pinned in app-editor.test.tsx.
 import { describe, expect, it } from "bun:test";
 import {
   COALESCE_MS,
@@ -426,7 +426,7 @@ describe("content-based dirty (owner ruling 2026-11-16)", () => {
 
 // ── The cheap keyboard layer (TASK K): word geometry, word delete, quote
 //    select, comment toggle, duplicate line. Bindings live in editor.tsx;
-//    the app-level pins ride app.test.tsx.
+//    the app-level pins ride app-editor.test.tsx.
 
 describe("word-boundary geometry (the three-class VS Code-ish split)", () => {
   it("forward: identifier runs whole, gaps are crossed, EOL is its own stop", () => {

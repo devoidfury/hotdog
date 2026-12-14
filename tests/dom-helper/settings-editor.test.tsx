@@ -16,7 +16,7 @@
 // driven by the success reply's needsRestart field. The pending queue rule
 // (a second change on a path whose save is in flight updates the queued
 // value instead of a parallel second save) is pinned alongside the pure
-// write-state doctrine. The live WS round trip is covered in app.test.tsx.
+// write-state doctrine. The live WS round trip is covered in app-workbench.test.tsx.
 
 import { describe, it, expect, afterEach } from "bun:test";
 import {

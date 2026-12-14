@@ -1,5 +1,5 @@
 // The pin ledger's pure half. The setPinned round-trip and broadcast
-// reconciliation ride the oracle in tests/dom-helper/app.test.tsx.
+// reconciliation ride the oracle in tests/dom-helper/app-sidebar.test.tsx.
 import { describe, it, expect, beforeEach } from "bun:test";
 import {
   pinnedIdsAtom,

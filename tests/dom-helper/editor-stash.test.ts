@@ -3,7 +3,7 @@
 // keystroke), immediate and zero-traffic clears, renames, the LIVE record
 // read with its shape gate, two-tab key isolation, and the quota contract
 // (mark ONCE, never throw, never block). The app wiring -- restore overlay,
-// conflict doors, the foot-bar indicator -- is pinned in app.test.tsx's
+// conflict doors, the foot-bar indicator -- is pinned in app-editor.test.tsx's
 // hot-exit section.
 import { describe, expect, it } from "bun:test";
 import {

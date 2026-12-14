@@ -10,7 +10,7 @@
 // rescue fix` hint, did-you-mean), Escape close + the pure panel-state
 // doctrine (fresh id per open/refresh, stale replies dropped). The
 // settings-button -> chat-header wiring and the live WS round trip are covered in
-// app.test.tsx.
+// app-workbench.test.tsx.
 
 import { describe, it, expect, afterEach } from "bun:test";
 import {

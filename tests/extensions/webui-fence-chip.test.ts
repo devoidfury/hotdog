@@ -1,5 +1,5 @@
 // fence-chip pure half. The glyph classes stay pinned by the fence matrix in
-// tests/dom-helper/app.test.tsx.
+// tests/dom-helper/app-logs.test.tsx.
 import { describe, it, expect } from "bun:test";
 import { classifyFence, fenceTitle } from "@extensions/webui/ui/fence-chip.tsx";
 

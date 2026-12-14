@@ -1,6 +1,6 @@
 // Tests for webui/ui/composer/attachment-store.ts. Storage is injected, so these run
 // anywhere; the app-level lifecycle (hydrate on composer mount, persist on
-// mutation) lives in tests/dom-helper/app.test.tsx.
+// mutation) lives in tests/dom-helper/app-composer.test.tsx.
 
 import { describe, it, expect } from "bun:test";
 import {

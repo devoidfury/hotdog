@@ -64,7 +64,7 @@ interface H {
 let current: H | null = null;
 
 /** The dock-pin wire the app would hand the panel (shell tests drive the
- *  flags directly; the persistence/gate truth is app.test.tsx's). */
+ *  flags directly; the persistence/gate truth is app-files.test.tsx's). */
 interface PinOpt {
   pinned: boolean;
   available: boolean;
@@ -203,7 +203,7 @@ afterEach(() => {
   current = null;
 });
 
-// ── Event helpers (the app.test.tsx idioms) ────────────────────────────────
+// ── Event helpers (the app-wiring idioms, app-*.test.tsx) ────────────────────────────────
 
 function liveHandle(): HTMLElement {
   const h = document.querySelector("#workbench-resize") as HTMLElement;
@@ -459,7 +459,7 @@ describe("workbench with blocked storage", () => {
 // Units for the record documented in workbench.tsx's tab-persistence header:
 // load/persist/seed semantics against a Map-backed window.sessionStorage
 // (the guard reads window per call). The app-side wiring (boot seed, persist
-// subscription, attach-time restored reads) is pinned in app.test.tsx's
+// subscription, attach-time restored reads) is pinned in app-files.test.tsx's
 // persistence suite.
 
 describe("workbench tab persistence codec", () => {
@@ -614,7 +614,7 @@ describe("workbench tab persistence codec", () => {
 // The pin is PURE PROJECTION (see the workbench.tsx header): while pinned
 // the "files" tab leaves the strip and its body becomes the fixed left
 // column; the store never learns. The app-level truth (persistence, the
-// width gate, the click handler) is pinned in app.test.tsx; this suite
+// width gate, the click handler) is pinned in app-workbench.test.tsx; this suite
 // pins what the shell renders for each (pinned, available, wired) combo.
 
 describe("workspace-tree dock pin (shell projection)", () => {
@@ -706,7 +706,7 @@ describe("workspace-tree dock pin (shell projection)", () => {
     expect(twin!.getAttribute("aria-label")).toBe("Resize workspace tree width");
     expect(twin!.getAttribute("aria-valuenow")).toBe("240");
     expect(twin!.getAttribute("tabindex")).toBe("0");
-    // The handlers are the app's (a real seam on the app side; app.test.tsx
+    // The handlers are the app's (a real seam on the app side; app-workbench.test.tsx
     // drives the actual drag). Here: the twin forwards the gestures.
     twin!.dispatchEvent({ type: "dblclick", currentTarget: twin } as unknown as Event);
     expect(h.resizeCounts.reset).toBe(1);

@@ -2,7 +2,7 @@
 // fresh snapshot ids on every open, the one-save / one-op serialization
 // slots (queue + drain), stale-reply drops, local refusals with zero wire
 // traffic, and the success re-read. Focus handoffs and the dialog render
-// ride the oracle in tests/dom-helper/app.test.tsx.
+// ride the oracle in tests/dom-helper/app-workbench.test.tsx.
 import { describe, it, expect, afterEach } from "bun:test";
 import { setChat } from "@extensions/webui/ui/session.ts";
 import {

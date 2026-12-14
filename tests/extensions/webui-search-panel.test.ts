@@ -1,6 +1,6 @@
 // The search atom's state transitions. The round-trip (searchLogs, the hit
 // reveal, the focus handoffs) needs the socket and the DOM and rides the
-// oracle in tests/dom-helper/app.test.tsx.
+// oracle in tests/dom-helper/app-logs.test.tsx.
 import { describe, it, expect, beforeEach } from "bun:test";
 import {
   searchAtom,

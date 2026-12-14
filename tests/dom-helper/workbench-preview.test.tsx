@@ -2,7 +2,7 @@
 // DOM tests for the preview-tab SHELL: what the strip RENDERS for the
 // preview state (workbench.tsx) and what the codec writes. The state
 // machine is pinned in tests/extensions/webui-workbench-state.test.ts; the
-// app wiring in app.test.tsx's preview section.
+// app wiring in app-files.test.tsx's preview section.
 
 import { describe, it, expect, afterEach } from "bun:test";
 import {

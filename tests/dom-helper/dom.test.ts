@@ -251,7 +251,7 @@ describe("dom-helper", () => {
     expect(frag.childNodes).toHaveLength(0);
   });
 
-  // Surface the app-wiring suite (app.test.tsx) added; the composer, the
+  // Surface the app-wiring suites (app-*.test.tsx) added; the composer, the
   // context-menu dismiss and the sidebar resize all lean on these.
   describe("form + style + document surface", () => {
     it("form-associated elements carry a form back-reference; requestSubmit submits it", () => {

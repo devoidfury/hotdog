@@ -1,6 +1,6 @@
 // The log window's pure merge/cursor rules. The paging SEAM itself (the
 // in-flight slot, scroll trigger, loadOlderLogs round-trip) needs the socket
-// and rides the oracle in tests/dom-helper/app.test.tsx.
+// and rides the oracle in tests/dom-helper/app-sidebar.test.tsx.
 import { describe, it, expect, beforeEach } from "bun:test";
 import { logsAtom, mergeLogRows, heldLogsCursor, applyLogsFrame, onOlderLogsPage } from "@extensions/webui/ui/sidebar/log-window.ts";
 import { pinnedIdsAtom } from "@extensions/webui/ui/sidebar/pins.ts";

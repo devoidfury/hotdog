@@ -1,4 +1,5 @@
 import type { SyntaxDef, SyntaxRun } from "./index.ts";
+import { endOfEscapedString } from "./clike.ts";
 
 /**
  * Env/dotenv tokenizer.
@@ -117,7 +118,7 @@ function readEnvValue(text: string, from: number): { end: number; type: string |
   const n = text.length;
   const c = text[from];
   if (c === undefined || c === "\n" || c === "\r") return { end: from, type: null };
-  if (c === '"' || c === "'") return { end: endOfString(text, from), type: "string" };
+  if (c === '"' || c === "'") return { end: endOfEscapedString(text, from), type: "string" };
 
   let j = from;
   let end = from;
@@ -131,21 +132,6 @@ function readEnvValue(text: string, from: number): { end: number; type: string |
   return end > from ? { end, type: "string" } : { end: j, type: null };
 }
 
-function endOfString(text: string, from: number): number {
-  const quote = text[from]!;
-  let j = from + 1;
-  while (j < text.length) {
-    const d = text[j]!;
-    if (d === "\\") {
-      j += 2;
-      continue;
-    }
-    if (d === "\n" || d === "\r") return j;
-    if (d === quote) return j + 1;
-    j++;
-  }
-  return text.length;
-}
 
 function endOfLine(text: string, from: number): number {
   let j = from;

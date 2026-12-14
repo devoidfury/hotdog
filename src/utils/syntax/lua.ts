@@ -1,4 +1,5 @@
 import type { SyntaxDef, SyntaxRun } from "./index.ts";
+import { endOfEscapedString, scanNumber, type NumberScanOptions } from "./clike.ts";
 
 /**
  * Lua tokenizer.
@@ -63,7 +64,7 @@ export function tokenizeLua(text: string): SyntaxRun[] {
       continue;
     }
     if (c === '"' || c === "'") {
-      const end = endOfString(text, i);
+      const end = endOfEscapedString(text, i);
       push("string", text.slice(i, end));
       i = end;
       setPrev("string");
@@ -79,7 +80,7 @@ export function tokenizeLua(text: string): SyntaxRun[] {
       }
     }
     if ((c === "+" || c === "-") && text[i + 1] !== undefined && /[0-9]/.test(text[i + 1]!)) {
-      const end = scanNumber(text, i);
+      const end = scanNumber(text, i, NUMBER_DIALECT);
       const word = text.slice(i, end);
       push(NUM_OK_RE.test(word) ? "number" : "default", word);
       i = end;
@@ -87,7 +88,7 @@ export function tokenizeLua(text: string): SyntaxRun[] {
       continue;
     }
     if (isNumberStart(c, text[i + 1])) {
-      const end = scanNumber(text, i);
+      const end = scanNumber(text, i, NUMBER_DIALECT);
       const word = text.slice(i, end);
       push(NUM_OK_RE.test(word) ? "number" : "default", word);
       i = end;
@@ -151,58 +152,7 @@ function longBracketEnd(text: string, from: number): number {
   return end === -1 ? text.length : end + closer.length;
 }
 
-function endOfString(text: string, from: number): number {
-  const quote = text[from]!;
-  let j = from + 1;
-  while (j < text.length) {
-    const d = text[j]!;
-    if (d === "\\") {
-      j += 2;
-      continue;
-    }
-    if (d === "\n" || d === "\r") return j;
-    if (d === quote) return j + 1;
-    j++;
-  }
-  return text.length;
-}
 
-function scanNumber(text: string, from: number): number {
-  const n = text.length;
-  let i = from;
-  if (text[i] === "+" || text[i] === "-") i++;
-  if (text[i] === "0" && /[xX]/.test(text[i + 1] ?? "")) {
-    i += 2;
-    while (i < n && /[0-9a-fA-F]/.test(text[i]!)) i++;
-    if (text[i] === ".") {
-      i++;
-      while (i < n && /[0-9a-fA-F]/.test(text[i]!)) i++;
-    }
-    if (text[i] === "p" || text[i] === "P") {
-      let j = i + 1;
-      if (text[j] === "+" || text[j] === "-") j++;
-      if (/[0-9]/.test(text[j] ?? "")) {
-        i = j;
-        while (i < n && /[0-9]/.test(text[i]!)) i++;
-      }
-    }
-    return i;
-  }
-  while (i < n && /[0-9]/.test(text[i]!)) i++;
-  if (text[i] === ".") {
-    i++;
-    while (i < n && /[0-9]/.test(text[i]!)) i++;
-  }
-  if (text[i] === "e" || text[i] === "E") {
-    let j = i + 1;
-    if (text[j] === "+" || text[j] === "-") j++;
-    if (/[0-9]/.test(text[j] ?? "")) {
-      i = j;
-      while (i < n && /[0-9]/.test(text[i]!)) i++;
-    }
-  }
-  return i;
-}
 
 function classifyIdent(text: string, word: string, after: number, prevFunction: boolean, dot: boolean): string {
   if (!dot) {
@@ -223,6 +173,13 @@ const skipWs = (text: string, from: number): number => {
 const isWs = (c: string | undefined): boolean => c === " " || c === "\t" || c === "\n" || c === "\r";
 const isNumberStart = (c: string, next: string | undefined): boolean =>
   /[0-9]/.test(c) || (c === "." && next !== undefined && /[0-9]/.test(next));
+
+const NUMBER_DIALECT: NumberScanOptions = {
+  sign: true,
+  prefixes: "xX",
+  hexFloat: { prefixes: "xX", dot: true, exponent: true },
+  dotAlways: true,
+};
 
 const NAME_START_RE = /[A-Za-z_]/;
 const NAME_RE = /[\w]/;

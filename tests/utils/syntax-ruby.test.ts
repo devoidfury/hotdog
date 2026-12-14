@@ -197,7 +197,7 @@ describe("tokenizeRuby structure", () => {
       run("default", "c"),
     ]);
     // An unterminated literal stops at the newline; a backslash before it
-    // splices the line (the c.ts endOfString).
+    // splices the line (the clike.ts endOfEscapedString).
     expect(significant(tokenizeRuby('"un\ntail'))).toEqual([run("string", '"un'), run("default", "tail")]);
     expect(significant(tokenizeRuby('"abc\\\ndef"'))).toEqual([run("string", '"abc\\\ndef"')]);
     expect(significant(tokenizeRuby(String.raw`'it\'s'`))).toEqual([run("string", String.raw`'it\'s'`)]);

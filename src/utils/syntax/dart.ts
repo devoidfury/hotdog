@@ -1,5 +1,5 @@
 import type { SyntaxDef, SyntaxRun } from "./index.ts";
-import { endOfAnnotation, endOfEscapedString, tokenizeClike } from "./clike.ts";
+import { endOfAnnotation, endOfEscapedString, tokenizeClike, type NumberScanOptions } from "./clike.ts";
 
 /**
  * Dart tokenizer over the shared clike scanner.
@@ -56,7 +56,7 @@ export function tokenizeDart(text: string): SyntaxRun[] {
       }
       return { type: "string", end: j };
     },
-    numbers: { start: isNumberStart, scan: scanNumber, valid: NUM_OK_RE },
+    numbers: { start: isNumberStart, dialect: NUMBER_DIALECT, valid: NUM_OK_RE },
     operators: { three: THREE_CHAR_OPS, two: TWO_CHAR_OPS, one: OPERATOR_RE },
     member: new Set([".", "?."]),
     keywords: {
@@ -89,29 +89,10 @@ const NUM_OK_RE = /^(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)$/;
 
 const isNumberStart = (c: string): boolean => /[0-9]/.test(c);
 
-function scanNumber(text: string, from: number): number {
-  const n = text.length;
-  let i = from;
-  if (text[i] === "0" && text[i + 1] === "x") {
-    i += 2;
-    while (i < n && /[0-9a-fA-F]/.test(text[i]!)) i++;
-    return i;
-  }
-  while (i < n && /[0-9]/.test(text[i]!)) i++;
-  if (text[i] === "." && /[0-9]/.test(text[i + 1] ?? "")) {
-    i++;
-    while (i < n && /[0-9]/.test(text[i]!)) i++;
-  }
-  if (text[i] === "e" || text[i] === "E") {
-    let j = i + 1;
-    if (text[j] === "+" || text[j] === "-") j++;
-    if (/[0-9]/.test(text[j] ?? "")) {
-      i = j;
-      while (i < n && /[0-9]/.test(text[i]!)) i++;
-    }
-  }
-  return i;
-}
+const NUMBER_DIALECT: NumberScanOptions = {
+  prefixes: "x",
+
+};
 
 /** Type keywords. */
 const PRIMITIVES: ReadonlySet<string> = new Set(["void"]);

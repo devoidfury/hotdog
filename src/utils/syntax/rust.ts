@@ -1,5 +1,5 @@
 import type { SyntaxDef, SyntaxRun } from "./index.ts";
-import { endOfBracketAttribute, endOfEscapedString, endOfNestedComment, tokenizeClike } from "./clike.ts";
+import { endOfBracketAttribute, endOfEscapedString, endOfNestedComment, tokenizeClike, type NumberScanOptions } from "./clike.ts";
 
 /**
  * Rust tokenizer over the shared clike scanner.
@@ -55,7 +55,7 @@ export function tokenizeRust(text: string): SyntaxRun[] {
       if (t[end] === "!" && t[end + 1] !== "=") return { type: "fn", end: end + 1 };
       return null;
     },
-    numbers: { start: isNumberStart, scan: scanNumber, valid: NUM_OK_RE },
+    numbers: { start: isNumberStart, dialect: NUMBER_DIALECT, valid: NUM_OK_RE },
     operators: { three: new Set(["..="]), two: TWO_CHAR_OPS, one: OPERATOR_RE },
     member: new Set(["."]),
     keywords: {
@@ -127,36 +127,19 @@ const TWO_CHAR_OPS = new Set(["..", "->", "=>", "::", "==", "!=", "<=", ">=", "&
 /** Numbers: radix forms, `_` separators, exponent floats, iN/uN/fN
  * suffixes. */
 const NUM_SUFFIX_RE = /^(?:[iu](?:8|16|32|64|128|size)|f(?:32|64))(?![\w])/;
+
+const NUMBER_DIALECT: NumberScanOptions = {
+  prefixes: "xXbBoO",
+  separators: "_",
+  dotLookahead: /[0-9_]/,
+  exponentLookahead: /[0-9_]/,
+  suffix: NUM_SUFFIX_RE,
+};
 const NUM_OK_RE =
   /^(?:0[xX][0-9a-fA-F](?:[0-9a-fA-F_]*[0-9a-fA-F])?|0[bB][01](?:[01_]*[01])?|0[oO][0-7](?:[0-7_]*[0-7])?|\d(?:[\d_]*\d)?)(?:\.\d(?:[\d_]*\d)?)?(?:[eE][+-]?\d(?:[\d_]*\d)?)?(?:(?:[iu](?:8|16|32|64|128|size)|f(?:32|64)))?$/;
 
 const isNumberStart = (c: string): boolean => /[0-9]/.test(c);
 
-function scanNumber(text: string, from: number): number {
-  const n = text.length;
-  let i = from;
-  if (text[i] === "0" && /[xXbBoO]/.test(text[i + 1] ?? "")) {
-    i += 2;
-    while (i < n && /[0-9a-fA-F_]/.test(text[i]!)) i++;
-  } else {
-    while (i < n && /[0-9_]/.test(text[i]!)) i++;
-    if (text[i] === "." && /[0-9_]/.test(text[i + 1] ?? "")) {
-      i++;
-      while (i < n && /[0-9_]/.test(text[i]!)) i++;
-    }
-    if (text[i] === "e" || text[i] === "E") {
-      let j = i + 1;
-      if (text[j] === "+" || text[j] === "-") j++;
-      if (/[0-9_]/.test(text[j] ?? "")) {
-        i = j;
-        while (i < n && /[0-9_]/.test(text[i]!)) i++;
-      }
-    }
-  }
-  const suffix = NUM_SUFFIX_RE.exec(text.slice(i));
-  if (suffix) i += suffix[0].length;
-  return i;
-}
 
 const PRIMITIVES: ReadonlySet<string> = new Set([
   "bool",

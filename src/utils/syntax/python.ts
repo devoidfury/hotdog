@@ -1,4 +1,5 @@
 import type { SyntaxDef, SyntaxRun } from "./index.ts";
+import { scanNumber, type NumberScanOptions } from "./clike.ts";
 
 /**
  * Python tokenizer.
@@ -91,7 +92,7 @@ export function tokenizePython(text: string): SyntaxRun[] {
       continue;
     }
     if (isNumberStart(c, text[i + 1])) {
-      const end = scanNumber(text, i);
+      const end = scanNumber(text, i, NUMBER_DIALECT);
       const word = text.slice(i, end);
       // `.5` right after a number (`1.2.3`) is a lookalike, not a literal.
       const lookalike = c === "." && prevType === "number";
@@ -174,33 +175,11 @@ function endOfString(text: string, from: number): number {
 const isNumberStart = (c: string, next: string | undefined): boolean =>
   /[0-9]/.test(c) || (c === "." && next !== undefined && /[0-9]/.test(next));
 
-/** End index just past a numeric literal (radix, separators, exponent,
- * imaginary suffix). Shape validation happens against NUM_OK_RE at the call
- * site, so `1.2.3` or `0x` degrade to default. */
-function scanNumber(text: string, from: number): number {
-  const n = text.length;
-  let i = from;
-  if (text[i] === "0" && /[xXoObB]/.test(text[i + 1] ?? "")) {
-    i += 2;
-    while (i < n && /[0-9a-fA-F_]/.test(text[i]!)) i++;
-    return i;
-  }
-  while (i < n && /[0-9_]/.test(text[i]!)) i++;
-  if (text[i] === "." && /[0-9]/.test(text[i + 1] ?? "")) {
-    i++;
-    while (i < n && /[0-9_]/.test(text[i]!)) i++;
-  }
-  if (text[i] === "e" || text[i] === "E") {
-    let j = i + 1;
-    if (text[j] === "+" || text[j] === "-") j++;
-    if (/[0-9]/.test(text[j] ?? "")) {
-      i = j;
-      while (i < n && /[0-9_]/.test(text[i]!)) i++;
-    }
-  }
-  if (text[i] === "j") i++;
-  return i;
-}
+const NUMBER_DIALECT: NumberScanOptions = {
+  prefixes: "xXoObB",
+  separators: "_",
+  tail: "j",
+};
 
 const IDENT_START_RE = /[A-Za-z_\u00a0-\uffff]/;
 const IDENT_RE = /[\w\u00a0-\uffff]/;

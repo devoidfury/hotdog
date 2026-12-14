@@ -56,7 +56,10 @@ export interface ClikeConfig {
   wordMarks?: (text: string, end: number) => number;
   numbers: {
     start: (c: string, next: string | undefined) => boolean;
-    scan: (text: string, at: number) => number;
+    /** Custom scan; defaults to the shared `scanNumber` over `dialect`. */
+    scan?: (text: string, at: number) => number;
+    /** Number dialect for the shared scanner (used when `scan` is absent). */
+    dialect?: NumberScanOptions;
     valid: RegExp;
     /** Leading-dot floats exist (`1.2.3` lookalike applies). */
     dotLed?: boolean;
@@ -289,6 +292,141 @@ export function endOfBracketAttribute(
   return text.length;
 }
 
+/**
+ * Number dialect for `scanNumber`: the places C-shaped number literals differ.
+ * Defaults describe a plain decimal float with no separator and no suffix.
+ */
+export interface NumberScanOptions {
+  /** Consume a leading `+`/`-` (lua, graphql). */
+  sign?: boolean;
+  /** Consume a leading `.` when a digit follows it (nix). */
+  leadingDot?: boolean;
+  /** Characters accepted after a leading `0` as a base prefix (e.g. `xXbBoO`). */
+  prefixes?: string;
+  /** Characters allowed inside digit runs, where the language separates digits (`_`). */
+  separators?: string;
+  /** Consume `.` after an integer run even with no digit after it (C family, go, sql, lua, graphql). */
+  dotAlways?: boolean;
+  /** Digit class required after `.`; default `[0-9]` (Java family also accepts a separator). */
+  dotLookahead?: RegExp;
+  /** Digit class required as the first exponent digit; default `[0-9]` (rust accepts `_`). */
+  exponentLookahead?: RegExp;
+  /** Base-prefixed floats: a `.`-fraction and/or a `p` exponent (lua, graphql, swift, zig). */
+  hexFloat?: {
+    prefixes: string;
+    dot?: boolean;
+    dotRequiresDigit?: boolean;
+    /** Digit class required after `.`; defaults to the radix digit class. */
+    dotLookahead?: RegExp;
+    exponent?: boolean;
+  };
+  /** Per-radix digit class for a base-prefixed run (zig splits octal/binary). */
+  baseDigits?: (radix: string) => RegExp;
+  /** Suffix consumed when the run stops at `i` (`[uUlL]`, sized suffixes). */
+  suffix?: RegExp;
+  /** Suffix after a BASE-prefixed run; defaults to `suffix`, `false` = none (early-return dialects). */
+  baseSuffix?: RegExp | false;
+  /** Single trailing letter consumed after a decimal run (`n`/`j`). */
+  tail?: string;
+  /** Single trailing letter consumed after a BASE-prefixed run (`n` for bigint). */
+  baseTail?: string;
+}
+
+const DIGIT_RE = /[0-9]/;
+const HEX_DIGIT_RE = /[0-9a-fA-F]/;
+/** Options for callers that pass none; one object so the cache stays warm. */
+const DEFAULT_NUMBER_SCAN: NumberScanOptions = {};
+const COMPILED_NUMBER_SCANS = new WeakMap<NumberScanOptions, { digit: RegExp; hex: RegExp }>();
+
+function compileNumberScan(opts: NumberScanOptions): { digit: RegExp; hex: RegExp } {
+  const cached = COMPILED_NUMBER_SCANS.get(opts);
+  if (cached !== undefined) return cached;
+  const seps = opts.separators ?? "";
+  const compiled = {
+    digit: seps === "" ? DIGIT_RE : new RegExp(`[0-9${seps}]`),
+    hex: seps === "" ? HEX_DIGIT_RE : new RegExp(`[0-9a-fA-F${seps}]`),
+  };
+  COMPILED_NUMBER_SCANS.set(opts, compiled);
+  return compiled;
+}
+
+/** Consume `re` at exactly `at` (a match deeper in the text is not a suffix). */
+function consumeSuffix(re: RegExp, text: string, at: number): number {
+  const match = re.exec(text.slice(at));
+  return match !== null && match.index === 0 ? at + match[0].length : at;
+}
+
+/** Accumulate an `e`/`E` exponent; `at` stays put when the shape does not hold. */
+function scanExponent(text: string, at: number, digit: RegExp, lookahead: RegExp = DIGIT_RE): number {
+  let i = at;
+  if (text[i] === "e" || text[i] === "E") {
+    let j = i + 1;
+    if (text[j] === "+" || text[j] === "-") j++;
+    if (lookahead.test(text[j] ?? "")) {
+      i = j;
+      while (i < text.length && digit.test(text[i]!)) i++;
+    }
+  }
+  return i;
+}
+
+/**
+ * One number literal from `from` to its end (or `from` when nothing holds).
+ * The dialect supplies the language's prefixes, separators, floats and suffix;
+ * every C-shaped tokenizer reaches it, so a fix lands in one place.
+ */
+export function scanNumber(text: string, from: number, opts: NumberScanOptions = DEFAULT_NUMBER_SCAN): number {
+  const n = text.length;
+  let i = from;
+  const { digit, hex } = compileNumberScan(opts);
+
+  if (opts.sign === true && (text[i] === "+" || text[i] === "-")) i++;
+
+  if (opts.leadingDot === true && text[i] === "." && digit.test(text[i + 1] ?? "")) {
+    i++;
+    while (i < n && digit.test(text[i]!)) i++;
+    return scanExponent(text, i, digit, opts.exponentLookahead);
+  }
+
+  const radix = text[i] === "0" ? text[i + 1] ?? "" : "";
+  if (radix !== "" && opts.prefixes !== undefined && opts.prefixes.includes(radix)) {
+    const base = opts.baseDigits !== undefined ? opts.baseDigits(radix) : hex;
+    i += 2;
+    while (i < n && base.test(text[i]!)) i++;
+    const float = opts.hexFloat;
+    if (float !== undefined && float.prefixes.includes(radix)) {
+      if (float.dot === true && text[i] === "." &&
+          (float.dotRequiresDigit !== true || (float.dotLookahead ?? base).test(text[i + 1] ?? ""))) {
+        i++;
+        while (i < n && base.test(text[i]!)) i++;
+      }
+      if (float.exponent === true && (text[i] === "p" || text[i] === "P")) {
+        let j = i + 1;
+        if (text[j] === "+" || text[j] === "-") j++;
+        if (DIGIT_RE.test(text[j] ?? "")) {
+          i = j;
+          while (i < n && digit.test(text[i]!)) i++;
+        }
+      }
+      return i;
+    }
+    if (opts.baseTail !== undefined && text[i] === opts.baseTail) i++;
+    const baseSuffix = opts.baseSuffix === undefined ? opts.suffix : opts.baseSuffix === false ? undefined : opts.baseSuffix;
+    if (baseSuffix !== undefined) i = consumeSuffix(baseSuffix, text, i);
+    return i;
+  }
+
+  while (i < n && digit.test(text[i]!)) i++;
+  if (text[i] === "." && (opts.dotAlways === true || (opts.dotLookahead ?? DIGIT_RE).test(text[i + 1] ?? ""))) {
+    i++;
+    while (i < n && digit.test(text[i]!)) i++;
+  }
+  i = scanExponent(text, i, digit, opts.exponentLookahead);
+  if (opts.tail !== undefined && text[i] === opts.tail) i++;
+  if (opts.suffix !== undefined) i = consumeSuffix(opts.suffix, text, i);
+  return i;
+}
+
 /** Scan `text` under `cfg`. */
 export function tokenizeClike(text: string, cfg: ClikeConfig): SyntaxRun[] {
   const runs: SyntaxRun[] = [];
@@ -445,7 +583,9 @@ export function tokenizeClike(text: string, cfg: ClikeConfig): SyntaxRun[] {
     }
 
     if (cfg.numbers.start(c, text[i + 1])) {
-      const end = cfg.numbers.scan(text, i);
+      const end = cfg.numbers.scan !== undefined
+        ? cfg.numbers.scan(text, i)
+        : scanNumber(text, i, cfg.numbers.dialect);
       const word = text.slice(i, end);
       const lookalike = cfg.numbers.dotLed === true && c === "." && prevType === "number";
       const type = !lookalike && cfg.numbers.valid.test(word) ? "number" : "default";

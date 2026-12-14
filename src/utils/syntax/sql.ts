@@ -1,4 +1,5 @@
 import type { SyntaxDef, SyntaxRun } from "./index.ts";
+import { scanNumber, type NumberScanOptions } from "./clike.ts";
 
 /**
  * SQL tokenizer.
@@ -92,7 +93,7 @@ export function tokenizeSql(text: string): SyntaxRun[] {
       continue;
     }
     if (isNumberStart(c, text[i + 1])) {
-      const end = scanNumber(text, i);
+      const end = scanNumber(text, i, NUMBER_DIALECT);
       const word = text.slice(i, end);
       push(NUM_OK_RE.test(word) ? "number" : "default", word);
       i = end;
@@ -146,24 +147,9 @@ const NUM_OK_RE = /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const isNumberStart = (c: string, next: string | undefined): boolean =>
   /[0-9]/.test(c) || (c === "." && next !== undefined && /[0-9]/.test(next));
 
-function scanNumber(text: string, from: number): number {
-  const n = text.length;
-  let i = from;
-  while (i < n && /[0-9]/.test(text[i]!)) i++;
-  if (text[i] === ".") {
-    i++;
-    while (i < n && /[0-9]/.test(text[i]!)) i++;
-  }
-  if (text[i] === "e" || text[i] === "E") {
-    let j = i + 1;
-    if (text[j] === "+" || text[j] === "-") j++;
-    if (/[0-9]/.test(text[j] ?? "")) {
-      i = j;
-      while (i < n && /[0-9]/.test(text[i]!)) i++;
-    }
-  }
-  return i;
-}
+const NUMBER_DIALECT: NumberScanOptions = {
+  dotAlways: true,
+};
 
 /** Curated closed superset: the shared SQL words every major dialect
  * speaks (queries, DML, DDL, transactions, CASE..END). Data type names

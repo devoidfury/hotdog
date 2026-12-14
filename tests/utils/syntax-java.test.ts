@@ -231,7 +231,7 @@ describe("tokenizeJava structure", () => {
       run("default", "tail"),
     ]);
     // A backslash before the newline splices the line and the scan carries
-    // on to the closer (the c.ts endOfString).
+    // on to the closer (the shared endOfEscapedString).
     expect(significant(tokenizeJava('"abc\\\ndef"'))).toEqual([run("string", '"abc\\\ndef"')]);
     // Not a char literal: the shape fails and the quote rides default
     // (`'` is never a lifetime here -- java has none). The common typo

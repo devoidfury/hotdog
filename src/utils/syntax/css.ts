@@ -1,4 +1,5 @@
 import type { SyntaxDef, SyntaxRun } from "./index.ts";
+import { endOfEscapedString } from "./clike.ts";
 
 /**
  * CSS tokenizer.
@@ -70,8 +71,8 @@ export function tokenizeCssWith(text: string, sass: boolean): SyntaxRun[] {
       continue;
     }
     if (c === '"' || c === "'") {
-      push("string", text.slice(i, endOfString(text, i)));
-      i = endOfString(text, i);
+      push("string", text.slice(i, endOfEscapedString(text, i)));
+      i = endOfEscapedString(text, i);
       continue;
     }
     if (stmtStart && "{};,/@!".includes(c) === false) {
@@ -197,24 +198,6 @@ const startsNumber = (c: string, next: string | undefined, after: string | undef
   (c === "." && next !== undefined && /[0-9]/.test(next)) ||
   ((c === "-" || c === "+") && (/[0-9]/.test(next ?? "") || (next === "." && /[0-9]/.test(after ?? ""))));
 
-/** End index just past the string opened at `from` (quotes included). An
- * unterminated string stops before an unescaped newline, like CSS. */
-function endOfString(text: string, from: number): number {
-  const quote = text[from]!;
-  let j = from + 1;
-  while (j < text.length) {
-    const d = text[j]!;
-    if (d === "\\") {
-      j += 2;
-      continue;
-    }
-    if (d === "\n" || d === "\r") return j;
-    if (d === quote) return j + 1;
-    j++;
-  }
-  return text.length;
-}
-
 /** End of a selector run: ident chars plus bracketed/parenthesized groups
  * (quote-aware) until whitespace or structural punctuation. */
 function consumeSelector(text: string, from: number, sass: boolean): number {
@@ -235,7 +218,7 @@ function consumeSelector(text: string, from: number, sass: boolean): number {
       continue;
     }
     if (d === '"' || d === "'") {
-      i = endOfString(text, i);
+      i = endOfEscapedString(text, i);
       continue;
     }
     if (d === "/" && (text[i + 1] === "*" || text[i + 1] === "/")) break; // a comment ends the run
@@ -252,7 +235,7 @@ function consumeBracket(text: string, from: number, open: string, close: string)
   for (; i < n; i++) {
     const d = text[i]!;
     if (d === '"' || d === "'") {
-      i = endOfString(text, i) - 1;
+      i = endOfEscapedString(text, i) - 1;
       continue;
     }
     if (d === open) depth++;
@@ -278,7 +261,7 @@ function blockComesFirst(text: string, from: number, sass: boolean): boolean {
       continue;
     }
     if (d === '"' || d === "'") {
-      i = endOfString(text, i);
+      i = endOfEscapedString(text, i);
       continue;
     }
     if (d === "/") {
@@ -315,8 +298,8 @@ function pushGroupRuns(chunk: string, push: (type: string, text: string) => void
       push("default", chunk.slice(i, j));
       i = j;
     } else if (c === '"' || c === "'") {
-      push("string", chunk.slice(i, endOfString(chunk, i)));
-      i = endOfString(chunk, i);
+      push("string", chunk.slice(i, endOfEscapedString(chunk, i)));
+      i = endOfEscapedString(chunk, i);
     } else if (c === "(" || c === ")") {
       push("operator", c);
       i++;

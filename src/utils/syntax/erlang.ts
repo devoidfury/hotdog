@@ -1,4 +1,5 @@
 import type { SyntaxDef, SyntaxRun } from "./index.ts";
+import { endOfEscapedString } from "./clike.ts";
 
 /**
  * Erlang tokenizer.
@@ -13,7 +14,7 @@ import type { SyntaxDef, SyntaxRun } from "./index.ts";
  * honest shape, documented). Comments: `%` to EOL anywhere (the `%%`/`%%%`
  * doc style rides the same arm); there are NO block comments (pin the C
  * opener sequence as operator singles). "string" is double-quoted (the
- * charlist, c.ts endOfString: escapes honored, unterminated stops at the
+ * charlist, clike.ts endOfEscapedString: escapes honored, unterminated stops at the
  * newline, a backslash before it splices) and single-quoted atoms --
  * `'foo'`, `'Foo'`, `'with spaces'` -- take the ordinary string scan, so
  * the invisible char/atom distinction (an unquoted `'a'` is BOTH a 97-char
@@ -119,7 +120,7 @@ export function tokenizeErlang(text: string): SyntaxRun[] {
     if (c === '"' || c === "'") {
       // Double-quoted strings and single-quoted atoms share the ordinary
       // scan: content is bytes to display, the char/atom split is not.
-      const end = endOfString(text, i);
+      const end = endOfEscapedString(text, i);
       push("string", text.slice(i, end));
       i = end;
       setPrev("string");
@@ -221,21 +222,6 @@ const skipWs = (text: string, from: number): number => {
  * closer or end of input (the c.ts family). No interpolation exists in
  * this language's plain strings (OTP 28's `~s` sigils are another feature,
  * unarmed), so `~p~n` and `#{` inside a string are bytes, pinned. */
-function endOfString(text: string, from: number): number {
-  const quote = text[from]!;
-  let j = from + 1;
-  while (j < text.length) {
-    const d = text[j]!;
-    if (d === "\\") {
-      j += 2;
-      continue;
-    }
-    if (d === "\n" || d === "\r") return j;
-    if (d === quote) return j + 1;
-    j++;
-  }
-  return text.length;
-}
 
 /** Code point literal `$x`: one character or one escape glued to the `$`
  * -- the named `\n`/`\t`/`\e`/`\d`/`\s`... family, the 1-3 digit octal
@@ -378,6 +364,8 @@ function numOk(word: string): boolean {
 
 const isNumberStart = (c: string): boolean => /[0-9]/.test(c);
 
+/** Erlang's numeric grammar is its own: a `Base#Digits` integer, a `.`-fraction
+ *  and a `#e` exponent share no shape with the C family's scanner. */
 function scanNumber(text: string, from: number): number {
   const n = text.length;
   let i = from;

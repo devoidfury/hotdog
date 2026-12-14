@@ -1,4 +1,5 @@
 import type { SyntaxDef, SyntaxRun } from "./index.ts";
+import { endOfEscapedString } from "./clike.ts";
 
 /**
  * Protocol Buffers tokenizer (the proto IDL: `.proto` files, proto2,
@@ -10,7 +11,7 @@ import type { SyntaxDef, SyntaxRun } from "./index.ts";
  * quote forms with C-style escapes riding the generic backslash skip, an
  * unterminated literal stopping at the newline and a backslash before it
  * splicing (the spec: a raw newline inside a literal is malformed, so the
- * c.ts endOfString fits); "keyword"/"type"/"boolean"/"number"/"fn" and
+ * clike.ts endOfEscapedString fits); "keyword"/"type"/"boolean"/"number"/"fn" and
  * the Capitalized-typedef heuristic with the member-position refusal
  * after `.` (`google.protobuf.Timestamp` splits at the dots and every
  * reading but the call peek is refused, the c.ts ruling) -- narrowed for
@@ -93,7 +94,7 @@ export function tokenizeProtobuf(text: string): SyntaxRun[] {
       continue;
     }
     if (c === '"' || c === "'") {
-      const end = endOfString(text, i);
+      const end = endOfEscapedString(text, i);
       push("string", text.slice(i, end));
       i = end;
       dot = false;
@@ -169,21 +170,6 @@ const DECL_KW = new Set(["message", "enum", "service", "extend"]);
  * escapes ride the backslash skip, an unterminated literal stops before
  * an unescaped newline (raw newlines are malformed here), and a backslash
  * before that newline splices the line (the c.ts family). */
-function endOfString(text: string, from: number): number {
-  const quote = text[from]!;
-  let j = from + 1;
-  while (j < text.length) {
-    const d = text[j]!;
-    if (d === "\\") {
-      j += 2;
-      continue;
-    }
-    if (d === "\n" || d === "\r") return j;
-    if (d === quote) return j + 1;
-    j++;
-  }
-  return text.length;
-}
 
 const IDENT_START_RE = /[A-Za-z_]/; // ASCII per the spec (the pinned tightening vs c.ts)
 const IDENT_RE = /[A-Za-z0-9_]/;

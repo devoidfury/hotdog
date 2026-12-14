@@ -1,4 +1,5 @@
 import type { SyntaxDef, SyntaxRun } from "./index.ts";
+import { endOfEscapedString } from "./clike.ts";
 
 /**
  * CMake tokenizer.
@@ -39,7 +40,7 @@ import type { SyntaxDef, SyntaxRun } from "./index.ts";
  * a reference in this language (the pin that separates the house from
  * dockerfile.ts). "string" is the double-quoted form with escapes
  * honored (unterminated stops at the newline, a backslash before it
- * splices past, the c.ts endOfString) and `${...}` holes riding inside
+ * splices past, the clike.ts endOfEscapedString) and `${...}` holes riding inside
  * the run (the rust/dart ruling -- the holes are not parsed); and the
  * bracket argument `[=[...]=]` (any number of `=` marks, the closer the
  * matching `]...]=]`) is one raw string across any number of lines with
@@ -98,7 +99,7 @@ export function tokenizeCmake(text: string): SyntaxRun[] {
       continue;
     }
     if (c === '"') {
-      const end = endOfString(text, i);
+      const end = endOfEscapedString(text, i);
       push("string", text.slice(i, end));
       i = end;
       continue;
@@ -204,22 +205,7 @@ function endOfVariable(text: string, from: number): number {
 
 /** Quoted argument: escapes honored (a backslash before the newline
  * splices past it), unterminated stops before the newline, `${...}`
- * holes ride the run (the c.ts endOfString verbatim). */
-function endOfString(text: string, from: number): number {
-  const quote = text[from]!;
-  let j = from + 1;
-  while (j < text.length) {
-    const d = text[j]!;
-    if (d === "\\") {
-      j += 2;
-      continue;
-    }
-    if (d === "\n" || d === "\r") return j;
-    if (d === quote) return j + 1;
-    j++;
-  }
-  return text.length;
-}
+ * holes ride the run (the clike.ts endOfEscapedString verbatim). */
 
 /** The word alphabet: the unquoted-argument characters plus the colon
  * (so `foo::bar` is one run) and the high unicode range the house

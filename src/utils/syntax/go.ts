@@ -1,5 +1,5 @@
 import type { SyntaxDef, SyntaxRun } from "./index.ts";
-import { endOfEscapedString, tokenizeClike } from "./clike.ts";
+import { endOfEscapedString, tokenizeClike, type NumberScanOptions } from "./clike.ts";
 
 /**
  * Go tokenizer over the shared clike scanner.
@@ -31,7 +31,7 @@ export function tokenizeGo(text: string): SyntaxRun[] {
       { type: "string", scan: (t, i) => (t[i] === '"' || t[i] === "'" ? endOfEscapedString(t, i) : -1) },
     ],
     ident: { start: IDENT_START_RE, rest: IDENT_RE },
-    numbers: { start: isNumberStart, scan: scanNumber, valid: NUM_OK_RE, dotLed: true },
+    numbers: { start: isNumberStart, dialect: NUMBER_DIALECT, valid: NUM_OK_RE, dotLed: true },
     operators: { two: TWO_CHAR_OPS, one: OPERATOR_RE },
     member: new Set(["."]),
     keywords: {
@@ -57,29 +57,10 @@ const NUM_OK_RE = /^(?:0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|(?:\d+(?:\.\d*)?
 const isNumberStart = (c: string, next: string | undefined): boolean =>
   /[0-9]/.test(c) || (c === "." && next !== undefined && /[0-9]/.test(next));
 
-function scanNumber(text: string, from: number): number {
-  const n = text.length;
-  let i = from;
-  if (text[i] === "0" && /[xXbBoO]/.test(text[i + 1] ?? "")) {
-    i += 2;
-    while (i < n && /[0-9a-fA-F]/.test(text[i]!)) i++;
-    return i;
-  }
-  while (i < n && /[0-9]/.test(text[i]!)) i++;
-  if (text[i] === ".") {
-    i++;
-    while (i < n && /[0-9]/.test(text[i]!)) i++;
-  }
-  if (text[i] === "e" || text[i] === "E") {
-    let j = i + 1;
-    if (text[j] === "+" || text[j] === "-") j++;
-    if (/[0-9]/.test(text[j] ?? "")) {
-      i = j;
-      while (i < n && /[0-9]/.test(text[i]!)) i++;
-    }
-  }
-  return i;
-}
+const NUMBER_DIALECT: NumberScanOptions = {
+  prefixes: "xXbBoO",
+  dotAlways: true
+};
 
 /** Predeclared types. */
 const PRIMITIVES: ReadonlySet<string> = new Set([

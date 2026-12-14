@@ -174,7 +174,7 @@ describe("tokenizeCs structure", () => {
     expect(significant(tokenizeCs('$"a {x} b'))).toEqual([run("string", '$"a {x} b')]);
     // An unterminated interpreted literal stops at the newline.
     expect(significant(tokenizeCs('"un\ntail'))).toEqual([run("string", '"un'), run("default", "tail")]);
-    // A backslash before the newline splices the line (the c.ts endOfString).
+    // A backslash before the newline splices the line (the shared endOfEscapedString).
     expect(significant(tokenizeCs('"abc\\\ndef"'))).toEqual([run("string", '"abc\\\ndef"')]);
     // A lone `$` is not a prefix and rides default (java's cursed
     // identifier char is not one here).

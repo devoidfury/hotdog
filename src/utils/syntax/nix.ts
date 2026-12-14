@@ -1,4 +1,5 @@
 import type { SyntaxDef, SyntaxRun } from "./index.ts";
+import { scanNumber, type NumberScanOptions } from "./clike.ts";
 
 /**
  * Nix tokenizer (the Nix expression language: `.nix`, flake.nix and
@@ -148,7 +149,7 @@ export function tokenizeNix(text: string): SyntaxRun[] {
         continue;
       }
       if (/[0-9]/.test(text[i + 1] ?? "")) {
-        const end = scanNumber(text, i); // .27e13: the manual's own leading-dot float
+        const end = scanNumber(text, i, NUMBER_DIALECT); // .27e13: the manual's own leading-dot float
         push("number", text.slice(i, end));
         i = end;
         continue;
@@ -181,7 +182,7 @@ export function tokenizeNix(text: string): SyntaxRun[] {
       continue;
     }
     if (/[0-9]/.test(c)) {
-      const end = scanNumber(text, i);
+      const end = scanNumber(text, i, NUMBER_DIALECT);
       push("number", text.slice(i, end)); // the scan's shape is closed: always valid
       i = end;
       continue;
@@ -334,39 +335,12 @@ const KEYWORDS: ReadonlySet<string> = new Set([
   "with",
 ]);
 
-/** The numeric dialect: decimal integers and floats (the manual's
- * `.27e13` included), an optional exponent. The scan is closed -- the dot
- * is consumed only before digits, the exponent only before digits -- so
- * `1_0` splits at the underscore (number plus word) and `0x1f` is number
- * plus word (there is NO hex, NO octal form, NO suffixes). */
-function scanNumber(text: string, from: number): number {
-  const n = text.length;
-  let i = from;
-  if (text[i] === ".") {
-    i++;
-    while (i < n && text[i]! >= "0" && text[i]! <= "9") i++;
-    return scanExponent(text, i);
-  }
-  while (i < n && text[i]! >= "0" && text[i]! <= "9") i++;
-  if (text[i] === "." && text[i + 1]! >= "0" && text[i + 1]! <= "9") {
-    i++;
-    while (i < n && text[i]! >= "0" && text[i]! <= "9") i++;
-  }
-  return scanExponent(text, i);
-}
+/** Decimal integers and floats (the manual's `.27e13` included), an optional
+ * exponent: no hex, octal, or suffixes, and `1_0` splits at the underscore. */
+const NUMBER_DIALECT: NumberScanOptions = {
+  leadingDot: true,
+};
 
-function scanExponent(text: string, from: number): number {
-  let i = from;
-  if (text[i] === "e" || text[i] === "E") {
-    let j = i + 1;
-    if (text[j] === "+" || text[j] === "-") j++;
-    if (text[j]! >= "0" && text[j]! <= "9") {
-      i = j;
-      while (i < text.length && text[i]! >= "0" && text[i]! <= "9") i++;
-    }
-  }
-  return i;
-}
 
 /** The registry entry for this lang (assembly list: index.ts). `.nix` is
  * the one extension; no basenames (flake.nix, default.nix and shell.nix

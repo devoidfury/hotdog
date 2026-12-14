@@ -1,4 +1,5 @@
 import type { SyntaxDef, SyntaxRun } from "./index.ts";
+import { endOfEscapedString, scanNumber, type NumberScanOptions } from "./clike.ts";
 
 /**
  * HCL tokenizer (native syntax: Terraform's `.tf`/`.tfvars` and the
@@ -118,7 +119,7 @@ export function tokenizeHcl(text: string): SyntaxRun[] {
       continue;
     }
     if (c === '"') {
-      const end = endOfString(text, i);
+      const end = endOfEscapedString(text, i);
       push("string", text.slice(i, end));
       i = end;
       continue;
@@ -141,7 +142,7 @@ export function tokenizeHcl(text: string): SyntaxRun[] {
       continue;
     }
     if (isNumberStart(c)) {
-      const end = scanNumber(text, i);
+      const end = scanNumber(text, i, NUMBER_DIALECT);
       push("number", text.slice(i, end)); // the scan's shape is closed (decimal-only): always valid
       i = end;
       continue;
@@ -205,21 +206,6 @@ function peekAssign(text: string, from: number): boolean {
  * `%{...}` directives ride the run (the rust ruling), so a quote inside a
  * hole closes the literal: `"${join(", ", x)}"` ends early and the tail
  * re-reads as junk, the documented cost of not parsing holes. */
-function endOfString(text: string, from: number): number {
-  const quote = text[from]!;
-  let j = from + 1;
-  while (j < text.length) {
-    const d = text[j]!;
-    if (d === "\\") {
-      j += 2;
-      continue;
-    }
-    if (d === "\n" || d === "\r") return j;
-    if (d === quote) return j + 1;
-    j++;
-  }
-  return text.length;
-}
 
 /** Heredoc from `<<` (ruby.ts's scan adjusted for this language): the
  * optional `-` marker, then the identifier label GLUED (dashes allowed by
@@ -281,33 +267,14 @@ const OPERATOR_RE = /[{}()[\],.?:+\-*/<>=!&|%]/;
  * arm is two singles), no `..`, no `::`. */
 const TWO_CHAR_OPS = new Set(["==", "!=", "<=", ">=", "&&", "||", "=>"]);
 
-/** The numeric dialect: decimal-only (the spec's grammar) -- digits, an
- * optional `.digits` fraction, an optional exponent with sign. NO hex,
- * octal, binary, underscore separators, suffixes, or leading-dot floats;
- * the scan never produces a shape needing validation, so `1_0` splits at
- * the underscore (number plus word) instead of distrusting a run. */
+/** Decimal-only (the spec's grammar): digits, an optional `.digits`
+ * fraction and exponent, with no hex, separators, suffixes, or leading dot. */
+const NUMBER_DIALECT: NumberScanOptions = {};
+
 function isNumberStart(c: string): boolean {
   return c >= "0" && c <= "9";
 }
 
-function scanNumber(text: string, from: number): number {
-  const n = text.length;
-  let i = from;
-  while (i < n && text[i]! >= "0" && text[i]! <= "9") i++;
-  if (text[i] === "." && text[i + 1]! >= "0" && text[i + 1]! <= "9") {
-    i++;
-    while (i < n && text[i]! >= "0" && text[i]! <= "9") i++;
-  }
-  if (text[i] === "e" || text[i] === "E") {
-    let j = i + 1;
-    if (text[j] === "+" || text[j] === "-") j++;
-    if (text[j]! >= "0" && text[j]! <= "9") {
-      i = j;
-      while (i < n && text[i]! >= "0" && text[i]! <= "9") i++;
-    }
-  }
-  return i;
-}
 
 /** The registry entry for this lang (assembly list: index.ts). `.tf` and
  * `.tfvars` are the Terraform spellings, `.hcl` the native syntax; no

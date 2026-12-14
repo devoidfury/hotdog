@@ -1,4 +1,5 @@
 import type { SyntaxDef, SyntaxRun } from "./index.ts";
+import { endOfEscapedString, scanNumber, type NumberScanOptions } from "./clike.ts";
 
 /**
  * JavaScript tokenizer (also the shared scanning core: typescript.ts layers
@@ -129,7 +130,7 @@ export function tokenizeWith(text: string, cfg: JsScannerConfig): SyntaxRun[] {
       continue;
     }
     if (c === '"' || c === "'") {
-      const end = endOfString(text, i);
+      const end = endOfEscapedString(text, i);
       push("string", text.slice(i, end));
       i = end;
       setPrev("string", '"');
@@ -161,7 +162,7 @@ export function tokenizeWith(text: string, cfg: JsScannerConfig): SyntaxRun[] {
       continue;
     }
     if (isNumberStart(c, text[i + 1])) {
-      const end = scanNumber(text, i);
+      const end = scanNumber(text, i, NUMBER_DIALECT);
       const word = text.slice(i, end);
       // `.5` after a number (`1.2.3`) is a lookalike, not a literal: the
       // json.ts distrust rule, applied to the trailing fragment.
@@ -283,24 +284,6 @@ const IDENT_RE = /[\w$\u00a0-\uffff]/;
 const OPERATOR_RE = /[{}()[\];,.:?+\-*/%&|^!~=<>]/;
 const NUM_OK_RE = /^(?:0[xX][0-9a-fA-F][0-9a-fA-F_]*n?|0[bB][01][01_]*n?|0[oO][0-7][0-7_]*n?|(?:\d[\d_]*(?:\.\d[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?n?)$/;
 
-/** End index just past the string opened at `from` (quotes included). An
- * unterminated string stops before an unescaped newline, like CSS. */
-function endOfString(text: string, from: number): number {
-  const quote = text[from]!;
-  let j = from + 1;
-  while (j < text.length) {
-    const d = text[j]!;
-    if (d === "\\") {
-      j += 2;
-      continue;
-    }
-    if (d === "\n" || d === "\r") return j;
-    if (d === quote) return j + 1;
-    j++;
-  }
-  return text.length;
-}
-
 /** End index just past the template opened at `from`, walking `${…}`
  * interpolations (nested braces and strings tracked). Unterminated means
  * end of input. */
@@ -324,7 +307,7 @@ function scanTemplate(text: string, from: number): number {
           continue;
         }
         if (e === '"' || e === "'") {
-          j = endOfString(text, j) - 1;
+          j = endOfEscapedString(text, j) - 1;
           continue;
         }
         if (e === "{") depth++;
@@ -380,34 +363,12 @@ function scanRegex(text: string, from: number): number {
 const isNumberStart = (c: string, next: string | undefined): boolean =>
   /[0-9]/.test(c) || (c === "." && next !== undefined && /[0-9]/.test(next));
 
-/** End index just past a numeric literal (radix, separators, exponent,
- * BigInt suffix). Shape validation happens against NUM_OK_RE at the call
- * site, so `1.2.3` or `1_a` degrade to default. */
-function scanNumber(text: string, from: number): number {
-  const n = text.length;
-  let i = from;
-  if (text[i] === "0" && /[xXbBoO]/.test(text[i + 1] ?? "")) {
-    i += 2;
-    while (i < n && /[0-9a-fA-F_]/.test(text[i]!)) i++;
-    if (text[i] === "n") i++;
-    return i;
-  }
-  while (i < n && /[0-9_]/.test(text[i]!)) i++;
-  if (text[i] === "." && /[0-9]/.test(text[i + 1] ?? "")) {
-    i++;
-    while (i < n && /[0-9_]/.test(text[i]!)) i++;
-  }
-  if (text[i] === "e" || text[i] === "E") {
-    let j = i + 1;
-    if (text[j] === "+" || text[j] === "-") j++;
-    if (/[0-9]/.test(text[j] ?? "")) {
-      i = j;
-      while (i < n && /[0-9_]/.test(text[i]!)) i++;
-    }
-  }
-  if (text[i] === "n") i++;
-  return i;
-}
+const NUMBER_DIALECT: NumberScanOptions = {
+  prefixes: "xXbBoO",
+  separators: "_",
+  tail: "n",
+  baseTail: "n",
+};
 
 /** Reserved words: always "keyword". Contextual words (let, async, get,
  * of, as, ...) live in JS_CONTEXTUAL so object keys like `{ from: x }`

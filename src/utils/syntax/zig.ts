@@ -1,5 +1,5 @@
 import type { SyntaxDef, SyntaxRun } from "./index.ts";
-import { endOfEscapedString, tokenizeClike } from "./clike.ts";
+import { endOfEscapedString, tokenizeClike, type NumberScanOptions } from "./clike.ts";
 
 /**
  * Zig tokenizer over the shared clike scanner.
@@ -33,7 +33,7 @@ export function tokenizeZig(text: string): SyntaxRun[] {
     lineComments: ["//"],
     literals: [{ type: "string", scan: (t, i) => (t[i] === '"' || t[i] === "'" ? endOfEscapedString(t, i) : -1) }],
     ident: { start: IDENT_START_RE, rest: IDENT_RE },
-    numbers: { start: isNumberStart, scan: scanNumber, valid: NUM_OK_RE },
+    numbers: { start: isNumberStart, dialect: NUMBER_DIALECT, valid: NUM_OK_RE },
     operators: { four: FOUR_CHAR_OPS, three: THREE_CHAR_OPS, two: TWO_CHAR_OPS, one: OPERATOR_RE },
     member: new Set([".", ".*"]),
     keywords: {
@@ -99,47 +99,13 @@ const NUM_OK_RE =
 
 const isNumberStart = (c: string): boolean => /[0-9]/.test(c);
 
-function scanNumber(text: string, from: number): number {
-  const n = text.length;
-  let i = from;
-  if (text[i] === "0" && /[xXoObB]/.test(text[i + 1] ?? "")) {
-    const radix = text[i + 1]!;
-    i += 2;
-    if (radix === "x" || radix === "X") {
-      while (i < n && /[0-9a-fA-F_]/.test(text[i]!)) i++;
-      if (text[i] === "." && /[0-9a-fA-F]/.test(text[i + 1] ?? "")) {
-        i++;
-        while (i < n && /[0-9a-fA-F_]/.test(text[i]!)) i++;
-      }
-      if (text[i] === "p" || text[i] === "P") {
-        let j = i + 1;
-        if (text[j] === "+" || text[j] === "-") j++;
-        if (/[0-9]/.test(text[j] ?? "")) {
-          i = j;
-          while (i < n && /[0-9_]/.test(text[i]!)) i++;
-        }
-      }
-      return i;
-    }
-    const digits = radix === "o" || radix === "O" ? /[0-7_]/ : /[01_]/;
-    while (i < n && digits.test(text[i]!)) i++;
-    return i;
-  }
-  while (i < n && /[0-9_]/.test(text[i]!)) i++;
-  if (text[i] === "." && /[0-9]/.test(text[i + 1] ?? "")) {
-    i++;
-    while (i < n && /[0-9_]/.test(text[i]!)) i++;
-  }
-  if (text[i] === "e" || text[i] === "E") {
-    let j = i + 1;
-    if (text[j] === "+" || text[j] === "-") j++;
-    if (/[0-9]/.test(text[j] ?? "")) {
-      i = j;
-      while (i < n && /[0-9_]/.test(text[i]!)) i++;
-    }
-  }
-  return i;
-}
+/** Hex/octal/binary with `_`, exponent floats, and hex floats with a fractional mantissa. */
+const NUMBER_DIALECT: NumberScanOptions = {
+  prefixes: "xXoObB",
+  separators: "_",
+  baseDigits: (radix) => (radix === "o" || radix === "O" ? /[0-7_]/ : radix === "b" || radix === "B" ? /[01_]/ : /[0-9a-fA-F_]/),
+  hexFloat: { prefixes: "xX", dot: true, dotRequiresDigit: true, dotLookahead: /[0-9a-fA-F]/, exponent: true },
+};
 
 const PRIMITIVES: ReadonlySet<string> = new Set([
   "anyerror",

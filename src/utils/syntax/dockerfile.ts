@@ -1,4 +1,5 @@
 import type { SyntaxDef, SyntaxRun } from "./index.ts";
+import { endOfEscapedString } from "./clike.ts";
 
 /**
  * Dockerfile tokenizer.
@@ -65,7 +66,7 @@ export function tokenizeDockerfile(text: string): SyntaxRun[] {
       }
     }
     if (c === '"' || c === "'") {
-      const end = endOfString(text, i);
+      const end = endOfEscapedString(text, i);
       push("string", text.slice(i, end));
       i = end;
       lineStart = false;
@@ -119,21 +120,6 @@ function endOfVariable(text: string, from: number): number {
 
 /** Quoted argument: escapes honored (a backslash before the newline splices
  * past it, the js family), unterminated stops before the newline. */
-function endOfString(text: string, from: number): number {
-  const quote = text[from]!;
-  let j = from + 1;
-  while (j < text.length) {
-    const d = text[j]!;
-    if (d === "\\") {
-      j += 2;
-      continue;
-    }
-    if (d === "\n" || d === "\r") return j;
-    if (d === quote) return j + 1;
-    j++;
-  }
-  return text.length;
-}
 
 /** Characters that break a plain-run anywhere (a mid-line `#` is literal
  * Dockerfile bytes, so it is NOT here). */

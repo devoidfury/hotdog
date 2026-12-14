@@ -1,5 +1,10 @@
 import type { SyntaxDef, SyntaxRun } from "./index.ts";
-import { endOfBracketAttribute, endOfEscapedString, tokenizeClike } from "./clike.ts";
+import {
+  endOfBracketAttribute,
+  endOfEscapedString,
+  tokenizeClike,
+  type NumberScanOptions,
+} from "./clike.ts";
 
 /**
  * C++ tokenizer over the shared clike scanner.
@@ -42,7 +47,7 @@ export function tokenizeCpp(text: string): SyntaxRun[] {
         ? { type: "string", end: endOfEscapedString(t, end) }
         : null;
     },
-    numbers: { start: isNumberStart, scan: scanNumber, valid: NUM_OK_RE, dotLed: true },
+    numbers: { start: isNumberStart, dialect: NUMBER_DIALECT, valid: NUM_OK_RE, dotLed: true },
     operators: { three: THREE_CHAR_OPS, two: TWO_CHAR_OPS, one: OPERATOR_RE },
     member: new Set([".", "->", "::", ".*", "->*"]),
     keywords: {
@@ -120,31 +125,13 @@ const NUM_OK_RE =
 const isNumberStart = (c: string, next: string | undefined): boolean =>
   /[0-9]/.test(c) || (c === "." && next !== undefined && /[0-9]/.test(next));
 
-function scanNumber(text: string, from: number): number {
-  const n = text.length;
-  let i = from;
-  if (text[i] === "0" && /[xXbB]/.test(text[i + 1] ?? "")) {
-    i += 2;
-    while (i < n && /[0-9a-fA-F]/.test(text[i]!)) i++;
-    while (i < n && /[uUlL]/.test(text[i]!)) i++;
-    return i;
-  }
-  while (i < n && /[0-9]/.test(text[i]!)) i++;
-  if (text[i] === ".") {
-    i++;
-    while (i < n && /[0-9]/.test(text[i]!)) i++;
-  }
-  if (text[i] === "e" || text[i] === "E") {
-    let j = i + 1;
-    if (text[j] === "+" || text[j] === "-") j++;
-    if (/[0-9]/.test(text[j] ?? "")) {
-      i = j;
-      while (i < n && /[0-9]/.test(text[i]!)) i++;
-    }
-  }
-  while (i < n && /[fFuUlL]/.test(text[i]!)) i++;
-  return i;
-}
+/** Hex/binary/octal, exponent floats, u/l/ll/f suffixes; `.` never needs a digit. */
+const NUMBER_DIALECT: NumberScanOptions = {
+  prefixes: "xXbB",
+  dotAlways: true,
+  suffix: /[uUlLfF]+/,
+  baseSuffix: /[uUlL]+/,
+};
 
 const PRIMITIVES: ReadonlySet<string> = new Set([
   "bool",

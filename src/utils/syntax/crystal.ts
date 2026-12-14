@@ -1,5 +1,5 @@
 import type { SyntaxDef, SyntaxRun } from "./index.ts";
-import { absorbTrailingMark, endOfBracketAttribute, endOfEscapedString, endOfLabelledHeredoc, scanIdent, tokenizeClike } from "./clike.ts";
+import { absorbTrailingMark, endOfBracketAttribute, endOfEscapedString, endOfLabelledHeredoc, scanIdent, tokenizeClike, type NumberScanOptions } from "./clike.ts";
 
 /**
  * Crystal tokenizer over the shared clike scanner.
@@ -49,7 +49,7 @@ export function tokenizeCrystal(text: string): SyntaxRun[] {
     ],
     ident: { start: IDENT_START_RE, rest: IDENT_RE },
     wordMarks: (t, end) => absorbTrailingMark(t, end),
-    numbers: { start: isNumberStart, scan: scanNumber, valid: NUM_OK_RE },
+    numbers: { start: isNumberStart, dialect: NUMBER_DIALECT, valid: NUM_OK_RE },
     operators: { three: THREE_CHAR_OPS, two: TWO_CHAR_OPS, one: OPERATOR_RE },
     member: new Set([".", "::"]),
     keywords: {
@@ -158,31 +158,12 @@ const isNumberStart = (c: string): boolean => /[0-9]/.test(c);
 
 const NUM_SUFFIX_RE = /^_?(?:i(?:8|16|32|64|128)|u(?:8|16|32|64|128)|f(?:32|64))(?![\w])/;
 
-function scanNumber(text: string, from: number): number {
-  const n = text.length;
-  let i = from;
-  if (text[i] === "0" && /[xXbBoO]/.test(text[i + 1] ?? "")) {
-    i += 2;
-    while (i < n && /[0-9a-fA-F_]/.test(text[i]!)) i++;
-  } else {
-    while (i < n && /[0-9_]/.test(text[i]!)) i++;
-    if (text[i] === "." && /[0-9_]/.test(text[i + 1] ?? "")) {
-      i++;
-      while (i < n && /[0-9_]/.test(text[i]!)) i++;
-    }
-    if (text[i] === "e" || text[i] === "E") {
-      let j = i + 1;
-      if (text[j] === "+" || text[j] === "-") j++;
-      if (/[0-9]/.test(text[j] ?? "")) {
-        i = j;
-        while (i < n && /[0-9_]/.test(text[i]!)) i++;
-      }
-    }
-  }
-  const suffix = NUM_SUFFIX_RE.exec(text.slice(i));
-  if (suffix) i += suffix[0].length;
-  return i;
-}
+const NUMBER_DIALECT: NumberScanOptions = {
+  prefixes: "xXbBoO",
+  separators: "_",
+  dotLookahead: /[0-9_]/,
+  suffix: NUM_SUFFIX_RE,
+};
 
 const KEYWORDS: ReadonlySet<string> = new Set([
   "abstract",

@@ -3,8 +3,8 @@
 // ships zero tokenizer bodies, and ensureTokenizer's computed-specifier
 // import() fetches exactly one of these per language, on demand.
 //
-// Allowlist doctrine: the slug set is the FIXED manifest
-// (SYNTAX_MANIFEST in @utils/syntax/index.ts). The request path only ever
+// Allowlist: the fixed manifest plus the fixed shared-module set the defs
+// import (both in @utils/syntax/index.ts). The request path only ever
 // feeds a Map lookup -- an unknown slug (traversal, dot-dot, percent-encoded
 // anything, uppercase, nested paths) is a plain 404 with the same body the
 // catch-all fetch handler gives, and no such string is ever composed into a
@@ -18,7 +18,7 @@
 // page posture: unauthenticated, nothing more, nothing less.
 //
 // The bytes are DEV-MUTABLE: the transpile cache invalidates on source
-// mtime every request (41 files, the stat is free next to a tokenize), so a
+// mtime every request (one stat per request, cheap next to a tokenize), so a
 // webui edit is live-served without a restart. Cache-Control stays modest
 // for the same reason -- we never promise immutable bytes.
 

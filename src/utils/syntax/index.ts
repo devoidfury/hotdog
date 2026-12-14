@@ -119,10 +119,15 @@ function defModuleUrl(slug: string): string {
     : `/syntax/${slug}.js`;
 }
 
-/** The def source file for one slug (route-side: read, transpile, serve).
- * undefined for a slug the manifest does not carry -- the caller 404s. */
+/** Chunks that are not languages: the scan cores a def imports. Fixed and
+ * static like the manifest; they never resolve a lang. */
+const SHARED_MODULES: ReadonlySet<string> = new Set(["clike"]);
+
+/** Source file for a manifest slug or shared module; undefined otherwise. */
 export function syntaxDefSourceUrl(slug: string): URL | undefined {
-  return SYNTAX_BY_SLUG.has(slug) ? new URL(`./${slug}.ts`, import.meta.url) : undefined;
+  return SYNTAX_BY_SLUG.has(slug) || SHARED_MODULES.has(slug)
+    ? new URL(`./${slug}.ts`, import.meta.url)
+    : undefined;
 }
 
 // One entry per scanner family, in registration order. jsx/tsx are ALIASES

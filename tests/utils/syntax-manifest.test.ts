@@ -58,7 +58,7 @@ describe("manifest drift pin", () => {
     // The non-def modules: the registry itself, the stateful lang the
     // registry leaves scannerless, the eager node sibling, and the sinks'
     // file-body dispatch (no def, no slug, nothing to serve).
-    for (const notADef of ["index", "markdown", "all", "file-runs"]) files.delete(notADef);
+    for (const notADef of ["index", "markdown", "all", "file-runs", "clike"]) files.delete(notADef);
     const slugs = new Set(SYNTAX_MANIFEST.map((e) => e.slug));
     expect([...slugs].sort()).toEqual([...files].sort());
   });

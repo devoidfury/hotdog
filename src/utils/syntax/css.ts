@@ -27,6 +27,14 @@ import type { SyntaxDef, SyntaxRun } from "./index.ts";
  * not a CSS parser.
  */
 export function tokenizeCss(text: string): SyntaxRun[] {
+  return tokenizeCssWith(text, false);
+}
+
+/**
+ * Shared scan for css and scss. `sass` adds `$` variables and `#{…}`
+ * interpolation holes.
+ */
+export function tokenizeCssWith(text: string, sass: boolean): SyntaxRun[] {
   const runs: SyntaxRun[] = [];
   const push = (type: string, chunk: string): void => {
     if (chunk !== "") runs.push({ type, text: chunk });
@@ -67,9 +75,9 @@ export function tokenizeCss(text: string): SyntaxRun[] {
       continue;
     }
     if (stmtStart && "{};,/@!".includes(c) === false) {
-      if (selCtx === null) selCtx = blockComesFirst(text, i);
+      if (selCtx === null) selCtx = blockComesFirst(text, i, sass);
       if (selCtx) {
-        const j = consumeSelector(text, i);
+        const j = consumeSelector(text, i, sass);
         if (j > i) {
           push("selector", text.slice(i, j));
           i = j;
@@ -96,7 +104,7 @@ export function tokenizeCss(text: string): SyntaxRun[] {
       push("operator", ",");
       // A comma inside a selector statement keeps the selector context
       // (`.a, .b {`); inside a declaration it does not (`Arial, serif`).
-      if (stmtStart && selCtx === null) selCtx = blockComesFirst(text, i);
+      if (stmtStart && selCtx === null) selCtx = blockComesFirst(text, i, sass);
       if (selCtx !== true) stmtStart = false;
       i++;
       continue;
@@ -115,7 +123,15 @@ export function tokenizeCss(text: string): SyntaxRun[] {
     }
     if (c === "(") {
       const j = consumeParens(text, i);
-      pushGroupRuns(text.slice(i, j), push);
+      pushGroupRuns(text.slice(i, j), push, sass);
+      i = j;
+      continue;
+    }
+    if (sass && c === "$") {
+      // Sass variable, including a lone `$`.
+      let j = i + 1;
+      while (j < n && IDENT_RE.test(text[j]!)) j++;
+      push("variable", text.slice(i, j));
       i = j;
       continue;
     }
@@ -127,6 +143,13 @@ export function tokenizeCss(text: string): SyntaxRun[] {
       continue;
     }
     if (c === "#") {
+      if (sass && text[i + 1] === "{") {
+        // Interpolation hole: one value run to the matching `}`.
+        const j = consumeBracket(text, i + 1, "{", "}");
+        push("value", text.slice(i, j));
+        i = j;
+        continue;
+      }
       let j = i + 1;
       while (j < n && HEX_RE.test(text[j]!)) j++;
       push(inDecl && HEX_COLOR_RE.test(text.slice(i, j)) ? "color" : "value", text.slice(i, j));
@@ -194,11 +217,15 @@ function endOfString(text: string, from: number): number {
 
 /** End of a selector run: ident chars plus bracketed/parenthesized groups
  * (quote-aware) until whitespace or structural punctuation. */
-function consumeSelector(text: string, from: number): number {
+function consumeSelector(text: string, from: number, sass: boolean): number {
   const n = text.length;
   let i = from;
   while (i < n) {
     const d = text[i]!;
+    if (sass && d === "#" && text[i + 1] === "{") {
+      i = consumeBracket(text, i + 1, "{", "}");
+      continue;
+    }
     if (d === "[") {
       i = consumeBracket(text, i, "[", "]");
       continue;
@@ -241,11 +268,15 @@ function consumeBracket(text: string, from: number, open: string, close: string)
 const consumeParens = (text: string, from: number): number => consumeBracket(text, from, "(", ")");
 
 /** Statement peek: true when a `{` precedes the next `;` or `}`. */
-function blockComesFirst(text: string, from: number): boolean {
+function blockComesFirst(text: string, from: number, sass: boolean): boolean {
   const n = text.length;
   let i = from;
   while (i < n) {
     const d = text[i]!;
+    if (sass && d === "#" && text[i + 1] === "{") {
+      i = consumeBracket(text, i + 1, "{", "}");
+      continue;
+    }
     if (d === '"' || d === "'") {
       i = endOfString(text, i);
       continue;
@@ -273,7 +304,7 @@ function blockComesFirst(text: string, from: number): boolean {
  * of input): the parens are "operator", `--vars` ride "variable", numbers
  * keep their class, and everything else inside reads as value material
  * (which is what makes `url(data:...)` and `var(--x)` stay whole). */
-function pushGroupRuns(chunk: string, push: (type: string, text: string) => void): void {
+function pushGroupRuns(chunk: string, push: (type: string, text: string) => void, sass: boolean): void {
   const n = chunk.length;
   let i = 0;
   while (i < n) {
@@ -289,6 +320,11 @@ function pushGroupRuns(chunk: string, push: (type: string, text: string) => void
     } else if (c === "(" || c === ")") {
       push("operator", c);
       i++;
+    } else if (sass && c === "$") {
+      let j = i + 1;
+      while (j < n && IDENT_RE.test(chunk[j]!)) j++;
+      push("variable", chunk.slice(i, j));
+      i = j;
     } else if (c === "-" && chunk[i + 1] === "-") {
       let j = i + 2;
       while (j < n && IDENT_RE.test(chunk[j]!)) j++;

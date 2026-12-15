@@ -306,7 +306,8 @@ export class Agent implements AgentLike {
         "No model configured. Set one via:\n" +
           "  --model <provider>/<name>     (CLI flag)\n" +
           "  HOTDOG_MODEL=<provider>/<name> (env var)\n" +
-          "  default_model in ./config/defaults.json\n" +
+          "  defaultModel in defaults.json   (run `hotdog rescue` to see the resolved config paths)\n" +
+          "  a profile model pin             (profile: model)\n" +
           "  or a model in your active provider's models array.",
       );
     }

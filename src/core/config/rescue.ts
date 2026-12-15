@@ -782,6 +782,19 @@ export async function runRescue(opts: RescueOptions): Promise<number> {
     problems += checkAccessRuleSets(usableText, configDir, log, findings);
     log();
   }
+  // A missing in-use file names no model (defaults apply); a broken one may
+  // still name one under the syntax error, so it stays unknown (null).
+  const inUseEntry = fileEntries.find((f) => f.in_use);
+  const modelInConfig =
+    usableText !== null
+      ? configFileNamesModel(usableText)
+      : inUseEntry?.status === "missing"
+        ? false
+        : null;
+  if (modelInConfig === false) {
+    log("Model readiness: no model in defaults.json (defaultModel, a provider defaultModel, or provider models). --model, HOTDOG_MODEL, or a profile pin can still supply one.");
+    log();
+  }
 
   // 5. Sidecar paths in play.
   if (usableText !== null) {
@@ -817,6 +830,7 @@ export async function runRescue(opts: RescueOptions): Promise<number> {
           paths,
           problems,
           fixed,
+          model_in_config: modelInConfig,
         },
         null,
         2,
@@ -834,6 +848,35 @@ export async function runRescue(opts: RescueOptions): Promise<number> {
   }
   log(`${problems} problem(s) found.`);
   return 1;
+}
+
+/**
+ * Whether defaults.json itself names a model anywhere (top-level defaultModel,
+ * a provider defaultModel, or a non-empty provider models array). Advisory
+ * only: --model, HOTDOG_MODEL, or a profile pin can still supply one, so this
+ * never counts as a problem. null when no file parsed (nothing to judge).
+ */
+function configFileNamesModel(text: string | null): boolean | null {
+  if (text === null) return null;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const obj = raw as Record<string, unknown>;
+  const named = (v: unknown): boolean => typeof v === "string" && v.trim() !== "";
+  if (named(obj.defaultModel) || named(obj.default_model)) return true;
+  if (Array.isArray(obj.providers)) {
+    for (const p of obj.providers) {
+      if (!p || typeof p !== "object") continue;
+      const provider = p as Record<string, unknown>;
+      if (named(provider.defaultModel) || named(provider.default_model)) return true;
+      if (Array.isArray(provider.models) && provider.models.length > 0) return true;
+    }
+  }
+  return false;
 }
 
 async function exists(p: string): Promise<boolean> {

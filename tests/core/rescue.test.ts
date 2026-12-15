@@ -574,6 +574,40 @@ describe("main rescue --json", () => {
       expect(chosen.length).toBe(1);
       expect(chosen[0].path).toBe(path.resolve(dir));
       expect(env.files.find((f: any) => f.in_use).status).toBe("ok");
+      expect(env.model_in_config).toBe(false);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports model readiness from defaults.json without counting it as a problem", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rescue-model-"));
+    try {
+      const cfg = path.join(dir, "defaults.json");
+      await fs.writeFile(cfg, '{ "maxIterations": 30 }\n');
+      const none = await runMain(["--config-dir", dir, "rescue"]);
+      expect(none.exitCode).toBe(0);
+      expect(none.stdout).toContain("Model readiness: no model in defaults.json");
+      expect(none.stdout).toContain("No problems found.");
+
+      await fs.writeFile(cfg, '{ "defaultModel": "provider/model" }\n');
+      const withModel = await runMain(["--config-dir", dir, "rescue"]);
+      expect(withModel.exitCode).toBe(0);
+      expect(withModel.stdout).not.toContain("Model readiness:");
+
+      const { stdout } = await runMain(["--config-dir", dir, "rescue", "--json"]);
+      expect(JSON.parse(stdout).model_in_config).toBe(true);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports model_in_config false when no defaults.json exists", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rescue-no-file-"));
+    try {
+      const { exitCode, stdout } = await runMain(["--config-dir", dir, "rescue", "--json"]);
+      expect(exitCode).toBe(0);
+      expect(JSON.parse(stdout).model_in_config).toBe(false);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

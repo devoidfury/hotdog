@@ -54,6 +54,36 @@ describe("resolveOutputSchema", () => {
     expect(schema).toBeUndefined();
     expect(error).toContain('"type": "object"');
   });
+
+  it("refuses combinators the validator cannot enforce", async () => {
+    const bad = {
+      type: "object",
+      properties: { answer: { oneOf: [{ type: "string" }, { type: "number" }] } },
+    };
+    const { schema, error } = await resolveOutputSchema(JSON.stringify(bad));
+    expect(schema).toBeUndefined();
+    expect(error).toContain("Unsupported JSON Schema construct");
+    expect(error).toContain("oneOf (at root.answer)");
+    expect(error).toContain("--json-schema supports only");
+  });
+
+  it("refuses $ref schemas", async () => {
+    const bad = {
+      type: "object",
+      properties: { score: { $ref: "#/$defs/score" } },
+      $defs: { score: { type: "number" } },
+    };
+    const { schema, error } = await resolveOutputSchema(JSON.stringify(bad));
+    expect(schema).toBeUndefined();
+    expect(error).toContain("$ref (at root.score)");
+  });
+
+  it("refuses tuple items and array-valued types", async () => {
+    const bad = { type: "object", properties: { pair: { type: ["number", "null"], items: [{ type: "number" }] } } };
+    const { error } = await resolveOutputSchema(JSON.stringify(bad));
+    expect(error).toContain("array-valued type (at root.pair)");
+    expect(error).toContain("tuple items (at root.pair)");
+  });
 });
 
 describe("StructuredOutputTool", () => {

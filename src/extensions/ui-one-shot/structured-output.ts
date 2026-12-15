@@ -5,7 +5,12 @@
 
 import fs from "node:fs/promises";
 import { ToolResult, parseToolInput } from "@core/extensions/tool-utils.ts";
-import { validateParams, formatValidationErrors } from "@utils/json-schema.ts";
+import {
+  validateParams,
+  formatValidationErrors,
+  findUnsupportedSchemaKeywords,
+  SUPPORTED_JSON_SCHEMA_SUBSET,
+} from "@utils/json-schema.ts";
 import type { ToolDef, ToolMetadata } from "@core/extensions/tool-registry.ts";
 
 export const STRUCTURED_OUTPUT_TOOL_NAME = "structured_output";
@@ -40,6 +45,18 @@ export async function resolveOutputSchema(
   }
   if ((schema as Record<string, unknown>).type !== "object") {
     return { error: 'Schema must have "type": "object" (tool arguments are an object)' };
+  }
+  // The validator ignores constructs outside its lightweight subset (a pinned
+  // posture), which for --json-schema would end a run with a payload the
+  // schema says is invalid. Refuse the schema up front instead.
+  const unsupported = findUnsupportedSchemaKeywords(schema);
+  if (unsupported.length > 0) {
+    return {
+      error:
+        `Unsupported JSON Schema construct${unsupported.length === 1 ? "" : "s"}: ` +
+        `${unsupported.join(", ")}. --json-schema supports only: ${SUPPORTED_JSON_SCHEMA_SUBSET}. ` +
+        "Rewrite the schema without the construct.",
+    };
   }
   return { schema: schema as Record<string, unknown> };
 }

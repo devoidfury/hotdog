@@ -4,6 +4,7 @@ import {
   formatValidationErrors,
   castAs,
   parseOrThrow,
+  findUnsupportedSchemaKeywords,
 } from "@utils/json-schema.ts";
 import { ToolRegistry } from "@core/extensions/tool-registry.ts";
 
@@ -424,5 +425,58 @@ describe("parseOrThrow", () => {
       expect(msg).toContain("count");
     }
     expect(threw).toBe(true);
+  });
+});
+
+describe("findUnsupportedSchemaKeywords", () => {
+  it("accepts a schema inside the supported subset", () => {
+    const ok = schema({ name: { type: "string", minLength: 1 }, tags: { type: "array", items: { type: "string" } } });
+    expect(findUnsupportedSchemaKeywords(ok)).toEqual([]);
+  });
+
+  it("reports unsupported assertions with their path", () => {
+    const bad = {
+      type: "object",
+      properties: {
+        answer: { oneOf: [{ type: "string" }] },
+        score: { $ref: "#/$defs/score" },
+        pair: { items: [{ type: "number" }] },
+      },
+    };
+    const found = findUnsupportedSchemaKeywords(bad);
+    expect(found).toContain("oneOf (at root.answer)");
+    expect(found).toContain("$ref (at root.score)");
+    expect(found).toContain("tuple items (at root.pair)");
+  });
+
+  it("reports remaining out-of-subset assertions", () => {
+    const bad = {
+      type: "object",
+      properties: { n: { type: "number", multipleOf: 2 } },
+      maxProperties: 3,
+      prefixItems: [{ type: "string" }],
+    };
+    const found = findUnsupportedSchemaKeywords(bad);
+    expect(found).toContain("multipleOf (at root.n)");
+    expect(found).toContain("maxProperties (at root)");
+    expect(found).toContain("prefixItems (at root)");
+  });
+
+  it("ignores annotations and unreferenced $defs", () => {
+    const annotated = {
+      type: "object",
+      description: "example",
+      $defs: { positive: { oneOf: [{ type: "number" }] } },
+      properties: { name: { type: "string", title: "Name", format: "email" } },
+    };
+    expect(findUnsupportedSchemaKeywords(annotated)).toEqual([]);
+  });
+
+  it("caps hostile nesting instead of recursing forever", () => {
+    let deep: Record<string, unknown> = { type: "number" };
+    for (let i = 0; i < 400; i++) deep = { items: deep };
+    const found = findUnsupportedSchemaKeywords(deep);
+    expect(found.length).toBe(1);
+    expect(found[0]).toContain("nesting deeper than");
   });
 });

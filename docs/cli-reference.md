@@ -133,6 +133,16 @@ render as `[U+XXXX]` tokens, raw bytes never reach the terminal.
 -h, --help                   Show help
 ```
 
+`--json-schema` is validated by a lightweight subset: type (single string),
+enum, const, default, minLength/maxLength, pattern, minimum/maximum/
+exclusiveMinimum/exclusiveMaximum, required, properties, additionalProperties
+(false), items (single schema), and minItems/maxItems. A schema using a
+construct outside that subset (anyOf/oneOf/allOf/not/if-then-else/$ref,
+patternProperties, uniqueItems, contains, dependent*, multipleOf,
+maxProperties/minProperties, prefixItems, unevaluated*, tuple items, an
+array-valued type, or an unknown type name) is refused before the run starts
+instead of silently accepting a payload the schema would reject.
+
 ## Slash Commands (Interactive Mode)
 
 ```

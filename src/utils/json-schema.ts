@@ -5,6 +5,11 @@
  * minLength/maxLength, minimum/maximum, exclusiveMinimum/maximum,
  * required, properties, additionalProperties, items (arrays),
  * minItems/maxItems, pattern (regex), and default (skip validation).
+ *
+ * Everything else is silently ignored (the lightweight posture, pinned by
+ * tests/utils/json-schema-fuzz.test.ts). A caller that treats validation as a
+ * hard contract -- `--json-schema` -- refuses such schemas up front through
+ * findUnsupportedSchemaKeywords() instead of certifying them.
  */
 
 import { logger } from "./logger.ts";
@@ -162,6 +167,90 @@ export function validate(value: unknown, schema: unknown, path: string = ""): st
   }
 
   return errors;
+}
+
+/**
+ * Assertions outside the supported subset below: the validator ignores them
+ * (that silence is pinned by tests/utils/json-schema-fuzz.test.ts), so a
+ * caller that treats validation as a hard contract must refuse the schema up
+ * front instead of certifying a payload the schema would reject. Used by
+ * `--json-schema` (src/extensions/ui-one-shot/structured-output.ts).
+ */
+const UNSUPPORTED_ASSERTIONS = [
+  "allOf",
+  "anyOf",
+  "oneOf",
+  "not",
+  "if",
+  "then",
+  "else",
+  "$ref",
+  "patternProperties",
+  "propertyNames",
+  "uniqueItems",
+  "contains",
+  "dependentSchemas",
+  "dependentRequired",
+  "dependencies",
+  "multipleOf",
+  "maxProperties",
+  "minProperties",
+  "maxContains",
+  "minContains",
+  "prefixItems",
+  "additionalItems",
+  "unevaluatedProperties",
+  "unevaluatedItems",
+  "$dynamicRef",
+  "$recursiveRef",
+] as const;
+
+/** Human-readable list for the refusal message (keep in step with validate()). */
+export const SUPPORTED_JSON_SCHEMA_SUBSET =
+  "type (single string), enum, const, default, minLength/maxLength, pattern, " +
+  "minimum/maximum/exclusiveMinimum/exclusiveMaximum, required, properties, " +
+  "additionalProperties (false), items (single schema), minItems/maxItems";
+
+const PREFLIGHT_MAX_DEPTH = 128;
+
+/**
+ * Every construct this validator cannot enforce, as "keyword at path" strings
+ * (empty = the schema stays inside the subset). Walks the applicator slots the
+ * validator does support plus the unsupported assertions themselves; skips
+ * annotation keywords and unreferenced $defs containers. A depth cap keeps a
+ * hostile schema from recursing forever.
+ */
+export function findUnsupportedSchemaKeywords(schema: unknown, path: string = "root", depth = 0): string[] {
+  if (!schema || typeof schema !== "object" || Array.isArray(schema)) return [];
+  if (depth > PREFLIGHT_MAX_DEPTH) return [`schema nesting deeper than ${PREFLIGHT_MAX_DEPTH} (at ${path})`];
+  const node = schema as Record<string, unknown>;
+  const found: string[] = [];
+
+  for (const keyword of UNSUPPORTED_ASSERTIONS) {
+    if (keyword in node) found.push(`${keyword} (at ${path})`);
+  }
+
+  if (Array.isArray(node.type)) found.push(`array-valued type (at ${path})`);
+  else if (typeof node.type === "string" && !TYPE_CHECKS[node.type]) {
+    found.push(`unknown type ${JSON.stringify(node.type)} (at ${path})`);
+  }
+
+  if (Array.isArray(node.items)) found.push(`tuple items (at ${path})`);
+  else if (node.items && typeof node.items === "object") {
+    found.push(...findUnsupportedSchemaKeywords(node.items, `${path}.items`, depth + 1));
+  }
+
+  if (node.additionalProperties && typeof node.additionalProperties === "object") {
+    found.push(`additionalProperties schema (at ${path})`);
+  }
+
+  if (node.properties && typeof node.properties === "object" && !Array.isArray(node.properties)) {
+    for (const [key, child] of Object.entries(node.properties as Record<string, unknown>)) {
+      found.push(...findUnsupportedSchemaKeywords(child, `${path}.${key}`, depth + 1));
+    }
+  }
+
+  return found;
 }
 
 export interface ValidationResult {

@@ -110,6 +110,25 @@ describe("Info CLI - printInfoText branches", () => {
     expect(output).toContain("Active Provider:");
   });
 
+  it("names the selected model and its fallback window when the catalog is empty", async () => {
+    const run = await infoCliRunner();
+    const { exitCode, output } = await run("info");
+    expect(exitCode).toBe(0);
+    expect(output).toContain("Models (0):");
+    expect(output).toContain("catalog is empty");
+    expect(output).toContain("Selected: test-model -- context window 128000 (fallback contextLimit)");
+  });
+
+  it("names the catalog entry's context window when the selected model is in the registry", async () => {
+    const run = await infoCliRunner({
+      modelRegistry: { "test-model": { tags: ["fast"], contextLimit: 32000 } },
+    });
+    const { exitCode, output } = await run("info");
+    expect(exitCode).toBe(0);
+    expect(output).toContain("test-model [fast]");
+    expect(output).toContain("Selected: test-model -- context window 32000 (catalog entry)");
+  });
+
   it("shows MCP servers when configured", async () => {
     const run = await infoCliRunner({
       coreConfig: {
@@ -306,6 +325,29 @@ describe("Info CLI - printInfoJson branches", () => {
     expect(model).toBeDefined();
     expect(model.tags).toContain("fast");
     expect(model.tags).toContain("coding");
+  });
+
+  it("includes the selected model and its context window in JSON output", async () => {
+    const run = await infoCliRunner({
+      modelRegistry: { "test-model": { tags: [], contextLimit: 32000 } },
+    }, { wantsJson: true });
+    const { output } = await run("info");
+    const parsed = JSON.parse(output.trim());
+    expect(parsed.selected_model).toEqual({
+      name: "test-model",
+      in_catalog: true,
+      context_window: 32000,
+      context_window_source: "catalog entry",
+    });
+  });
+
+  it("reports an empty catalog and the fallback window in JSON output", async () => {
+    const run = await infoCliRunner({}, { wantsJson: true });
+    const { output } = await run("info");
+    const parsed = JSON.parse(output.trim());
+    expect(parsed.selected_model.in_catalog).toBe(false);
+    expect(parsed.selected_model.context_window).toBe(128000);
+    expect(parsed.selected_model.context_window_source).toBe("fallback contextLimit");
   });
 });
 

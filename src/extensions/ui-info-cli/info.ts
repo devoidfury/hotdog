@@ -3,6 +3,7 @@
 // session so it probes its own view), the extension status section, and the
 // text/JSON renderers. `--config-debug` delegates to config-trace.ts.
 import { CONFIG_SCHEMA, getLayerDefault, loadConfig, ProviderDef, resolveConfigDir, type CliArgv } from "@core/config/index.ts";
+import { findModelEntry, type ModelConfig } from "@core/config/providers.ts";
 import { CoreConfigWithExtensions } from "@core/config/index.ts";
 import { discoverExtensions, extensionSelection, isExtensionEnabled } from "@core/extensions/extensions.ts";
 import { collectInfoPanels, CoreContext, ExtensionInfoPanel, InfoValue } from "@core/extensions/types.ts";
@@ -140,6 +141,27 @@ async function getExtensionStatuses(
   return statuses;
 }
 
+/**
+ * The model in effect (`resolved.model`: CLI --model > profile > env >
+ * defaultModel > provider models) and where its context window comes from.
+ * Catalog membership is the only provenance the registry can attest; an
+ * entry's own contextLimit and the global fallback are indistinguishable once
+ * buildProviderModels merged them.
+ */
+function selectedModelInfo(
+  resolved: BuildAgentConfig,
+  modelRegistry: Record<string, unknown>,
+): { name: string; inCatalog: boolean; contextWindow: number; contextWindowSource: string } | null {
+  if (!resolved.model) return null;
+  const entry = findModelEntry(resolved.model, modelRegistry as Record<string, Partial<ModelConfig>>);
+  return {
+    name: resolved.model,
+    inCatalog: entry !== undefined,
+    contextWindow: entry?.contextLimit ?? (resolved.contextLimit as number),
+    contextWindowSource: entry !== undefined ? "catalog entry" : "fallback contextLimit",
+  };
+}
+
 function printInfoText(
   resolved: BuildAgentConfig,
   modelRegistry: Record<string, unknown>,
@@ -223,12 +245,21 @@ function printInfoText(
   }
 
   console.log();
+  const selected = selectedModelInfo(resolved, modelRegistry);
   console.log(`Models (${Object.keys(modelRegistry).length}):`);
+  if (Object.keys(modelRegistry).length === 0) {
+    console.log("  catalog is empty; models still resolve from --model, HOTDOG_MODEL, defaultModel, or provider models");
+  }
   for (const name of Object.keys(modelRegistry)) {
     const m = modelRegistry[name] as Record<string, unknown>;
     const tagStr = ((m.tags as string[]) || []).length > 0 ? (m.tags as string[]).join(", ") : "no tags";
     console.log(`  ${name} [${tagStr}]`);
   }
+  console.log(
+    selected
+      ? `  Selected: ${selected.name} -- context window ${selected.contextWindow} (${selected.contextWindowSource})`
+      : "  Selected: (none)",
+  );
   printInfoPanels(panels);
 
   const mcpServers = (config?.mcpServers as McpServerDef[]) || [];
@@ -331,6 +362,15 @@ function printInfoJson(
   // JSON mirrors the text enumeration (null when no session has toggled).
   const plane = toolExecPlaneSettings(resolved);
   const planeDegraded = sharedToolExecDegraded();
+  const selected = selectedModelInfo(resolved, modelRegistry);
+  const selectedModelJson = selected
+    ? {
+        name: selected.name,
+        in_catalog: selected.inCatalog,
+        context_window: selected.contextWindow,
+        context_window_source: selected.contextWindowSource,
+      }
+    : null;
   const fenceDisplay = execFenceDisplay(resolved);
   const fenceOverrides = execFenceOverrides();
   const json = {
@@ -384,6 +424,7 @@ function printInfoJson(
       const m = modelRegistry[name] as Record<string, unknown>;
       return { name, tags: (m.tags as string[]) || [] };
     }),
+    selected_model: selectedModelJson,
     extensions: infoPanelsToJson(panels),
     extension_status: extensionStatus,
     mcp_servers: ((config?.mcpServers as McpServerDef[]) || []).map((s) => ({

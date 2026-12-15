@@ -1,4 +1,5 @@
 import pkg from "@package.json" with { type: "json" };
+import { graphemeFloor } from "./strings.ts";
 
 const USER_AGENT = `hotdog/v${pkg.version} NOT Mozilla/5.0 (probably running linux; probably x64) AND NOT AppleWebKit/666.42 (NOT KHTML, unlike Gecko) NOR Chrome/127.0.0.1 ALSO NOT Safari/420.69`;
 
@@ -53,7 +54,8 @@ export async function readCappedBody(
   const body = resp.body;
   if (!body) {
     const text = await resp.text();
-    return { text: text.slice(0, maxChars), truncated: text.length > maxChars };
+    if (text.length <= maxChars) return { text, truncated: false };
+    return { text: text.slice(0, graphemeFloor(text, maxChars)), truncated: true };
   }
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -73,7 +75,10 @@ export async function readCappedBody(
   } else {
     text += decoder.decode();
   }
-  return { text: text.slice(0, maxChars), truncated };
+  // A cap landing inside a surrogate pair or cluster would leave a lone
+  // surrogate; back off to the nearest grapheme boundary (counted as truncated
+  // either way -- bytes past maxChars exist).
+  return { text: text.slice(0, graphemeFloor(text, maxChars)), truncated };
 }
 
 /**

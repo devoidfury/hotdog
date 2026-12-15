@@ -169,6 +169,21 @@ describe("readCappedBody", () => {
     expect(truncated).toBe(true);
   });
 
+  it("never splits a surrogate pair at the cap", async () => {
+    const { text, truncated } = await readCappedBody(new Response("a😀b"), 2);
+    expect(text).toBe("a");
+    expect(truncated).toBe(true);
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text)).toBe(false);
+  });
+
+  it("never splits a surrogate pair in the bodyless fallback", async () => {
+    const resp = { text: async () => "a😀b" } as unknown as Response;
+    const { text, truncated } = await readCappedBody(resp, 2);
+    expect(text).toBe("a");
+    expect(truncated).toBe(true);
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text)).toBe(false);
+  });
+
   it("survives a cancel() that rejects", async () => {
     const stream = new ReadableStream<Uint8Array>({
       pull(controller) {

@@ -88,3 +88,44 @@ export function chatmlUnescape(text: string) {
   const end = '|>';
   return text.replace(UNCHAT_TOKENS, (_, tag) => `<|${tag}${end}`)
 }
+
+// Guarded like extensions/string-length: absent Intl.Segmenter degrades to
+// surrogate-only backing-off (writer.ts precedent), never a crash.
+let segmenter: Intl.Segmenter | null | undefined;
+function getSegmenter(): Intl.Segmenter | null {
+  if (segmenter === undefined) {
+    const Ctor = (Intl as { Segmenter?: typeof Intl.Segmenter }).Segmenter;
+    segmenter = typeof Ctor === "function" ? new Ctor(undefined, { granularity: "grapheme" }) : null;
+  }
+  return segmenter;
+}
+
+/**
+ * Largest grapheme-cluster boundary <= end (0 <= end <= s.length). A cut inside
+ * a cluster would orphan a combining mark or split a ZWJ family; a cut between
+ * surrogate halves would corrupt the pair. Fast path: both sides ASCII cannot
+ * split a cluster (every extender/pair-half is >= U+0300 / U+D800).
+ */
+export function graphemeFloor(s: string, end: number): number {
+  if (end <= 0) return 0;
+  if (end >= s.length) return s.length;
+  const before = s.charCodeAt(end - 1);
+  const after = s.charCodeAt(end);
+  // Fast path: both sides plain ASCII cannot split a cluster (every extender
+  // and pair half is >= U+0300/U+D800) -- except CR before LF, the one
+  // control sequence that IS a single cluster (UAX#29 GB3).
+  if (before < 0x80 && after < 0x80 && before !== 0x0d) return end;
+
+  const seg = getSegmenter();
+  if (seg) {
+    let last = 0;
+    // Lazy iteration: stops at the first cluster starting at/after `end`.
+    for (const g of seg.segment(s)) {
+      if (g.index >= end) return g.index === end ? end : last;
+      last = g.index;
+    }
+    return s.length;
+  }
+  // Surrogate-only fallback: never cut after a high surrogate.
+  return before >= 0xd800 && before <= 0xdbff ? end - 1 : end;
+}

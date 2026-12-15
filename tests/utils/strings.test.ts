@@ -1,7 +1,7 @@
 // Tests for utils/strings.ts — camelCase, parseCliFlagKey.
 
 import { describe, it, expect } from "bun:test";
-import { camelCase, parseCliFlagKey, suggestCandidates, xmlEscape, chatmlEscape, chatmlUnescape } from "@utils/strings.ts";
+import { camelCase, parseCliFlagKey, suggestCandidates, xmlEscape, chatmlEscape, chatmlUnescape, graphemeFloor } from "@utils/strings.ts";
 
 describe("camelCase", () => {
   it("converts snake_case and kebab-case to camelCase", () => {
@@ -143,5 +143,27 @@ describe("chatmlUnescape", () => {
   it("leaves non-wrapper text untouched", () => {
     expect(chatmlUnescape("hello world")).toBe("hello world");
     expect(chatmlUnescape("")).toBe("");
+  });
+});
+
+describe("graphemeFloor", () => {
+  it("keeps ASCII cuts exact", () => {
+    expect(graphemeFloor("abcdef", 3)).toBe(3);
+  });
+
+  it("backs off a cut inside a surrogate pair", () => {
+    expect(graphemeFloor("a😀b", 2)).toBe(1);
+    expect(graphemeFloor("a😀b", 3)).toBe(3);
+  });
+
+  it("backs off a cut inside a combining cluster", () => {
+    // e + combining acute = one grapheme; cutting between them is mid-cluster.
+    expect(graphemeFloor("ae\u0301b", 2)).toBe(1);
+  });
+
+  it("clamps out-of-range ends", () => {
+    expect(graphemeFloor("abc", 0)).toBe(0);
+    expect(graphemeFloor("abc", -1)).toBe(0);
+    expect(graphemeFloor("abc", 99)).toBe(3);
   });
 });

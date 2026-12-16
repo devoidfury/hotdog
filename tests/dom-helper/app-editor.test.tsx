@@ -380,7 +380,7 @@ describe("workbench editor (real app wiring)", () => {
       await tick();
       expect(key("c", { ctrlKey: true })).toBe(false);
       await tick();
-      expect(copied).toEqual(["two\nlines", "lines"]);
+      expect(copied).toEqual(["two\nlines", "\nlines"]);
       expect(codeText()).toBe("two");
       // onCopy survives as the residue cleaner it now actually is: a stray
       // copy event over composition residue still restores the invariant.

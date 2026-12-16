@@ -704,16 +704,16 @@ describe("line clip: the whole line as the selection (Ctrl+C / Ctrl+X, no select
     primary: 0,
   });
 
-  it("lineCopyText takes the caret's line verbatim -- indentation kept, no newline", () => {
-    expect(lineCopyText(at("    indented body\nnext\n", 0, 3))).toBe("    indented body");
-    expect(lineCopyText(at("one\ntwo\n", 1, 0))).toBe("two");
-    // A blank line has no text: the payload is empty (the chord stays inert).
-    expect(lineCopyText(at("one\n\nthree\n", 1, 0))).toBe("");
+  it("lineCopyText takes the caret's line verbatim -- indentation kept, leading newline", () => {
+    expect(lineCopyText(at("    indented body\nnext\n", 0, 3))).toBe("\n    indented body");
+    expect(lineCopyText(at("one\ntwo\n", 1, 0))).toBe("\ntwo");
+    // A blank line has no text: the payload is just the newline.
+    expect(lineCopyText(at("one\n\nthree\n", 1, 0))).toBe("\n");
   });
 
   it("carets share a line once; carets on separate lines join with \\n", () => {
-    expect(lineCopyText(sels(at("ab\ncd\nef\n", 0, 0), [1, 1]))).toBe("cd");
-    expect(lineCopyText(sels(at("ab\ncd\nef\n", 0, 0), [0, 2]))).toBe("ab\nef");
+    expect(lineCopyText(sels(at("ab\ncd\nef\n", 0, 0), [1, 1]))).toBe("\ncd");
+    expect(lineCopyText(sels(at("ab\ncd\nef\n", 0, 0), [0, 2]))).toBe("\nab\nef");
   });
 
   it("cutLines removes the line and the newline BEFORE it, in ONE undo step", () => {
@@ -752,14 +752,14 @@ describe("line clip: the whole line as the selection (Ctrl+C / Ctrl+X, no select
     expect(nl.endsNL).toBe(true);
   });
 
-  it("a lone empty line is a dead key, but a blank line inside a file still cuts", () => {
+  it("a lone empty line has nothing to cut, but a blank line inside a file still does", () => {
     const b = at("", 0, 0);
     expect(cutLines(b, 10)).toBe(b);
-    expect(lineCopyText(b)).toBe("");
-    // Nothing to copy, but the line IS the selection: Ctrl+X takes it.
+    expect(lineCopyText(b)).toBe("\n");
+    // The blank line is removed; the caret stays on the line now numbered 1.
     const blank = cutLines(at("one\n\nthree\n", 1, 0), 10);
     expect(contentOf(blank)).toBe("one\nthree\n");
-    expect(lineCopyText(blank)).toBe("one"); // the caret stayed on line 1
+    expect(lineCopyText(blank)).toBe("\none");
   });
 
   it("adjacent carets cut both lines; the landings stay in range and merge", () => {

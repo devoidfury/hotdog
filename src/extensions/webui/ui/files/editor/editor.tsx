@@ -1852,7 +1852,7 @@ function onKeyDown(
       // self-defeated: our own onCopy handler cleared the value inside the
       // copy event, before the default action could read it, so nothing
       // reached the clipboard. With no selection the caret's whole line is
-      // the payload; an empty line stays inert (and un-prevented).
+      // the payload (with its leading newline, even on an empty line).
       const text = allCarets(buf) ? lineCopyText(buf) : stagedCopyText(buf);
       if (text === "") return;
       e.preventDefault();
@@ -1863,12 +1863,22 @@ function onKeyDown(
       // A cut is a copy THEN a delete under one rule: a selection cuts the
       // selection, an empty selection cuts the caret's whole line. Still
       // never a caret-backspace.
-      const carets = allCarets(buf);
-      const text = carets ? lineCopyText(buf) : stagedCopyText(buf);
-      const next = carets ? cutLines(buf, now) : backspaceSmart(buf, now);
-      if (next === buf) return; // no line to cut and nothing staged: inert
+      if (allCarets(buf)) {
+        // Same leading-newline payload as Ctrl+C. A lone empty line has no
+        // span to remove, so only the clipboard is written and the buffer
+        // stays put.
+        const text = lineCopyText(buf);
+        const next = cutLines(buf, now);
+        e.preventDefault();
+        void copyText(text);
+        if (next !== buf) act(next);
+        return;
+      }
+      const text = stagedCopyText(buf);
+      const next = backspaceSmart(buf, now);
+      if (next === buf) return; // nothing staged: inert
       e.preventDefault();
-      if (text !== "") void copyText(text); // a blank line cuts without copying
+      if (text !== "") void copyText(text);
       act(next);
       return;
     }

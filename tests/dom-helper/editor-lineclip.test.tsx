@@ -120,7 +120,7 @@ describe("Ctrl+C / Ctrl+X with no selection (the whole line)", () => {
   it("copy takes the caret's line, indentation and all; the buffer does not move", () => {
     const { host, buf } = mountLive(caretAt(bufferFromContent("    indented\nnext\n"), 0, 4));
     expect(hotkey(host, "c", { ctrlKey: true })).toBe(false);
-    expect(copied).toBe("    indented");
+    expect(copied).toBe("\n    indented");
     expect(contentOf(buf())).toBe("    indented\nnext\n");
     expect(buf().undo).toHaveLength(0); // a copy is never an edit
   });
@@ -128,27 +128,32 @@ describe("Ctrl+C / Ctrl+X with no selection (the whole line)", () => {
   it("cut copies the line AND removes it, in one undo step", () => {
     const { host, buf } = mountLive(caretAt(bufferFromContent("one\ntwo\nthree\n"), 1, 1));
     expect(hotkey(host, "x", { ctrlKey: true })).toBe(false);
-    expect(copied).toBe("two");
+    expect(copied).toBe("\ntwo");
     expect(contentOf(buf())).toBe("one\nthree\n");
     expect(buf().undo).toHaveLength(1);
     expect(contentOf(undo(buf()))).toBe("one\ntwo\nthree\n");
   });
 
-  it("a blank line copies nothing but still CUTS -- the line is the selection", () => {
+  it("a blank line copies its leading newline and still CUTS -- the line is the selection", () => {
     const { host, buf } = mountLive(caretAt(bufferFromContent("one\n\nthree\n"), 1, 0));
-    expect(hotkey(host, "c", { ctrlKey: true })).toBe(true); // nothing to copy: un-prevented
-    expect(copied).toBe(null);
+    expect(hotkey(host, "c", { ctrlKey: true })).toBe(false);
+    expect(copied).toBe("\n");
+    copied = null;
     expect(hotkey(host, "x", { ctrlKey: true })).toBe(false);
-    expect(copied).toBe(null); // an empty payload is not written over the clipboard
+    expect(copied).toBe("\n"); // Ctrl+X writes the same payload as Ctrl+C
     expect(contentOf(buf())).toBe("one\nthree\n");
     expect(contentOf(undo(buf()))).toBe("one\n\nthree\n");
   });
 
-  it("Ctrl+C on a lone empty line is inert too", () => {
-    const { host } = mountLive(caretAt(bufferFromContent(""), 0, 0));
-    expect(hotkey(host, "c", { ctrlKey: true })).toBe(true);
-    expect(hotkey(host, "x", { ctrlKey: true })).toBe(true);
-    expect(copied).toBe(null);
+  it("Ctrl+C and Ctrl+X on a lone empty line both copy the leading newline; the buffer stays put", () => {
+    const { host, buf } = mountLive(caretAt(bufferFromContent(""), 0, 0));
+    expect(hotkey(host, "c", { ctrlKey: true })).toBe(false);
+    expect(copied).toBe("\n");
+    copied = null;
+    expect(hotkey(host, "x", { ctrlKey: true })).toBe(false);
+    expect(copied).toBe("\n");
+    expect(contentOf(buf())).toBe("");
+    expect(buf().undo).toHaveLength(0);
   });
 });
 

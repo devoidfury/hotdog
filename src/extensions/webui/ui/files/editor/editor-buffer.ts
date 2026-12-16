@@ -1585,7 +1585,8 @@ export function duplicateLine(buf: TextBuffer, time: number): TextBuffer {
 // ── The line clip (Ctrl+C / Ctrl+X with NO selection) ───────────────────────
 // "As if the whole line were selected": the caret's line is the payload and
 // Ctrl+X also removes it. The payload is the line VERBATIM -- indentation
-// kept, no newline -- because copy and cut must carry the same bytes.
+// kept -- with a leading newline always, because copy and cut must carry the
+// same bytes.
 //
 // The cut takes ONE newline along with the line: the one BEFORE it, so the
 // line always disappears whole and a file's trailing newline is never eaten
@@ -1596,9 +1597,9 @@ const caretLines = (buf: TextBuffer): number[] =>
   [...new Set(buf.sels.map((r) => clampPos(buf.lines, r.head).line))].sort((x, y) => x - y);
 
 /** Ctrl+C/Ctrl+X payload with no selection: every caret's whole line joined
- *  with \n (the multicaret clipboard contract). */
+ *  with \n, prefixed by a leading newline (the multicaret clipboard contract). */
 export function lineCopyText(buf: TextBuffer): string {
-  return caretLines(buf).map((l) => buf.lines[l]!).join("\n");
+  return "\n" + caretLines(buf).map((l) => buf.lines[l]!).join("\n");
 }
 
 /** The span Ctrl+X removes for line `l`: the line plus the newline before it

@@ -1271,6 +1271,28 @@ export class Agent implements AgentLike {
     return this.#toolExecutor.execute(toolCalls, availableToolNames);
   }
 
+  /**
+   * Resume path: execute one held model tool call through the existing
+   * ToolExecutor pipeline (model-visible available names, TOOL_BEFORE_EXECUTE
+   * barrier, AGENT_TOOL_CONTEXT mounts, fail-closed TOOL_CALL gate including
+   * approvals, validation, execution, TOOL_RESULT hooks, and the normal
+   * tool-result message/event path). A durable allow verdict lets the gate
+   * answer its ask without re-prompting while live deny rules still win; an
+   * unanswered approval prompt re-enters the gate so the human is asked.
+   */
+  async executeResumedToolCall(
+    toolCall: ToolCall,
+    opts: { durableApproval?: boolean } = {},
+  ): Promise<ToolResult[]> {
+    const availableToolNames = (await this.getToolDefs()).map((d) => d.function.name);
+    const { toolResults } = await this.#toolExecutor.execute(
+      [toolCall],
+      availableToolNames,
+      opts.durableApproval ? { durableApprovals: new Set([toolCall.id]) } : undefined,
+    );
+    return toolResults;
+  }
+
   /** Use instead of pushing to the message log directly; fires CONTEXT_MESSAGE for extensions. */
   addMessage(msg: Message): void {
     this.context.addMessage(msg);

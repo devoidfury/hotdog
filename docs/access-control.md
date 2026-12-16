@@ -92,6 +92,19 @@ Most explicit first:
 User config always beats builtins, so `allow: ["bash.cmd=rm"]` in deny mode means `rm` runs. Within the user lists,
 deny beats ask beats allow.
 
+## Approval holds across a crash
+
+A gate prompt is a durable **approval hold**, not an ordinary question. The ask's `question_asked` row carries
+`hold_kind: "approval"` and joins its verdict row (`approval`, keyed by the gated call's `tool_call_id`) instead of
+being answered directly.
+
+On resume the latest verdict decides the held call, never the human's answer JSON as a tool result: `deny` writes a
+blocked result and never executes; `allow` with no `tool_started` re-enters the gate/executor with the durable approval
+honoured (a live hard deny rule still wins, and no prompt is shown again); `allow` with a `tool_started` row is
+outcome-unknown and never re-executed; and no verdict re-presents the approval prompt through the gate's normal flow
+(allow runs the tool through the executor, deny writes a blocked result). Dismissing a hold (a new prompt, session
+deletion, or an interrupted re-presentation) writes an honest unanswered error result, keeping the context wire-valid.
+
 ## Named rule sets
 
 A rule-set file is `<configDir>/access/<name>.json` -- the same fixed-subpath reading the repo already uses for

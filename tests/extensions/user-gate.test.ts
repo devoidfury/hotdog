@@ -968,9 +968,11 @@ describe("the approval ask is an event (webui sees it on first hold)", () => {
     expect(emitted[0]!.type).toBe("question");
     const d = emitted[0]!.data as {
       toolCallId?: string;
+      holdKind?: string;
       questions?: Array<{ key?: string; options?: string[]; allowOther?: boolean; default?: string }>;
     };
     expect(d.toolCallId).toBe("call-1"); // the REAL call id, not a fresh one
+    expect(d.holdKind).toBe("approval"); // explicit approval hold kind (not an ordinary question)
     expect(d.questions).toHaveLength(1);
     expect(d.questions![0]!.key).toBe("approve");
     expect(d.questions![0]!.options).toEqual(["allow once", "allow for session", "deny", "cancel turn"]);

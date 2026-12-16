@@ -256,7 +256,8 @@ function approvalPromptText(
 
 /**
  * Event the ask on the output bus so surfaces SEE the hold: the webui's
- * first-hold card, the session log's fsynced `question_asked`, and the
+ * first-hold card, the session log's fsynced `question_asked` (marked
+ * holdKind "approval" so replay classifies it as an approval hold), and the
  * index's awaiting_question state all ride this event (same shape the
  * question tool emits; the answered side rides questionAnswered).
  * Never throws: the prompt works without the event.
@@ -268,6 +269,7 @@ function emitQuestionEvent(agent: unknown, toolCallId: string, question: Questio
   try {
     emit.call(agent, "question", {
       questions: [question],
+      holdKind: "approval",
       ...(typeof toolCallId === "string" && toolCallId !== "" ? { toolCallId } : {}),
     });
   } catch {
@@ -732,6 +734,25 @@ export function create(core: CoreContext): ExtensionInstance {
       // disarmed, but the no-opinion form stays the correct allow shape --
       // the gate never claims a verdict it did not make.
       if (decision.verdict === "allow") return;
+
+      // Resumed approval hold whose durable verdict is allow: honour that
+      // verdict without re-prompting. Live deny rules already returned above,
+      // so a hard veto still wins; silent auto-allows still journal nothing.
+      if (payload.toolCtx?.get("durableApproval") === "allow") {
+        logger.info(
+          `[user-gate] allowed (durable approval): ${payload.toolName} ${call.bailReason ? "(unparsed call)" : memoKey(call).split("\u0000")[1] || "it"}`,
+        );
+        emitApprovalVerdict(payload.agent, {
+          toolCallId: payload.toolCallId,
+          tool: payload.toolName,
+          targets: journalTargets(call),
+          provenance: "durable approval record",
+          verdict: "allow",
+          scope: "once",
+          reason: "a durable allow verdict from before the interruption was honoured without re-prompting",
+        });
+        return;
+      }
 
       const key = memoKey(call);
       const rawSessionId = (payload.agent as { sessionId?: unknown } | undefined)?.sessionId;

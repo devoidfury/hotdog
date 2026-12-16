@@ -190,6 +190,8 @@ describe("QuestionTool", () => {
       const ev = events.find((e) => e.type === "question");
       expect(ev).toBeDefined();
       expect(ev!.data.toolCallId).toBe("call_42");
+      // Ordinary question-tool asks carry no hold kind (old-compatible).
+      expect(ev!.data).not.toHaveProperty("holdKind");
     });
 
     it("defers to a mounted bridge even when it reports non-interactive", async () => {

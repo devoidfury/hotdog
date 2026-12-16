@@ -937,6 +937,10 @@ export class AgentSessions {
     // hosts whose manager shares core.hooks. Fire-and-forget, after the
     // removal, mirroring task-execution's terminal-then-notify ordering.
     const agent = this.#sessionManager.getAgentBySessionId(sessionId);
+    // Deleting a session closes held resumed calls while the agent is still
+    // reachable (honest unanswered tool results), before the session entry
+    // and metadata leave the book.
+    this.#onSessionDeleted?.(sessionId);
     this.#sessionManager.deleteSession(sessionId);
     agent?.hooks?.notifyHooks(HOOKS.SESSION_END, { sessionId });
     // The registry's SessionManager is built without taskConfig (this host's
@@ -945,7 +949,6 @@ export class AgentSessions {
     // forever with nobody to receive results.
     this.#taskManager?.interruptTasksForSession(sessionId);
     this.#metadata.delete(sessionId);
-    this.#onSessionDeleted?.(sessionId);
     return true;
   }
 

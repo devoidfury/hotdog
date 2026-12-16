@@ -9,6 +9,7 @@ import type { LlmClient } from "@core/llm-client/client.ts";
 import { buildTaskConfigOptions, SessionManager, type AgentLike } from "@core/session/index.ts";
 import { createAgentFactory } from "@core/agent-factory.ts";
 import { restoreSessionIntoAgent } from "@core/session/session-log.ts";
+import { resumeHeldCall, type HeldResumeAgent } from "@core/session/held-calls.ts";
 import { getSessionRow } from "@core/session/session-index.ts";
 import { registerTaskManagerService } from "../subagents/index.ts";
 import { OneShotChannel } from "./oneshot-channel.ts";
@@ -212,9 +213,16 @@ async function handlePromptSubcommand(
         );
       }
     }
-    // No human on a one-shot resume: close held questions honestly as
-    // unanswered (error tool result) -- wire-valid context, honest transcript.
+    // No human on a one-shot resume: ordinary question holds close honestly as
+    // unanswered (error tool result); approval and elicitation holds resolve
+    // through the shared resume path (durable allow still runs the tool, deny
+    // blocks honestly, an open approval prompt fails closed on the missing UI,
+    // and elicitations never inject an answer as the tool result).
     for (const q of pendingQuestions) {
+      if (q.kind !== undefined) {
+        await resumeHeldCall(agent as unknown as HeldResumeAgent, q);
+        continue;
+      }
       agent.addMessage(
         new Message({
           role: "tool",

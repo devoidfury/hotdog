@@ -170,9 +170,15 @@ describe("createElicitationHandler", () => {
     // plus third-party attribution (prompt prefix + server field).
     expect(emitted).toHaveLength(1);
     expect(emitted[0]!.type).toBe("question");
-    const data = emitted[0]!.data as { toolCallId: string; server: string; questions: Array<{ key: string; prompt: string }> };
+    const data = emitted[0]!.data as {
+      toolCallId: string;
+      server: string;
+      holdKind?: string;
+      questions: Array<{ key: string; prompt: string }>;
+    };
     expect(data.toolCallId).toBe("call-1");
     expect(data.server).toBe("stripe");
+    expect(data.holdKind).toBe("elicitation"); // explicit elicitation hold kind
     expect(data.questions[0]!.key).toBe("amount");
     expect(data.questions[0]!.prompt).toBe("[mcp:stripe] Approve refund? -- How much");
   });

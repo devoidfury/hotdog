@@ -360,15 +360,22 @@ export async function attachResumedSession(
     registry.broadcastExcept(ws, { type: S2C.SESSIONS, sessions: registry.list() });
   }
 
-  // Held questions (the log died mid-question): the adopting client re-presents
-  // them; later attachers get them via replayPendingQuestion on the bridge.
+  // Held calls (the log died mid-hold): ordinary question-tool holds are
+  // re-presented through the bridge by seedResumedQuestions; approval and
+  // elicitation holds resolve through the shared resume path (a gate prompt
+  // emits its own question frame, and an elicitation is never re-presented as
+  // an ordinary question). Later attachers get live pending questions via
+  // replayPendingQuestion on the bridge.
   if (adopted && pendingQuestions.length > 0) {
+    const allOrdinary = pendingQuestions.every((p) => p.kind === undefined);
     seedResumedQuestions(bridge, registry, sessionId, pendingQuestions);
-    SessionRegistry.sendSafe(ws, {
-      type: S2C.QUESTION,
-      sessionId,
-      questions: pendingQuestions[0]!.questions as QuestionDef[],
-    });
+    if (allOrdinary && pendingQuestions[0]!.kind === undefined) {
+      SessionRegistry.sendSafe(ws, {
+        type: S2C.QUESTION,
+        sessionId,
+        questions: pendingQuestions[0]!.questions as QuestionDef[],
+      });
+    }
   }
 
   // Interrupted turn (v2: turn_started with no turn_end): restart the agent

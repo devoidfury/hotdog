@@ -805,8 +805,17 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
         const { type, data, agent } = payload;
         const seq = hookDispatchSeq(payload);
         // QUESTION durability: fsynced but fire-and-forget (handlers aren't awaited).
+        // Marked approval / elicitation holds keep their kind (and the MCP server
+        // name) so replay can classify them; ordinary question-tool holds omit
+        // the marker and old logs keep classifying as ordinary.
         if (type === "question") {
-          const d = data as { toolCallId?: unknown; questions?: unknown; parentToolCallId?: unknown };
+          const d = data as {
+            toolCallId?: unknown;
+            questions?: unknown;
+            parentToolCallId?: unknown;
+            holdKind?: unknown;
+            server?: unknown;
+          };
           const toolCallId = typeof d.toolCallId === "string" ? d.toolCallId : "";
           const questions = Array.isArray(d.questions) ? d.questions : null;
           if (!toolCallId || !questions || questions.length === 0) return;
@@ -826,6 +835,8 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
           const sessionId = agent.sessionId || "unknown";
           const logPath = resolveLogPath(sessionId);
           if (!logPath) return;
+          const holdKind =
+            d.holdKind === "approval" || d.holdKind === "elicitation" ? d.holdKind : undefined;
           const entry = stripNulls({
             ts: new Date().toISOString(),
             session_id: sessionId,
@@ -833,6 +844,10 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
             v: LOG_VERSION,
             content: questions,
             tool_call_id: toolCallId,
+            ...(holdKind ? { hold_kind: holdKind } : {}),
+            ...(holdKind === "elicitation" && typeof d.server === "string" && d.server !== ""
+              ? { hold_server: d.server }
+              : {}),
           });
           await queuedFsyncAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.QUESTION_ASKED, seq);
           // Commit point: awaiting_question is honest the moment the record

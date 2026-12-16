@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { join, resolve as resolveAbs, sep } from "node:path";
 import { readFile, access, stat, unlink } from "node:fs/promises";
 import { MESSAGE_SOURCES, Message, type ToolCall, type ImageAttachment, type MessageSource } from "../context/message.ts";
+import type { HoldKind } from "../context/input.ts";
 import { repairToolCalls, INTERRUPTED_OUTCOME_UNKNOWN, INTERRUPTED_NOT_STARTED } from "../context/repair.ts";
 import { AgentError, CliError, formatError } from "../error.ts";
 import { HOOKS } from "../hooks.ts";
@@ -35,11 +36,13 @@ export const LOG_SOURCE = {
    */
   TOOL_STARTED: "tool_started",
   /**
-   * Durability record: written when the question tool puts a question to the
-   * UI. Fsynced but fire-and-forget (output events are not awaited): losing
-   * the write degrades to the started-record classification, never to an
-   * unsafe claim. An asked call with no tool_result replays as a pending
-   * question. Never replayed as a message.
+   * Durability record: written when a question, approval prompt, or MCP
+   * elicitation reaches the UI. Fsynced but fire-and-forget (output events
+   * are not awaited): losing the write degrades to the started-record
+   * classification, never to an unsafe claim. An asked call with no
+   * tool_result replays as a pending hold; `hold_kind` distinguishes approval
+   * and elicitation holds, and absence (including old logs) is an ordinary
+   * question-tool question. Never replayed as a message.
    */
   QUESTION_ASKED: "question_asked",
   /**
@@ -135,6 +138,11 @@ export interface LogEntry {
   reasoning_content?: string | null;
   tool_calls?: ToolCall[] | null;
   tool_call_id?: string | null;
+  /** Hold classification persisted on question_asked records. Absent on
+   *  ordinary question-tool asks and old logs (both read as ordinary). */
+  hold_kind?: HoldKind;
+  /** MCP server name for elicitation holds (forensics + honest resume error). */
+  hold_server?: string;
   /** Set on nested_tool_result records: the id of the call that dispatched this one. */
   parent_tool_call_id?: string;
   tool_name?: string;
@@ -471,8 +479,8 @@ export interface AgentForRestore extends AgentForReplay {
  * conversation", so throw CliError instead of silently starting over (a
  * silent start would surface later only as "why does the model not know X").
  *
- * Returns the replay count plus pending questions (question_asked with no
- * result): the entry point owns re-presenting them.
+ * Returns the replay count plus pending holds (question_asked with no
+ * result, classified by hold kind): the entry point owns resolving them.
  *
  * `opts.auto` marks a non-user resume (webui reconnect). Auto-resumes are
  * capped: MAX_CONSECUTIVE_AUTO_RESUMES without progress parks the session
@@ -543,12 +551,27 @@ export async function restoreSessionIntoAgent(
   }
 }
 
-/** A question that was asked but never answered: replay holds the call open
- *  and the entry point re-presents these to a human. */
+/** A hold that was asked but never answered: replay holds the call open and
+ *  the resume path resolves it according to kind (ordinary question, approval
+ *  gate hold, or MCP elicitation). */
 export interface PendingQuestion {
   toolCallId: string;
   /** The question defs as recorded in the question_asked entry's content. */
   questions: unknown;
+  /**
+   * Explicit hold classification. Omitted for ordinary question-tool asks
+   * (and old logs without the marker); "approval" and "elicitation" identify
+   * holds whose resume semantics differ from a question tool result.
+   */
+  kind?: HoldKind;
+  /** MCP server name for an elicitation hold. */
+  server?: string;
+  /** Latest durable approval verdict for an approval hold (from the APPROVAL
+   *  log source), when one landed before the interruption. */
+  approvalVerdict?: "allow" | "deny";
+  /** The model-issued tool call behind the hold (from the LLM entry), used to
+   *  re-enter the executor for an approval hold. */
+  toolCall?: ToolCall;
 }
 
 export interface ReplayResult {
@@ -581,6 +604,9 @@ export interface DurabilityFacts {
   answered: Set<string>;
   /** question_asked records, in log order. */
   asked: PendingQuestion[];
+  /** Latest approval verdict per tool_call_id (APPROVAL log source). Kept
+   *  separate from `answered`: an approval verdict alone is not a tool result. */
+  approvals: Map<string, "allow" | "deny">;
   /** Number of resume_attempt records (the livelock cap's counter). */
   resumeAttempts: number;
   /** Auto resume_attempt records since the last progress entry (the livelock
@@ -633,6 +659,8 @@ export function collectDurabilityFacts(entries: LogEntry[]): DurabilityFacts {
   const started = new Set<string>();
   const answered = new Set<string>();
   const asked: PendingQuestion[] = [];
+  const approvals = new Map<string, "allow" | "deny">();
+  const toolCallsById = new Map<string, ToolCall>();
   let resumeAttempts = 0;
   let consecutiveAutoResumes = 0;
   // Turn lifecycle (v2): whichever of turn_started/turn_end lands last
@@ -644,6 +672,27 @@ export function collectDurabilityFacts(entries: LogEntry[]): DurabilityFacts {
 
     if (source === LOG_SOURCE.TURN_STARTED) openTurn = true;
     else if (source === LOG_SOURCE.TURN_END) openTurn = false;
+
+    // Keep the model-issued call behind every held id so resume can re-enter
+    // the executor for an approval hold without re-deriving it from context.
+    if (source === LOG_SOURCE.LLM && Array.isArray(entry.tool_calls)) {
+      for (const tc of entry.tool_calls) {
+        if (tc && typeof tc.id === "string" && tc.id !== "") toolCallsById.set(tc.id, tc);
+      }
+    }
+
+    if (
+      source === LOG_SOURCE.APPROVAL &&
+      typeof entry.tool_call_id === "string" &&
+      entry.tool_call_id !== ""
+    ) {
+      const c = entry.content;
+      if (c !== null && typeof c === "object" && !Array.isArray(c)) {
+        const verdict =
+          (c as Record<string, unknown>).verdict === "allow" ? "allow" : "deny";
+        approvals.set(entry.tool_call_id, verdict);
+      }
+    }
 
     if (
       (source === LOG_SOURCE.TOOL_STARTED ||
@@ -666,7 +715,24 @@ export function collectDurabilityFacts(entries: LogEntry[]): DurabilityFacts {
         source === LOG_SOURCE.QUESTION_ASKED &&
         !asked.some((p) => p.toolCallId === entry.tool_call_id)
       ) {
-        asked.push({ toolCallId: entry.tool_call_id, questions: entry.content });
+        const kind =
+          entry.hold_kind === "approval" || entry.hold_kind === "elicitation"
+            ? entry.hold_kind
+            : undefined;
+        if (kind === "approval") {
+          asked.push({ toolCallId: entry.tool_call_id, questions: entry.content, kind });
+        } else if (kind === "elicitation") {
+          asked.push({
+            toolCallId: entry.tool_call_id,
+            questions: entry.content,
+            kind,
+            ...(typeof entry.hold_server === "string" && entry.hold_server !== ""
+              ? { server: entry.hold_server }
+              : {}),
+          });
+        } else {
+          asked.push({ toolCallId: entry.tool_call_id, questions: entry.content });
+        }
       }
     }
 
@@ -678,7 +744,20 @@ export function collectDurabilityFacts(entries: LogEntry[]): DurabilityFacts {
     }
   }
 
-  return { started, answered, asked, resumeAttempts, consecutiveAutoResumes, openTurn };
+  // Enrich marked holds after the full scan: an approval verdict may land
+  // after its question_asked row, and the tool call lives on the assistant
+  // entry that preceded it.
+  for (const q of asked) {
+    if (q.kind === undefined) continue;
+    const tc = toolCallsById.get(q.toolCallId);
+    if (tc) q.toolCall = tc;
+    if (q.kind === "approval") {
+      const verdict = approvals.get(q.toolCallId);
+      if (verdict) q.approvalVerdict = verdict;
+    }
+  }
+
+  return { started, answered, asked, approvals, resumeAttempts, consecutiveAutoResumes, openTurn };
 }
 
 /**
@@ -910,7 +989,17 @@ export function replayEntriesIntoContext(
   // missing result (dispatched = outcome-unknown, never-dispatched = safe to
   // retry, no records in the log = no claim); asked-but-unanswered questions
   // are held open so the user's answer lands as the real tool result.
-  const pendingQuestions = asked.filter((p) => !answered.has(p.toolCallId));
+  // Approval allow + tool_started already reached dispatch (side effects may
+  // have landed): never re-offer it as a pending hold -- the existing repair
+  // below synthesizes outcome-unknown. Every other unresolved hold stays
+  // pending for the resume path to resolve by kind.
+  const pendingQuestions = asked.filter((p) => {
+    if (answered.has(p.toolCallId)) return false;
+    if (p.kind === "approval" && p.approvalVerdict === "allow" && started.has(p.toolCallId)) {
+      return false;
+    }
+    return true;
+  });
   const durabilityActive = started.size > 0;
   const { messages: repaired } = repairToolCalls(messages, {
     holdUnresolved: new Set(pendingQuestions.map((p) => p.toolCallId)),

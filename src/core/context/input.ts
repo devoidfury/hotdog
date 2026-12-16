@@ -5,6 +5,19 @@
  * Canonical question shape, shared by the QUESTION output event, session replay buffers, and every Input implementation. 
  * The question-tool is the sole producer and normalizes all legacy aliases (snake_case allow_other, question/choices) into this form before emitting.
  */
+/**
+ * Classification of a durable UI hold that is not an ordinary question-tool
+ * question. Marked on the question output event and persisted on the
+ * question_asked log record; absent on ordinary question-tool asks and old
+ * logs (both classify as ordinary questions).
+ */
+export type HoldKind = "approval" | "elicitation";
+
+export const HOLD_KIND = {
+  APPROVAL: "approval",
+  ELICITATION: "elicitation",
+} as const;
+
 export interface QuestionDef {
   key: string;
   prompt: string;

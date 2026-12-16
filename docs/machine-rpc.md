@@ -136,7 +136,7 @@ hotdog rpc < commands.fifo | jq --unbuffered 'select(.type=="event") | {seq, eve
 ## Scope and non-goals (v1)
 
 - One process, one primary session (`hello` names it); the multi-session hub stays the webui's WebSocket protocol for now.
-- `-s <id>` continues a session (same contract as one-shot); questions held by the resumed log close honestly as unanswered -- the seam cannot re-ask a tool call that is gone.
+- `-s <id>` continues a session (same contract as one-shot); ordinary question-tool holds by the resumed log close honestly as unanswered -- the seam cannot re-ask a tool call that is gone. Approval holds honour the latest durable verdict (allow executes, deny blocks) and fail closed blocked when an open prompt cannot be re-presented over the seam; elicitation holds write an honest interrupted error result.
 - No auth: stdin/stdout is the trust boundary. Do not expose a raw RPC process over a socket; put a broker in front if you need one.
 - Authenticated/embedded use: the webui server already speaks the richer internal protocol; this document's contract is stdio only.
 

@@ -18,6 +18,7 @@ import { logger } from "@utils/logger.ts";
 import { buildTaskConfigOptions, SessionManager, type AgentLike } from "@core/session/index.ts";
 import { createAgentFactory } from "@core/agent-factory.ts";
 import { restoreSessionIntoAgent } from "@core/session/session-log.ts";
+import { resumeHeldCall, type HeldResumeAgent } from "@core/session/held-calls.ts";
 import { getSessionRow } from "@core/session/session-index.ts";
 import { registerTaskManagerService } from "../subagents/index.ts";
 import { USER_GATE_GRANTS_SERVICE, type UserGateGrantsService } from "../user-gate/index.ts";
@@ -57,6 +58,10 @@ async function runRpcServer(cli: CliArgv, core: CoreContext): Promise<number> {
       }
     }
     for (const q of pendingQuestions) {
+      if (q.kind !== undefined) {
+        await resumeHeldCall(agent as unknown as HeldResumeAgent, q);
+        continue;
+      }
       agent.addMessage(
         new Message({
           role: "tool",

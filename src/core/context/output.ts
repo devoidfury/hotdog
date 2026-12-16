@@ -1,5 +1,5 @@
 import type { ImageAttachment } from "./message.ts";
-import type { QuestionDef } from "./input.ts";
+import type { QuestionDef, HoldKind } from "./input.ts";
 import type { ToolResultContent } from "./wrappers.ts";
 import type { UsageTotals } from "../token-tracker.ts";
 
@@ -125,6 +125,9 @@ export interface CommandResultEvent {
 export interface QuestionEvent {
   type: typeof OUTPUT_EVENT.QUESTION;
   questions: QuestionDef[];
+  /** Explicit hold classification for approval gates and MCP elicitations.
+   *  Ordinary question-tool asks omit it. */
+  holdKind?: HoldKind;
 }
 
 export interface StreamingChunkEvent {

@@ -5,10 +5,12 @@
 // prompts, out-of-band approvals). This module converts one into the harness
 // question shape and presents it through the SAME input seam the question
 // tool uses -- including the "question" output event carrying the active
-// tool call's id. That is the durability move: the session-log extension
-// writes question_asked against that tool_call_id, so a held elicitation
-// re-presents after a restart exactly like a question-tool call, and the
-// answer lands as that call's real tool result.
+// tool call's id and holdKind "elicitation". That is the durability move:
+// the session-log extension writes question_asked against that tool_call_id
+// with hold_kind "elicitation" and hold_server. A held elicitation is NOT
+// replayed as an ordinary question after a restart: the restarted client
+// cannot deliver an answer to the in-flight server call, so resume writes an
+// honest interrupted error tool result instead of injecting an answer.
 //
 // Spec note (2025-06-18+ form mode): result is
 //   { action: "accept", content? } | { action: "decline" } | { action: "cancel" }
@@ -258,6 +260,7 @@ export function createElicitationHandler(
       // question_asked under this tool_call_id, replay re-presents it.
       agent.emitOutput("question", {
         questions: converted.questions,
+        holdKind: "elicitation",
         server: serverName,
         ...(typeof toolCallId === "string" && toolCallId ? { toolCallId } : {}),
       });

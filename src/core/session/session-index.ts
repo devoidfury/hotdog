@@ -334,7 +334,11 @@ export function closeSessionIndex(): void {
 export function deriveSessionState(facts: {
   started: Set<string>;
   answered: Set<string>;
-  asked: Array<{ toolCallId: string }>;
+  asked: Array<{
+    toolCallId: string;
+    kind?: "approval" | "elicitation";
+    approvalVerdict?: "allow" | "deny";
+  }>;
   consecutiveAutoResumes?: number;
   /** v2 turn lifecycle: the log's last turn never reached turn_end. */
   openTurn?: boolean;
@@ -342,9 +346,17 @@ export function deriveSessionState(facts: {
   if ((facts.consecutiveAutoResumes ?? 0) >= MAX_CONSECUTIVE_AUTO_RESUMES) {
     return SESSION_STATE.PARKED;
   }
-  for (const q of facts.asked) {
-    if (!facts.answered.has(q.toolCallId)) return SESSION_STATE.AWAITING_QUESTION;
+  const unresolved = facts.asked.filter((q) => !facts.answered.has(q.toolCallId));
+  for (const q of unresolved) {
+    // Ordinary questions and an approval prompt not yet decided await a human.
+    // A decided approval hold (verdict row present) or an MCP elicitation is
+    // interrupted work that resume resolves without re-prompting (blocked /
+    // executor / honest error result), never awaiting_question.
+    const awaitHuman =
+      q.kind === undefined || (q.kind === "approval" && q.approvalVerdict === undefined);
+    if (awaitHuman) return SESSION_STATE.AWAITING_QUESTION;
   }
+  if (unresolved.length > 0) return SESSION_STATE.INTERRUPTED;
   // An open v2 turn is an interrupted turn even when no tool call dangles
   // (crash mid-generation leaves a clean-looking tail).
   if (facts.openTurn) return SESSION_STATE.INTERRUPTED;

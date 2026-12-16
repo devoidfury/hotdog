@@ -16,6 +16,11 @@ import { Message } from "@core/context/message.ts";
 import { formatToolResult } from "@core/extensions/tool-utils.ts";
 import { createAgentFactory } from "@core/agent-factory.ts";
 import { restoreSessionIntoAgent, type PendingQuestion } from "@core/session/session-log.ts";
+import {
+  resumeHeldCall,
+  writeUnansweredHeldResult,
+  type HeldResumeAgent,
+} from "@core/session/held-calls.ts";
 import { getSessionRow } from "@core/session/session-index.ts";
 import { CoreContext, ExtensionInstance } from "@core/extensions/types.ts";
 import { ExtensionError, formatError } from "@core/error.ts";
@@ -629,31 +634,50 @@ export async function resumeUnansweredQuestions(
       }),
     );
   };
+  const writeUnanswered = (h: PendingQuestion, why?: string): void => {
+    if (h.kind === undefined) {
+      writeToolResult(
+        h.toolCallId,
+        why
+          ? `Question unanswered: the resume was interrupted (${why}); the question was not answered.`
+          : "Question unanswered: the hold was dismissed before an answer.",
+        false,
+      );
+    } else {
+      writeUnansweredHeldResult(agent as unknown as HeldResumeAgent, h, why);
+    }
+  };
   while (held.length > 0) {
     const q = held[0]!;
-    let content: string;
-    let success = true;
-    if (input) {
+    if (q.kind !== undefined) {
       try {
-        const answers = await input.collectAnswers(q.questions as QuestionDef[], null);
-        content = JSON.stringify(answers, null, 2);
+        const running = resumeHeldCall(agent as unknown as HeldResumeAgent, q);
+        if (running) await running;
       } catch (e: unknown) {
         // Sweep this and every remaining held call closed, then rethrow:
         // the prompt returns on a wire-valid context.
         const why = formatError(e);
-        for (const h of held.splice(0)) {
-          writeToolResult(
-            h.toolCallId,
-            `Question unanswered: the resume was interrupted (${why}); the question was not answered.`,
-            false,
-          );
-        }
+        for (const h of held.splice(0)) writeUnanswered(h, why);
         throw e;
       }
-    } else {
-      // No human reachable: honest unanswered, same wording class as one-shot.
-      content = "User is not connected (no interactive input); this question was not answered.";
-      success = false;
+      held.shift();
+      continue;
+    }
+    let content: string;
+    let success = true;
+    try {
+      if (input) {
+        const answers = await input.collectAnswers(q.questions as QuestionDef[], null);
+        content = JSON.stringify(answers, null, 2);
+      } else {
+        // No human reachable: honest unanswered, same wording class as one-shot.
+        content = "User is not connected (no interactive input); this question was not answered.";
+        success = false;
+      }
+    } catch (e: unknown) {
+      const why = formatError(e);
+      for (const h of held.splice(0)) writeUnanswered(h, why);
+      throw e;
     }
     writeToolResult(q.toolCallId, content, success);
     held.shift();

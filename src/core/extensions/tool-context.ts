@@ -50,6 +50,12 @@ export interface DefaultToolContext extends Record<string, unknown> {
    */
   abortSignal?: AbortSignal;
   /**
+   * Set by the ToolExecutor only when resuming an approval hold whose durable
+   * verdict is allow: the approvals gate may resolve its ask without
+   * re-prompting, while live deny rules still win.
+   */
+  durableApproval?: "allow";
+  /**
    * Nested-call dispatcher, mounted by ToolExecutor on every call context:
    * dispatch one further call as if the model had made it, under this call's
    * attribution. Hand-built contexts (test doubles) may leave it unmounted;

@@ -1002,7 +1002,7 @@ describe("session-log SESSION_END reclaim", () => {
       await before({ toolCallId: "bf-1", toolName: "bash", input: "{}", agent: { sessionId: sid1 } });
       await before({ toolCallId: "bf-2", toolName: "bash", input: "{}", agent: { sessionId: sid2 } });
       // Sanity: both failures are recorded and block their calls.
-      expect(gate({ toolCallId: "bf-1" })?.action).toBe("block");
+      expect(gate({ toolCallId: "bf-1", agent: { sessionId: sid1 } })?.action).toBe("block");
       // Re-record (the gate consumes the entry on block).
       await before({ toolCallId: "bf-1", toolName: "bash", input: "{}", agent: { sessionId: sid1 } });
 
@@ -1010,8 +1010,8 @@ describe("session-log SESSION_END reclaim", () => {
 
       // The dead session's pending failure is gone (its call can never be
       // answered again); the other session's barrier is untouched.
-      expect(gate({ toolCallId: "bf-1" })).toBeUndefined();
-      expect(gate({ toolCallId: "bf-2" })?.action).toBe("block");
+      expect(gate({ toolCallId: "bf-1", agent: { sessionId: sid1 } })).toBeUndefined();
+      expect(gate({ toolCallId: "bf-2", agent: { sessionId: sid2 } })?.action).toBe("block");
     } finally {
       for (const sid of [sid1, sid2]) {
         try { rmSync(join(SESSIONS_DIR, `${sid}.jsonl`), { recursive: true, force: true }); } catch {}
@@ -1433,6 +1433,57 @@ describe("session-log: approval verdict records", () => {
       const entries = await readSessionEntries(sessionId);
       expect(entries.filter((e) => e.source === LOG_SOURCE.QUESTION_ASKED)).toHaveLength(0);
       expect(entries.filter((e) => e.source === LOG_SOURCE.APPROVAL)).toHaveLength(1);
+    } finally {
+      cleanupTestFile(sessionId);
+    }
+  });
+});
+
+describe("session-log: question_asked hold kind persistence", () => {
+  it("persists hold_kind for approval and elicitation, plus hold_server; ordinary questions stay unmarked", async () => {
+    const sessionId = `test-question-holds-${Date.now()}`;
+    try {
+      const ext = await create(createMockCore() as any) as any;
+      const hook = ext.hooks[HOOKS.OUTPUT_EVENT] as (ctx: any) => Promise<void>;
+
+      await hook({
+        type: "question",
+        data: {
+          toolCallId: "appr-1",
+          holdKind: "approval",
+          questions: [{ key: "approve", prompt: "Approve?" }],
+        },
+        agent: { sessionId },
+      });
+      await hook({
+        type: "question",
+        data: {
+          toolCallId: "mcp-1",
+          holdKind: "elicitation",
+          server: "stripe",
+          questions: [{ key: "pin", prompt: "[mcp:stripe] PIN?" }],
+        },
+        agent: { sessionId },
+      });
+      await hook({
+        type: "question",
+        data: {
+          toolCallId: "q-1",
+          questions: [{ key: "mode", prompt: "Which?" }],
+        },
+        agent: { sessionId },
+      });
+
+      const entries = await readSessionEntries(sessionId);
+      expect(entries).toHaveLength(3);
+      expect(entries[0]!.source).toBe(LOG_SOURCE.QUESTION_ASKED);
+      expect(entries[0]!.hold_kind).toBe("approval");
+      expect(entries[0]!.hold_server).toBeUndefined();
+      expect(entries[1]!.hold_kind).toBe("elicitation");
+      expect(entries[1]!.hold_server).toBe("stripe");
+      expect(entries[2]!.hold_kind).toBeUndefined();
+      expect(entries[2]!.hold_server).toBeUndefined();
+      expect(entries[2]!.content).toEqual([{ key: "mode", prompt: "Which?" }]);
     } finally {
       cleanupTestFile(sessionId);
     }

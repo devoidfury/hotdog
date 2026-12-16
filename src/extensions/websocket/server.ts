@@ -35,7 +35,12 @@ import { logger } from "@utils/logger.ts";
 import { resolveSttTarget } from "@core/config/stt.ts";
 import { SessionRegistry } from "./session-registry.ts";
 import { attachResumedSession, attachToMostRecentSession, fallbackAttach } from "./attach.ts";
-import { createAndAttachSession, parseResumeParams, resumedHeldQuestions } from "./resume.ts";
+import {
+  createAndAttachSession,
+  dismissResumedQuestions,
+  parseResumeParams,
+  resumedHeldQuestions,
+} from "./resume.ts";
 import { routeMessage } from "./message-routing.ts";
 import {
   WORKSPACE_STATUS_SERVICE,
@@ -260,11 +265,14 @@ export function createWsServer(
     // boot bag reference.
     toolExecResolved: () => (core.resolved as Record<string, unknown> | undefined) ?? {},
     onSessionDeleted: (sid) => {
-      // Drop the hold FIRST: dropSession cancels the pending question, and
-      // the resolve callback checks resumedHeldQuestions before touching the
-      // (now deleted) session's agent or bus.
+      // Close any held resumed calls honestly while the agent is still
+      // reachable (a new prompt / deleted session path), then drop bridge
+      // state. dropSession cancels any still-live question.
+      if (bridge) {
+        dismissResumedQuestions(bridge, registry, sid);
+        bridge.dropSession(sid);
+      }
       resumedHeldQuestions.delete(sid);
-      bridge?.dropSession(sid);
     },
   });
 

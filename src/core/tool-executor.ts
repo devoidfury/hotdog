@@ -34,6 +34,15 @@ export interface ToolResult {
   stopLoop?: boolean;
 }
 
+export interface ToolExecuteOptions {
+  /**
+   * Tool call ids carrying a durable approval verdict from a resumed hold.
+   * The approvals gate may answer its ask without re-prompting for exactly
+   * these calls; deny rules still run first and win.
+   */
+  durableApprovals?: ReadonlySet<string>;
+}
+
 export interface ToolExecutorDeps {
   toolRegistry: ToolRegistry;
   hooks: HookSystem;
@@ -127,6 +136,7 @@ export class ToolExecutor {
   async execute(
     toolCalls: ToolCall[],
     availableToolNames?: string[],
+    opts: ToolExecuteOptions = {},
   ): Promise<{ outcome: "continue" | "return"; toolResults: ToolResult[] }> {
     const toolResults: ToolResult[] = [];
 
@@ -136,7 +146,7 @@ export class ToolExecutor {
       const tc = toolCalls[i]!;
       let result: ToolResult;
       try {
-        result = await this.executeSingle(tc, available);
+        result = await this.executeSingle(tc, available, opts);
       } catch (e: unknown) {
         const toolName = tc.function?.name || "(unknown)";
         const toolCallId = tc.id || "";
@@ -242,8 +252,12 @@ export class ToolExecutor {
     }
   }
 
-  async executeSingle(tc: ToolCall, available: Set<string>): Promise<ToolResult> {
-    return this.#runToolCall(tc, available);
+  async executeSingle(
+    tc: ToolCall,
+    available: Set<string>,
+    opts: ToolExecuteOptions = {},
+  ): Promise<ToolResult> {
+    return this.#runToolCall(tc, available, undefined, opts);
   }
 
   /**
@@ -256,6 +270,7 @@ export class ToolExecutor {
     tc: ToolCall,
     available: Set<string>,
     nested?: NestedRun,
+    opts: ToolExecuteOptions = {},
   ): Promise<ToolResult> {
     const toolName = tc.function?.name;
     const toolCallId = tc.id;
@@ -325,6 +340,9 @@ export class ToolExecutor {
     // handlers only mount services on toolCtx/agent, so running them earlier
     // is order-neutral for everything else.
     const toolCtx = this.#buildToolContext(toolCallId, callSignal);
+    if (toolCallId && opts.durableApprovals?.has(toolCallId)) {
+      toolCtx.set("durableApproval", "allow");
+    }
     await hooks.notifyHooks(HOOKS.AGENT_TOOL_CONTEXT, { toolCtx, toolName, agent });
 
     // failOnError: a gate handler that throws must not be treated as a

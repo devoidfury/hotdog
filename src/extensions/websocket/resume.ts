@@ -23,6 +23,13 @@ import { Message } from "@core/context/message.ts";
 import { formatToolResult } from "@core/extensions/tool-utils.ts";
 import type { QuestionDef } from "@core/context/input.ts";
 import { logger } from "@utils/logger.ts";
+import {
+  planHeldCall,
+  resumeHeldCall,
+  writeHeldResult,
+  writeUnansweredHeldResult,
+  type HeldResumeAgent,
+} from "@core/session/held-calls.ts";
 import type { WebSocketQuestionBridge } from "./question-input.ts";
 import { S2C, errorFrame } from "./protocol.ts";
 import { bumpListMembership } from "./list-gen.ts";
@@ -225,6 +232,20 @@ export function seedResumedQuestions(
   pending: PendingQuestion[],
 ): void {
   if (pending.length === 0) return;
+  if (pending.every((p) => p.kind === undefined)) {
+    seedOrdinaryResumedQuestions(bridge, registry, sessionId, pending);
+    return;
+  }
+  seedMixedResumedQuestions(bridge, registry, sessionId, pending);
+}
+
+/** The existing ordinary-question resume chain, byte-identical for question-tool holds. */
+function seedOrdinaryResumedQuestions(
+  bridge: WebSocketQuestionBridge,
+  registry: SessionRegistry,
+  sessionId: string,
+  pending: PendingQuestion[],
+): void {
   resumedHeldQuestions.set(sessionId, pending.slice());
   const injectNext = (queue: PendingQuestion[]): void => {
     const q = queue[0];
@@ -265,6 +286,104 @@ export function seedResumedQuestions(
   injectNext(pending);
 }
 
+/** The held approval execution currently being resumed, per session. It lets
+ *  dismiss release a live gate prompt honestly instead of writing a duplicate
+ *  result in front of the executor's own. */
+const activeResumeHolds = new Map<string, PendingQuestion>();
+
+function seedMixedResumedQuestions(
+  bridge: WebSocketQuestionBridge,
+  registry: SessionRegistry,
+  sessionId: string,
+  pending: PendingQuestion[],
+): void {
+  resumedHeldQuestions.set(sessionId, pending.slice());
+  const finish = (): void => {
+    resumedHeldQuestions.delete(sessionId);
+    registry.getSessionManager().getBus(sessionId)?.enqueue("", { continuation: true });
+  };
+  const advance = (queue: PendingQuestion[]): void => {
+    let rest = queue;
+    while (rest.length > 0) {
+      if (!resumedHeldQuestions.has(sessionId)) return;
+      const q = rest[0]!;
+      if (q.kind === undefined) {
+        bridge.inject(sessionId, q.questions as QuestionDef[], (answers, cancelled) => {
+          if (!resumedHeldQuestions.has(sessionId)) return;
+          const agent = registry.get(sessionId)?.agent;
+          if (!agent) return;
+          agent.addMessage(
+            cancelled
+              ? resumedToolResult(
+                  "Question unanswered: it was dismissed without an answer (cancel resolves with defaults, and defaults are not the user's reply).",
+                  q.toolCallId,
+                  false,
+                )
+              : resumedToolResult(JSON.stringify(answers, null, 2), q.toolCallId, true),
+          );
+          const tail = rest.slice(1);
+          if (tail.length > 0) {
+            resumedHeldQuestions.set(sessionId, tail);
+            advance(tail);
+            return;
+          }
+          finish();
+        });
+        registry.broadcast({
+          type: S2C.QUESTION,
+          sessionId,
+          questions: q.questions as QuestionDef[],
+        });
+        return;
+      }
+      const agent = registry.get(sessionId)?.agent;
+      if (!agent) return;
+      const plan = planHeldCall(q);
+      if (plan.action === "result") {
+        writeHeldResult(agent as unknown as HeldResumeAgent, q, plan.content, plan.success);
+        rest = rest.slice(1);
+        resumedHeldQuestions.set(sessionId, rest);
+        continue;
+      }
+      if (plan.action === "execute") {
+        resumedHeldQuestions.set(sessionId, rest);
+        // Defer the first step one microtask: a synchronous dismiss right after
+        // seeding can close the hold before any prompt or tool starts.
+        queueMicrotask(() => {
+          if (!resumedHeldQuestions.has(sessionId)) return;
+          const live = registry.get(sessionId)?.agent;
+          if (!live) return;
+          const heldAgent = live as unknown as HeldResumeAgent;
+          activeResumeHolds.set(sessionId, q);
+          const running = resumeHeldCall(heldAgent, q);
+          const afterDone = (): void => {
+            if (activeResumeHolds.get(sessionId) === q) activeResumeHolds.delete(sessionId);
+            if (!resumedHeldQuestions.has(sessionId)) return;
+            const tail = rest.slice(1);
+            if (tail.length === 0) {
+              finish();
+              return;
+            }
+            resumedHeldQuestions.set(sessionId, tail);
+            advance(tail);
+          };
+          if (running) {
+            void running.then(afterDone);
+          } else {
+            if (activeResumeHolds.get(sessionId) === q) activeResumeHolds.delete(sessionId);
+            afterDone();
+          }
+        });
+        return;
+      }
+      return;
+    }
+    if (!resumedHeldQuestions.has(sessionId)) return;
+    finish();
+  };
+  advance(pending.slice());
+}
+
 /**
  * A new prompt abandons any still-held resumed questions: each unanswered
  * call gets an honest error tool result so the context stays wire-valid.
@@ -279,8 +398,18 @@ export function dismissResumedQuestions(
   const held = resumedHeldQuestions.get(sessionId);
   if (!held || held.length === 0) return;
   const agent = registry.get(sessionId)?.agent;
+  const active = activeResumeHolds.get(sessionId);
+  activeResumeHolds.delete(sessionId);
   resumedHeldQuestions.delete(sessionId);
-  bridge.remove(sessionId); // the queued resolve would write a duplicate answer
+  if (active && typeof bridge.hasPending === "function" && bridge.hasPending(sessionId)) {
+    // A resumed approval prompt is live through the gate: release it as
+    // unanswered so the gate fails closed and the executor records the
+    // honest error result itself (never allow, never answer-as-result).
+    bridge.resolveUnanswered(sessionId, "approval hold dismissed before an answer (unanswered)");
+  } else {
+    // the queued resolve would write a duplicate answer
+    bridge.remove(sessionId);
+  }
   // Clear any question card still on clients -- answering a stale one would
   // get "No pending question" back. Same event as the live answer path,
   // flagged dismissed with empty answers.
@@ -292,13 +421,18 @@ export function dismissResumedQuestions(
   });
   if (!agent) return;
   for (const q of held) {
-    agent.addMessage(
-      resumedToolResult(
-        "Question unanswered: a new message arrived before an answer; the question was dismissed.",
-        q.toolCallId,
-        false,
-      ),
-    );
+    if (q === active) continue; // its executor/gate outcome is the result
+    if (q.kind === undefined) {
+      agent.addMessage(
+        resumedToolResult(
+          "Question unanswered: a new message arrived before an answer; the question was dismissed.",
+          q.toolCallId,
+          false,
+        ),
+      );
+    } else {
+      writeUnansweredHeldResult(agent as unknown as HeldResumeAgent, q);
+    }
   }
 }
 

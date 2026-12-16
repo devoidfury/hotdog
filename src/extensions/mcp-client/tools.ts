@@ -80,7 +80,9 @@ export class McpTool {
     try {
       // The elicitation seam rides the tool context: when the server sends
       // elicitation/create during this call, it becomes a question through
-      // the same input seam (and question_asked durability) as question-tool,
+      // the same input seam as question-tool and records a durable
+      // question_asked marked hold_kind "elicitation" (resume closes it with
+      // an honest interrupted error result, never an injected answer),
       // attributed to this server so third-party text never masquerades as a
       // harness prompt at the human boundary.
       const elicitation = ctx

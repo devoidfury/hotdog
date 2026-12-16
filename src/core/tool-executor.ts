@@ -1,6 +1,7 @@
 import { Message, type ToolCall, type ImageAttachment } from "./context/message.ts";
 import { formatError, AssistantRetryableError, ToolError, TransientError } from "./error.ts";
 import { HOOKS, type HookSystem, type GateAction, type ToolResultHookResult } from "./hooks.ts";
+import { applyContentFilter } from "./content-filter.ts";
 import { logger } from "@utils/logger.ts";
 import { sleep } from "@utils/promise.ts";
 import { ToolContext, type NestedCallInput, type NestedCallOptions, type NestedCallResult } from "./extensions/tool-context.ts";
@@ -498,6 +499,12 @@ export class ToolExecutor {
     );
     // A handler's { result } is adopted in place (undefined is never written).
     result = resultPayload.result;
+    result = applyContentFilter(hooks, "tool.result", result, {
+      toolName,
+      toolCallId,
+      success,
+      sessionId: agent.sessionId,
+    });
     const images = (result as { images?: unknown })?.images ?? null;
 
     // The tool's answer is stored as a PART, never as model-facing text: the

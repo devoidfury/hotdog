@@ -18,6 +18,8 @@ import {
 import { rendererMountPosture } from "@extensions/ui-interactive-cli/split-bridge.ts";
 import type { BuildAgentConfig } from "@core/config/index.ts";
 import { printConfigDebug } from "./config-trace.ts";
+import { applyContentFilter } from "@core/content-filter.ts";
+import type { HookSystem } from "@core/hooks.ts";
 
 // Name for the synthetic baseUrl probe when no provider resolves to it.
 // Deliberately not a legal provider name, so it can never collide.
@@ -44,7 +46,7 @@ export async function runInfo(cli: CliArgv, core: CoreContext): Promise<number> 
 
   if (cli.configDebug) {
     // Layer tracing wants the file values, not the resolved merge.
-    return await printConfigDebug(cli, await loadConfig(cli.config, configDir), providers, resolved);
+    return await printConfigDebug(cli, await loadConfig(cli.config, configDir), providers, resolved, core.hooks);
   }
 
   // Extension-owned status (the skills extension reports its own path and
@@ -105,10 +107,10 @@ export async function runInfo(cli: CliArgv, core: CoreContext): Promise<number> 
   const extensionStatus = await getExtensionStatuses(config, core.extensions);
 
   if (cli.wantsJson) {
-    return printInfoJson(resolved, modelRegistry, providers, panels, connectivity, config, extensionStatus, providerHealthMap);
+    return printInfoJson(resolved, modelRegistry, providers, panels, connectivity, config, extensionStatus, providerHealthMap, core.hooks);
   }
 
-  return printInfoText(resolved, modelRegistry, providers, panels, config, extensionStatus, providerHealthMap, baseUrlVerdict);
+  return printInfoText(resolved, modelRegistry, providers, panels, config, extensionStatus, providerHealthMap, baseUrlVerdict, core.hooks);
 }
 
 interface ExtensionStatus {
@@ -171,26 +173,30 @@ function printInfoText(
   extensionStatus: ExtensionStatus[],
   providerHealthMap: Map<string, { down: boolean; reason: string | null }> = new Map(),
   baseUrlVerdict: { down: boolean; reason: string | null } | null = null,
+  hooks?: HookSystem,
 ): number {
-  console.log("=== Agent Harness Info ===");
-  console.log();
-  console.log("Configuration:");
+  const print = (line = "") => console.log(
+    hooks ? (applyContentFilter(hooks, "diagnostic", line, { surface: "info", format: "text" }) as string) : line,
+  );
+  print("=== Agent Harness Info ===");
+  print();
+  print("Configuration:");
   const configDirAbs = resolved.configDir || resolveConfigDir(undefined);
-  console.log(`  Config Dir:      ${configDirAbs}`);
-  console.log(`  AI URL:          ${resolved.baseUrl}`);
-  console.log(`  Default Model:   ${resolved.model || "(none)"}`);
-  console.log(`  Chat Timeout:    ${resolved.chatTimeout}s`);
-  console.log(`  Profile:         ${resolved.profileName}`);
+  print(`  Config Dir:      ${configDirAbs}`);
+  print(`  AI URL:          ${resolved.baseUrl}`);
+  print(`  Default Model:   ${resolved.model || "(none)"}`);
+  print(`  Chat Timeout:    ${resolved.chatTimeout}s`);
+  print(`  Profile:         ${resolved.profileName}`);
   // Tool execution plane posture: never silent. The degraded flag is runtime
   // state on the shared broker, so it is passed in rather than read from the
   // resolved config. The fence display is the BOOT posture: `/fence` is
   // per-session runtime state, so it cannot color one shared line -- live
   // overrides get their own enumeration below (empty in a plain `hotdog info`
   // process, which has no sessions at all).
-  console.log(`  Tools Exec:      ${toolExecModeLabel(resolved, sharedToolExecDegraded(), execFenceDisplay(resolved))}`);
+  print(`  Tools Exec:      ${toolExecModeLabel(resolved, sharedToolExecDegraded(), execFenceDisplay(resolved))}`);
   const fenceOverrides = execFenceOverrides();
   if (fenceOverrides.length > 0) {
-    console.log(
+    print(
       `  Fence Overrides: ${fenceOverrides.map((o) => `${o.session}=${o.policy}`).join(", ")}`,
     );
   }
@@ -205,19 +211,19 @@ function printInfoText(
     process.stdout.isTTY,
     process.env.TERM,
   );
-  console.log(`  Renderer:        ${rendererPosture.mode} (${rendererPosture.reason})`);
+  print(`  Renderer:        ${rendererPosture.mode} (${rendererPosture.reason})`);
   if (resolved.profileDef?.whitelistTools) {
-    console.log(`  Whitelist Tools: ${(resolved.profileDef.whitelistTools as string[]).join(", ")}`);
+    print(`  Whitelist Tools: ${(resolved.profileDef.whitelistTools as string[]).join(", ")}`);
   }
   if ((resolved.profileDef?.blacklistTools as string[])?.length > 0) {
-    console.log(`  Blacklist Tools: ${(resolved.profileDef!.blacklistTools as string[]).join(", ")}`);
+    print(`  Blacklist Tools: ${(resolved.profileDef!.blacklistTools as string[]).join(", ")}`);
   }
 
-  printExtensionsSection(extensionStatus);
+  printExtensionsSection(extensionStatus, print);
 
   if (providers.length > 0 || baseUrlVerdict) {
-    console.log();
-    console.log("Providers:");
+    print();
+    print("Providers:");
     for (const p of providers) {
       const isActive = resolved.activeProvider === p.name;
       const isDefault = (config?.defaultProvider as string) === p.name;
@@ -228,7 +234,7 @@ function printInfoText(
       // never probed; map absence, treated as up elsewhere, prints nothing).
       const h = providerHealthMap.get(p.name);
       const healthNote = h ? (h.down ? `  down: ${h.reason ?? "probe failed"}` : "  up") : "";
-      console.log(`  ${p.name}${marker} → ${displayUrl}  [${modelNames}]${healthNote}`);
+      print(`  ${p.name}${marker} → ${displayUrl}  [${modelNames}]${healthNote}`);
     }
     // The synthetic baseUrl probe: shown only when no provider already answers
     // for that url (otherwise its verdict is one of the lines above).
@@ -236,36 +242,36 @@ function printInfoText(
       const note = baseUrlVerdict.down
         ? `  down: ${baseUrlVerdict.reason ?? "probe failed"}`
         : "  up";
-      console.log(`  (base url) → ${resolved.baseUrl}${note}`);
+      print(`  (base url) → ${resolved.baseUrl}${note}`);
     }
     if (resolved.activeProvider) {
-      console.log();
-      console.log(`Active Provider: ${resolved.activeProvider}`);
+      print();
+      print(`Active Provider: ${resolved.activeProvider}`);
     }
   }
 
-  console.log();
+  print();
   const selected = selectedModelInfo(resolved, modelRegistry);
-  console.log(`Models (${Object.keys(modelRegistry).length}):`);
+  print(`Models (${Object.keys(modelRegistry).length}):`);
   if (Object.keys(modelRegistry).length === 0) {
-    console.log("  catalog is empty; models still resolve from --model, HOTDOG_MODEL, defaultModel, or provider models");
+    print("  catalog is empty; models still resolve from --model, HOTDOG_MODEL, defaultModel, or provider models");
   }
   for (const name of Object.keys(modelRegistry)) {
     const m = modelRegistry[name] as Record<string, unknown>;
     const tagStr = ((m.tags as string[]) || []).length > 0 ? (m.tags as string[]).join(", ") : "no tags";
-    console.log(`  ${name} [${tagStr}]`);
+    print(`  ${name} [${tagStr}]`);
   }
-  console.log(
+  print(
     selected
       ? `  Selected: ${selected.name} -- context window ${selected.contextWindow} (${selected.contextWindowSource})`
       : "  Selected: (none)",
   );
-  printInfoPanels(panels);
+  printInfoPanels(panels, print);
 
   const mcpServers = (config?.mcpServers as McpServerDef[]) || [];
   if (mcpServers.length > 0) {
-    console.log();
-    console.log("MCP Servers:");
+    print();
+    print("MCP Servers:");
     for (const server of mcpServers) {
       const enabled = server.enabled !== false ? "enabled" : "disabled";
       const transport = server.url
@@ -273,7 +279,7 @@ function printInfoText(
         : server.command
           ? `stdio (${server.command})`
           : "unknown";
-      console.log(`  ${server.name}: ${transport} [${enabled}]`);
+      print(`  ${server.name}: ${transport} [${enabled}]`);
     }
   }
 
@@ -283,34 +289,34 @@ function printInfoText(
 // Extensions section: what the scan found, which instances are live in this
 // session, and which are switched off (`(disabled)` in config) or excluded by
 // `extensionAutoload: false` / `extensions` list selection (`(not loaded)`).
-function printExtensionsSection(status: ExtensionStatus[]): void {
+function printExtensionsSection(status: ExtensionStatus[], print: (line?: string) => void): void {
   if (status.length === 0) return;
   const loaded = status.filter((s) => s.loaded).length;
   const disabled = status.filter((s) => !s.enabled).length;
-  console.log();
-  console.log(`Extensions (${loaded} loaded, ${disabled} disabled):`);
+  print();
+  print(`Extensions (${loaded} loaded, ${disabled} disabled):`);
   for (const s of status) {
     const mark = s.loaded ? "" : !s.enabled ? " (disabled)" : " (not loaded)";
-    console.log(`  ${s.name}${mark}`);
+    print(`  ${s.name}${mark}`);
   }
 }
 
 // Renders extension-contributed status panels. Nothing here knows what any
 // extension measures: keys come from the panel, casing and alignment from here.
-function printInfoPanels(panels: ExtensionInfoPanel[]): void {
+function printInfoPanels(panels: ExtensionInfoPanel[], print: (line?: string) => void): void {
   for (const panel of panels) {
-    console.log();
-    console.log(`${labelFor(panel.name)}:`);
+    print();
+    print(`${labelFor(panel.name)}:`);
     for (const section of panel.sections) {
       // A titled block indents its fields so the grouping stays visible.
       const indent = section.title ? "    " : "  ";
       if (section.title) {
-        console.log(`  ${labelFor(section.title)}:`);
+        print(`  ${labelFor(section.title)}:`);
       }
       // Values in a block line up on the longest key, like the Configuration block.
       const width = section.fields.reduce((max, f) => Math.max(max, f.key.length), 0);
       for (const { key, value } of section.fields) {
-        console.log(`${indent}${`${labelFor(key)}:`.padEnd(width + 2)}${formatInfoValue(value)}`);
+        print(`${indent}${`${labelFor(key)}:`.padEnd(width + 2)}${formatInfoValue(value)}`);
       }
     }
   }
@@ -354,6 +360,7 @@ function printInfoJson(
   config: Record<string, unknown>,
   extensionStatus: ExtensionStatus[],
   providerHealthMap: Map<string, { down: boolean; reason: string | null }> = new Map(),
+  hooks?: HookSystem,
 ): number {
   // Tool plane posture in the JSON mirror of the text line above: the fence
   // is the BOOT posture (probe result -- "bwrap"/"seatbelt" jailed, "off" by
@@ -439,6 +446,9 @@ function printInfoJson(
       error: connectivity.error || null,
     },
   };
-  console.log(JSON.stringify(json, null, 2));
+  const filtered = hooks
+    ? applyContentFilter(hooks, "diagnostic", json, { surface: "info", format: "json" })
+    : json;
+  console.log(JSON.stringify(filtered, null, 2));
   return 0;
 }

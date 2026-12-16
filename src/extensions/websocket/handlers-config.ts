@@ -95,6 +95,7 @@ import { getNested } from "@utils/objects.ts";
 import { formatError } from "@core/error.ts";
 import { logger } from "@utils/logger.ts";
 import type { CoreContext } from "@core/extensions/types.ts";
+import { applyContentFilter } from "@core/content-filter.ts";
 import { providerDefField } from "@core/config/providers.ts";
 import {
   S2C,
@@ -371,7 +372,7 @@ export async function buildConfigSnapshot(
     }
   }
 
-  return {
+  const payload = {
     ts: Date.now(),
     configDir,
     files,
@@ -379,6 +380,17 @@ export async function buildConfigSnapshot(
     sections,
     ...(truncatedFindings || truncatedRows ? { truncated: true } : {}),
   };
+  return applyContentFilter(core.hooks, "diagnostic", payload, {
+    surface: "webui.configSnapshot",
+    format: "json",
+  }) as Omit<ConfigSnapshotResultWire, "type">;
+}
+
+function filteredConfigReply<T extends Record<string, unknown>>(core: CoreContext, frame: T): T {
+  return applyContentFilter(core.hooks, "diagnostic", frame, {
+    surface: "webui.configSnapshot",
+    format: "json",
+  }) as T;
 }
 
 export async function handleConfigSnapshot(ctx: RouteContext): Promise<void> {
@@ -389,11 +401,11 @@ export async function handleConfigSnapshot(ctx: RouteContext): Promise<void> {
     .then((payload) => {
       // requestId rides last so an echoed non-number (undefined) simply
       // drops out of the JSON instead of shadowing the payload.
-      SessionRegistry.sendSafe(ws, {
+      SessionRegistry.sendSafe(ws, filteredConfigReply(core, {
         ...payload,
         type: S2C.CONFIG_SNAPSHOT_RESULT,
         requestId,
-      });
+      }));
     })
     .catch((err: unknown) => {
       logger.warn(`[websocket] configSnapshot failed: ${formatError(err)}`);
@@ -1493,7 +1505,7 @@ export async function handleConfigKeySet(ctx: RouteContext): Promise<void> {
   // attached an agent has none, and the line says nothing it cannot support).
   await applyConfigKeyEdit(core, keyPath, { value, valueText }, { actor: ws.activeSessionId })
     .then((result) => {
-      SessionRegistry.sendSafe(ws, { ...result, type: S2C.SET_CONFIG_KEY_RESULT, requestId });
+      SessionRegistry.sendSafe(ws, filteredConfigReply(core, { ...result, type: S2C.SET_CONFIG_KEY_RESULT, requestId }));
     })
     .catch((err: unknown) => {
       // Stacks stay server-side (formatError for the log); the wire carries
@@ -1884,7 +1896,7 @@ export async function handleConfigListEdit(ctx: RouteContext): Promise<void> {
   }
   await applyConfigListEdit(core, keyPath, op as ConfigListOp, { name: msg.name, index: msg.index, value: msg.value })
     .then((result) => {
-      SessionRegistry.sendSafe(ws, { ...result, type: S2C.EDIT_CONFIG_LIST_RESULT, requestId });
+      SessionRegistry.sendSafe(ws, filteredConfigReply(core, { ...result, type: S2C.EDIT_CONFIG_LIST_RESULT, requestId }));
     })
     .catch((err: unknown) => {
       logger.warn(`[websocket] editConfigList failed: ${formatError(err)}`);

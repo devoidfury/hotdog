@@ -14,6 +14,8 @@ import {
   type SchemaLayer,
 } from "@core/config/schema-loader.ts";
 import { ensureProfileManager } from "./profiles.ts";
+import { applyContentFilter } from "@core/content-filter.ts";
+import type { HookSystem } from "@core/hooks.ts";
 
 interface TraceLayer extends SchemaLayer {
   matched?: boolean;
@@ -103,7 +105,23 @@ export async function printConfigDebug(
   config: DefaultConfig,
   providers: ProviderDef[],
   resolved: BuildAgentConfig,
+  hooks?: HookSystem,
 ): Promise<number> {
+  const out = (line = "") => console.log(
+    hooks ? (applyContentFilter(hooks, "diagnostic", line, { surface: "config-debug", format: "text" }) as string) : line,
+  );
+  const jsonText = (value: unknown): string => JSON.stringify(
+    hooks ? applyContentFilter(hooks, "diagnostic", value, { surface: "config-debug", format: "json" }) : value,
+  );
+  // Wrap a keyed value so structural key-name redaction sees the config key.
+  const filterForKey = (key: string, value: unknown): unknown => {
+    if (!hooks) return value;
+    const wrapped = applyContentFilter(hooks, "diagnostic", { [key]: value }, {
+      surface: "config-debug",
+      format: "json",
+    }) as Record<string, unknown>;
+    return wrapped[key];
+  };
   const profileName = (cli.profile as string) || config.profileName || "default";
   const configDir = resolved.configDir || resolveConfigDir(cli.configDir);
   const profilesPath = resolved.profilesPath || path.join(configDir, "profiles");
@@ -134,91 +152,86 @@ export async function printConfigDebug(
     profilesPath,
   };
 
-  console.log("=== Config Resolution Debug ===");
-  console.log();
-  console.log(`Profile: ${profileName}`);
-  console.log(`Provider: ${provider?.name || "(none)"}`);
-  console.log(`CLI config path: ${cli.config || "(none)"}`);
-  console.log(
+  out("=== Config Resolution Debug ===");
+  out();
+  out(`Profile: ${profileName}`);
+  out(`Provider: ${provider?.name || "(none)"}`);
+  out(`CLI config path: ${cli.config || "(none)"}`);
+  out(
     `Config file: ${cli.config || (config.profilesPath ? path.join(config.profilesPath, "..", "defaults.json") : "(defaults only)")}`,
   );
-  console.log();
+  out();
 
   for (const [keyName, keySchema] of Object.entries(CONFIG_SCHEMA)) {
     const trace = traceConfigResolution(keyName, keySchema, context);
+    const resolvedShown = filterForKey(keyName, trace.resolvedValue);
     const valueStr =
-      trace.resolvedValue === undefined
+      resolvedShown === undefined
         ? "(undefined)"
-        : typeof trace.resolvedValue === "object"
-          ? JSON.stringify(trace.resolvedValue)
-          : String(trace.resolvedValue);
+        : typeof resolvedShown === "object"
+          ? jsonText(resolvedShown)
+          : String(resolvedShown);
 
-    console.log(`  ${keyName.padEnd(25)} → ${valueStr}`);
-    console.log(`    Source: ${trace.resolvedFrom || "(none)"}`);
-    console.log(`    Type: ${trace.type}`);
+    out(`  ${keyName.padEnd(25)} → ${valueStr}`);
+    out(`    Source: ${trace.resolvedFrom || "(none)"}`);
+    out(`    Type: ${trace.type}`);
 
     for (const layer of trace.layers) {
       const status = layer.matched ? "✓" : layer.castSkipped ? "✗ (cast)" : "·";
       const layerDesc =
         layer.source === "default"
-          ? `default: ${JSON.stringify(layer.default)}`
+          ? `default: ${jsonText(filterForKey(keyName, layer.default))}`
           : `${layer.source}${layer.key ? ` [${layer.key}]` : layer.path ? ` [${layer.path}]` : ""}`;
-      console.log(
-        `      ${status} ${layerDesc}${layer.value !== undefined ? ` → ${JSON.stringify(layer.value)}` : ""}`,
+      const layerValueShown = layer.value === undefined ? undefined : filterForKey(keyName, layer.value);
+      out(
+        `      ${status} ${layerDesc}${layerValueShown !== undefined ? ` → ${jsonText(layerValueShown)}` : ""}`,
       );
     }
-    console.log();
+    out();
   }
 
-  console.log("=== Non-Declarative Values ===");
-  console.log();
-  console.log(`  ${"model".padEnd(25)} → ${resolved.model || "(none)"}`);
-  console.log(`  ${"profileName".padEnd(25)} → ${resolved.profileName}`);
-  console.log(`  ${"activeProvider".padEnd(25)} → ${resolved.activeProvider || "(none)"}`);
-  console.log(
+  out("=== Non-Declarative Values ===");
+  out();
+  out(`  ${"model".padEnd(25)} → ${resolved.model || "(none)"}`);
+  out(`  ${"profileName".padEnd(25)} → ${resolved.profileName}`);
+  out(`  ${"activeProvider".padEnd(25)} → ${resolved.activeProvider || "(none)"}`);
+  out(
     `  ${"profile.whitelistTools".padEnd(25)} → ${(resolved.profileDef?.whitelistTools as string[]) ? JSON.stringify(resolved.profileDef!.whitelistTools) : "(none)"}`,
   );
-  console.log(
+  out(
     `  ${"profile.blacklistTools".padEnd(25)} → ${JSON.stringify((resolved.profileDef?.blacklistTools as string[]) || [])}`,
   );
-  console.log(`  ${"profile.manager".padEnd(25)} → ${(resolved.profileDef?.manager as boolean) || false}`);
-  console.log(
+  out(`  ${"profile.manager".padEnd(25)} → ${(resolved.profileDef?.manager as boolean) || false}`);
+  out(
     `  ${"profile.body".padEnd(25)} → ${resolved.profileBody ? `(${(resolved.profileBody as string).length} chars)` : "(none)"}`,
   );
-  console.log();
+  out();
 
-  console.log("=== Config File Sources ===");
-  console.log();
+  out("=== Config File Sources ===");
+  out();
   const resolvedConfigPath = path.join(configDir, DEFAULT_CONFIG_FILENAME);
 
   const resolvedExists = await checkFileExists(resolvedConfigPath);
 
-  console.log(`  Config dir: ${configDir}`);
-  console.log(`  Config file (${resolvedConfigPath}): ${resolvedExists ? "EXISTS" : "not found"}`);
-  if (resolvedExists) {
-    try {
-      const content = await fs.readFile(resolvedConfigPath, "utf-8");
-      console.log(`    Content: ${content.trim().slice(0, 200)}${content.trim().length > 200 ? "..." : ""}`);
-    } catch {
-      /* ignore */
-    }
-  }
-  console.log();
+  out(`  Config dir: ${configDir}`);
+  out(`  Config file (${resolvedConfigPath}): ${resolvedExists ? "EXISTS" : "not found"}`);
+  out();
 
-  console.log("=== Extension Config ===");
-  console.log();
+  out("=== Extension Config ===");
+  out();
   const coreConfigKeys = new Set([...Object.keys(getDefaultConfig())]);
   const extConfigs = Object.entries(config).filter(([k]) => !coreConfigKeys.has(k));
   if (extConfigs.length > 0) {
     for (const [extKey, extVal] of extConfigs) {
-      console.log(
-        `  ${extKey.padEnd(25)} → ${typeof extVal === "object" ? JSON.stringify(extVal) : String(extVal)}`,
+      const shown = filterForKey(extKey, extVal);
+      out(
+        `  ${extKey.padEnd(25)} → ${typeof shown === "object" ? jsonText(shown) : String(shown)}`,
       );
     }
   } else {
-    console.log("  (no extension-specific config)");
+    out("  (no extension-specific config)");
   }
-  console.log();
+  out();
 
   return 0;
 }

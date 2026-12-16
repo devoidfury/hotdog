@@ -14,6 +14,7 @@ import {
 } from "./extensions/extensions.ts";
 import { createServiceRegistry } from "./extensions/service-registry.ts";
 import { createHooks, HOOKS, type HookSystem, type HookTraceOptions } from "./hooks.ts";
+import { applyContentFilter, type ContentChannel } from "./content-filter.ts";
 import { migrateDataLayout } from "./data-migration.ts";
 import { createCompletionService } from "./completion.ts";
 import type { CoreContext, ExtensionInstance, ToolMetadataPayload } from "./extensions/types.ts";
@@ -205,6 +206,8 @@ export function createCore(
         roleMappingRegistry: this.roleMappingRegistry,
         llmProtocolRegistry: this.llmProtocolRegistry,
         markerMangler: new MarkerMangler([...CORE_PROTECTED_PREFIXES, ...seedMarkers]),
+        contentFilter: (channel, value, meta) =>
+          applyContentFilter(this.hooks, channel as ContentChannel, value, meta),
         ...overrides,
       });
     },
@@ -331,6 +334,7 @@ export async function main(): Promise<number> {
       fix: Array.isArray(cliArgs.args) && (cliArgs.args as string[]).includes("fix"),
       json: cliArgs.wantsJson === true,
       configParams: configRegistry.getConfigParams(),
+      hooks,
     });
   cliSubcommandRegistry.register("rescue", {
     description:
@@ -356,7 +360,7 @@ export async function main(): Promise<number> {
           : extensionSelection(minimalConfig as CoreConfigWithExtensions).extensionPaths,
       });
     }
-    return runExtensionValidate({ args, json });
+    return runExtensionValidate({ args, json, hooks });
   };
   cliSubcommandRegistry.register("extension", {
     description:

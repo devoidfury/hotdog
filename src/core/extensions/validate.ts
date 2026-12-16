@@ -23,6 +23,8 @@ import fsPromises from "node:fs/promises";
 import path from "node:path";
 
 import { createHooks } from "../hooks.ts";
+import { applyContentFilter } from "../content-filter.ts";
+import type { HookSystem } from "../hooks.ts";
 import { createToolRegistry } from "./tool-registry.ts";
 import { createServiceRegistry } from "./service-registry.ts";
 import { createSubcommandRegistry } from "./registries.ts";
@@ -48,6 +50,8 @@ export interface ExtensionValidateOptions {
   /** Positional args after the subcommand name: ["validate", "<dir>"]. */
   args: string[];
   json: boolean;
+  /** Content-filter hook system for diagnostic output (optional for direct callers). */
+  hooks?: HookSystem;
 }
 
 export interface ValidateFinding {
@@ -391,14 +395,33 @@ async function validateOne(
 }
 
 export async function runExtensionValidate(opts: ExtensionValidateOptions): Promise<number> {
+  const rawLog = opts.json ? (_s?: string) => {} : (s = "") => console.log(s);
+  const log = (s = "") =>
+    rawLog(
+      opts.hooks
+        ? (applyContentFilter(opts.hooks, "diagnostic", s, { surface: "extension-validate", format: "text" }) as string)
+        : s,
+    );
+  const emitJson = (value: unknown): void =>
+    console.log(
+      JSON.stringify(
+        opts.hooks
+          ? applyContentFilter(opts.hooks, "diagnostic", value, {
+              surface: "extension-validate",
+              format: "json",
+            })
+          : value,
+        null,
+        2,
+      ),
+    );
   const [verb, dirArg] = opts.args;
   if (verb !== "validate" || !dirArg) {
-    if (opts.json) console.log(JSON.stringify({ error: USAGE }, null, 2));
+    if (opts.json) emitJson({ error: USAGE });
     else console.error(USAGE);
     return 1;
   }
 
-  const log = opts.json ? (_s?: string) => {} : (s = "") => console.log(s);
   const topFindings: ValidateFinding[] = [];
   const addTop = (f: ValidateFinding): void => {
     topFindings.push(f);
@@ -428,7 +451,7 @@ export async function runExtensionValidate(opts: ExtensionValidateOptions): Prom
         dir: dirArg, mode: "empty", hotdog_version: pkg.version as string,
         findings: topFindings, extensions: [], problems: 1, warnings: 0,
       };
-      if (opts.json) console.log(JSON.stringify(envelope, null, 2));
+      if (opts.json) emitJson(envelope);
       else log(`\n1 problem(s) found.`);
       return 1;
     }
@@ -447,7 +470,7 @@ export async function runExtensionValidate(opts: ExtensionValidateOptions): Prom
       dir, mode: "empty", hotdog_version: pkg.version as string,
       findings: topFindings, extensions: [], problems: 1, warnings: 0,
     };
-    if (opts.json) console.log(JSON.stringify(envelope, null, 2));
+    if (opts.json) emitJson(envelope);
     else log(`\n1 problem(s) found.`);
     return 1;
   }
@@ -507,7 +530,7 @@ export async function runExtensionValidate(opts: ExtensionValidateOptions): Prom
       dir, mode, hotdog_version: pkg.version as string,
       findings: topFindings, extensions: reports, problems, warnings,
     };
-    console.log(JSON.stringify(envelope, null, 2));
+    emitJson(envelope);
     return problems === 0 ? 0 : 1;
   }
 

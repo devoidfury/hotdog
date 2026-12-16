@@ -104,6 +104,9 @@ let _target: LogTarget = "stderr";
 
 let _initialized: boolean = false;
 
+/** Late-bound synchronous line filter (installed by a content-filter extension). */
+let _logFilter: ((line: string, meta: Record<string, unknown>) => string) | null = null;
+
 /** queue for messages emitted before initialization */
 let _preloadQueue: [LogLevel, string, Record<string, unknown> | undefined][] =
   [];
@@ -123,6 +126,7 @@ export function resetLoggerForTesting(): void {
   _target = "stderr";
   _initialized = false;
   _preloadQueue = [];
+  _logFilter = null;
 }
 
 /**
@@ -153,6 +157,13 @@ export function initializeLogger({
   _preloadQueue = [];
 }
 
+/** Install or clear the synchronous log-line filter. */
+export function setLogFilter(
+  filter: ((line: string, meta: Record<string, unknown>) => string) | null,
+): void {
+  _logFilter = filter;
+}
+
 function _logHook(data: unknown): void {
   const { level, message, metadata } = data as LogEvent;
   if (LOG_LEVELS[level] < _minLevelNum) return;
@@ -161,8 +172,19 @@ function _logHook(data: unknown): void {
   const line = metadata
     ? `${prefix} ${message} ${JSON.stringify(metadata)}`
     : `${prefix} ${message}`;
+  let outLine = line;
+  if (_logFilter) {
+    try {
+      const filtered = _logFilter(line, { level, metadata });
+      if (typeof filtered !== "string") throw new Error("log filter returned a non-string");
+      outLine = filtered;
+    } catch {
+      // Fail closed: never print the unfiltered line.
+      outLine = "[LOG] content filter failed; line suppressed";
+    }
+  }
   const stream = _target === "stdout" ? process.stdout : _target === "stderr" ? process.stderr : null;
-  stream?.write(line + "\n");
+  stream?.write(outLine + "\n");
 }
 
 /**

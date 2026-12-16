@@ -302,6 +302,60 @@ export class HookSystem {
     return { results, stopped, data };
   }
 
+  /**
+   * Synchronous sequential pipeline. Same priority order and patch adoption
+   * as runHookPipeline, but handlers must be synchronous: a returned Promise
+   * throws. Fail closed by default: the first handler error throws out of the
+   * chain; pass failOnError: false to log and continue instead.
+   */
+  runHookPipelineSync<R = unknown, H extends string = keyof HookPayloads>(
+    hookName: H,
+    data: H extends keyof HookPayloads ? HookPayloads[H] : unknown,
+    opts: HookPipelineOptions = {},
+  ): HookPipelineResult<R, typeof data> {
+    const handlers = this.#hooks.get(hookName) || [];
+    if (handlers.length > 0) stampDispatch(data);
+    const results: Array<{ result: R; source: string | null }> = [];
+    let stopped = false;
+
+    for (let i = 0; i < handlers.length; i++) {
+      const entry = handlers[i];
+      if (!entry) continue;
+      const doTrace = this._shouldTrace(hookName);
+      const t0 = doTrace ? Date.now() : 0;
+      let result: unknown;
+      try {
+        result = entry.handler(data);
+      } catch (e) {
+        if (opts.failOnError !== false) throw e;
+        this._logTrace(hookName, i, handlers.length, entry, t0, " — error");
+        logger.error(`[hook:${hookName}] ${formatError(e)}`);
+        continue;
+      }
+      if (isPromise(result)) {
+        throw new Error(
+          `[hook:${hookName}] handler returned a Promise on a synchronous pipeline (sync handlers only)`,
+        );
+      }
+      const resolved = result as R;
+      if (resolved !== undefined) {
+        results.push({ result: resolved, source: entry.source || null });
+        adoptIntoPayload(data, resolved);
+      }
+      const action = doTrace
+        ? resolved !== undefined
+          ? ` returned ${_summarizeResult(resolved)}`
+          : " no return"
+        : "";
+      this._logTrace(hookName, i, handlers.length, entry, t0, action);
+      if (opts.shouldStop && resolved && typeof resolved === "object" && opts.shouldStop(resolved)) {
+        stopped = true;
+        break;
+      }
+    }
+    return { results, stopped, data };
+  }
+
   // Clear one hook, or all hooks if no name given.
   clear(hookName?: string): void {
     if (hookName) {
@@ -423,6 +477,9 @@ export const HOOKS = {
   COMMANDS_REGISTER: "commands:register",
 
   OUTPUT_EVENT: "output:event",
+
+  // Synchronous pipeline over a generic content channel (see content-filter.ts).
+  CONTENT_FILTER: "content:filter",
 
   SHUTDOWN_CLEANUP: "shutdown:cleanup",
 

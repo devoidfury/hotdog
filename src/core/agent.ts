@@ -18,6 +18,7 @@ import { createStreamProcessor, StreamProcessor, type StreamRetryInfo, type Stre
 import { createCommandRegistry, AgentCommandRegistry, type CommandResult } from "./extensions/registries.ts";
 import type { ToolRegistry, ToolDef } from "./extensions/tool-registry.ts";
 import { HOOKS, HookSystem, type ContextHookResult, type ProviderRequestHookResult, type ToolCallRefusal } from "./hooks.ts";
+import { applyContentFilter } from "./content-filter.ts";
 import { type RawUsage } from "./token-tracker.ts";
 import { logger } from "@utils/logger.ts";
 import { spoofSafe } from "@utils/spoof.ts";
@@ -1330,10 +1331,15 @@ export class Agent implements AgentLike {
 
   emitOutput(type: EventName, data: Record<string, unknown>): void {
     const eventType = EVENT_NAME_MAP[type];
-    if (this.sink && eventType) {
-      this.sink.emit({ type: eventType, ...data } as OutputEvent);
+    const filtered = applyContentFilter(this.hooks, "ui.event", { ...data }, { type });
+    if (!filtered || typeof filtered !== "object" || Array.isArray(filtered)) {
+      throw new Error(`[content:filter] ui.event handler returned a non-object value for "${type}"`);
     }
-    this.hooks.notifyHooks(HOOKS.OUTPUT_EVENT, { type, data, agent: this });
+    const safeData = filtered as Record<string, unknown>;
+    if (this.sink && eventType) {
+      this.sink.emit({ type: eventType, ...safeData } as OutputEvent);
+    }
+    this.hooks.notifyHooks(HOOKS.OUTPUT_EVENT, { type, data: safeData, agent: this });
   }
 
   /**

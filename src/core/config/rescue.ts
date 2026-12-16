@@ -30,6 +30,8 @@ import {
 } from "@utils/jsonc.ts";
 import type { ConfigParamDef } from "@core/extensions/config.ts";
 import { discoverExtensionConfigKeys } from "@core/extensions/extensions.ts";
+import { applyContentFilter } from "../content-filter.ts";
+import type { HookSystem } from "../hooks.ts";
 
 // Keys a defaults.json may carry that are not in CONFIG_SCHEMA: the providers
 // block, the legacy workspace passthroughs buildAgentConfig reads directly,
@@ -508,6 +510,8 @@ export interface RescueOptions {
   configParams?: ConfigParamDef[];
   /** Machine mode: stdout carries only the JSON envelope; the prose renderer is silenced. */
   json?: boolean;
+  /** Content-filter hook system for diagnostic output (optional for direct callers). */
+  hooks?: HookSystem;
 }
 
 /** One structured problem from the key/schema stages (file-level state lives in RescueFileEntry). */
@@ -550,7 +554,13 @@ export async function runRescue(opts: RescueOptions): Promise<number> {
   // Envelope mode silences the prose renderer instead of restructuring it:
   // every diagnostic also lands in `findings`/`fileEntries`, so nothing is
   // gained by threading two formatters through one pass.
-  const log = opts.json ? (_s?: string) => {} : (s = "") => console.log(s);
+  const rawLog = opts.json ? (_s?: string) => {} : (s = "") => console.log(s);
+  const log = (s = "") =>
+    rawLog(
+      opts.hooks
+        ? (applyContentFilter(opts.hooks, "diagnostic", s, { surface: "rescue", format: "text" }) as string)
+        : s,
+    );
   const findings: RescueFinding[] = [];
   const fileEntries: RescueFileEntry[] = [];
   let problems = 0;
@@ -820,22 +830,20 @@ export async function runRescue(opts: RescueOptions): Promise<number> {
   }
 
   if (opts.json) {
-    console.log(
-      JSON.stringify(
-        {
-          config_dir: configDir,
-          resolution: chain,
-          files: fileEntries,
-          findings,
-          paths,
-          problems,
-          fixed,
-          model_in_config: modelInConfig,
-        },
-        null,
-        2,
-      ),
-    );
+    const envelope = {
+      config_dir: configDir,
+      resolution: chain,
+      files: fileEntries,
+      findings,
+      paths,
+      problems,
+      fixed,
+      model_in_config: modelInConfig,
+    };
+    const filtered = opts.hooks
+      ? applyContentFilter(opts.hooks, "diagnostic", envelope, { surface: "rescue", format: "json" })
+      : envelope;
+    console.log(JSON.stringify(filtered, null, 2));
     return problems === 0 ? 0 : 1;
   }
 

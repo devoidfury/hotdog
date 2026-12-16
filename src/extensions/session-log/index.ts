@@ -8,6 +8,7 @@ import { CoreContext, ExtensionInstance } from "@core/extensions/types.ts";
 import { isWrapperPart, isToolResultPart } from "@core/context/wrappers.ts";
 import { formatError } from "@core/error.ts";
 import { logger } from "@utils/logger.ts";
+import { applyContentFilter } from "@core/content-filter.ts";
 
 import {
   drainWrites,
@@ -208,6 +209,12 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
   // Track the most recent session ID so readEntries/getLogPath work correctly.
   let lastSessionId: string | null = null;
 
+  /** Filter one entry on the synchronous session.log channel, then serialize it. */
+  const serializeEntry = (entry: unknown, source: string, sessionId: string): string =>
+    JSON.stringify(
+      applyContentFilter(core.hooks, "session.log", entry, { source, sessionId }),
+    ) + "\n";
+
   // Serialize writes per session file and count committed records: the append
   // chokepoint (queuedAppend / queuedFsyncAppend) lives in ./record-count.ts;
   // every append below carries its sessionId and source so the live sidebar
@@ -288,8 +295,8 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
       source,
     );
     await (fsync
-      ? queuedFsyncAppend(sessionId, logPath, JSON.stringify(entry) + "\n", source, dispatchSeq)
-      : queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", source, dispatchSeq));
+      ? queuedFsyncAppend(sessionId, logPath, serializeEntry(entry, source, sessionId), source, dispatchSeq)
+      : queuedAppend(sessionId, logPath, serializeEntry(entry, source, sessionId), source, dispatchSeq));
   };
 
   /**
@@ -321,7 +328,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
       v: LOG_VERSION,
       content: prompt,
     });
-    return queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.SYSTEM_PROMPT, dispatchSeq);
+    return queuedAppend(sessionId, logPath, serializeEntry(entry, LOG_SOURCE.SYSTEM_PROMPT, sessionId), LOG_SOURCE.SYSTEM_PROMPT, dispatchSeq);
   };
 
   return {
@@ -343,7 +350,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
           model: (config.model as string) || null,
           profile: (config.profileName as string) || null,
         });
-        await queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.SESSION_START, seq);
+        await queuedAppend(sessionId, logPath, serializeEntry(entry, LOG_SOURCE.SESSION_START, sessionId), LOG_SOURCE.SESSION_START, seq);
       },
 
       [HOOKS.SESSION_RESTORE_ACTIVE]: ({
@@ -492,9 +499,9 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
         // Tail determination: marker if re-emitted, else last kept message,
         // else the reset entry alone.
         if (keptMessages.length === 0 && openKind === undefined) {
-          done = queuedFsyncAppend(sessionId, logPath, JSON.stringify(resetEntry) + "\n", LOG_SOURCE.RESET, seq);
+          done = queuedFsyncAppend(sessionId, logPath, serializeEntry(resetEntry, LOG_SOURCE.RESET, sessionId), LOG_SOURCE.RESET, seq);
         } else {
-          done = queuedAppend(sessionId, logPath, JSON.stringify(resetEntry) + "\n", LOG_SOURCE.RESET, seq);
+          done = queuedAppend(sessionId, logPath, serializeEntry(resetEntry, LOG_SOURCE.RESET, sessionId), LOG_SOURCE.RESET, seq);
           for (let i = 0; i < keptMessages.length; i++) {
             // appendMessageEntry queues synchronously before its first await.
             const isTail = openKind === undefined && i === keptMessages.length - 1;
@@ -513,7 +520,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
             v: LOG_VERSION,
             content: { kind: openKind },
           });
-          done = queuedFsyncAppend(sessionId, logPath, JSON.stringify(marker) + "\n", LOG_SOURCE.TURN_STARTED, seq);
+          done = queuedFsyncAppend(sessionId, logPath, serializeEntry(marker, LOG_SOURCE.TURN_STARTED, sessionId), LOG_SOURCE.TURN_STARTED, seq);
         }
         await done;
         // The reset moved the replay window and wiped all durability facts:
@@ -552,7 +559,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
         // handler errors): catch, remember it against the call id, and let
         // the TOOL_CALL gate refuse it.
         try {
-          await queuedFsyncAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.TOOL_STARTED, seq);
+          await queuedFsyncAppend(sessionId, logPath, serializeEntry(entry, LOG_SOURCE.TOOL_STARTED, sessionId), LOG_SOURCE.TOOL_STARTED, seq);
           barrierFailures.delete(barrierKey(sessionId, toolCallId));
         } catch (err) {
           const why = formatError(err);
@@ -633,7 +640,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
           v: LOG_VERSION,
           content: { kind: kind ?? "input" },
         });
-        const turnRecord = queuedFsyncAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.TURN_STARTED, seq);
+        const turnRecord = queuedFsyncAppend(sessionId, logPath, serializeEntry(entry, LOG_SOURCE.TURN_STARTED, sessionId), LOG_SOURCE.TURN_STARTED, seq);
         if (promptWrite) await promptWrite;
         await turnRecord;
         openTurns.set(sessionId, kind ?? "input");
@@ -678,7 +685,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
           v: LOG_VERSION,
           content: { status },
         });
-        await queuedFsyncAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.TURN_END, seq);
+        await queuedFsyncAppend(sessionId, logPath, serializeEntry(entry, LOG_SOURCE.TURN_END, sessionId), LOG_SOURCE.TURN_END, seq);
         openTurns.delete(sessionId);
       },
 
@@ -705,7 +712,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
           v: LOG_VERSION,
           content: { origin: origin === "auto" ? "auto" : "manual" },
         });
-        await queuedFsyncAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.RESUME_ATTEMPT, seq);
+        await queuedFsyncAppend(sessionId, logPath, serializeEntry(entry, LOG_SOURCE.RESUME_ATTEMPT, sessionId), LOG_SOURCE.RESUME_ATTEMPT, seq);
         await safeIndex("resume_attempt", () =>
           indexResumeAttempt(sessionId, (consecutiveAutoResumes ?? 0) >= MAX_CONSECUTIVE_AUTO_RESUMES),
         );
@@ -732,7 +739,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
           from_profile: fromProfile || null,
           profile: toProfile,
         });
-        await queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.PROFILE_SWITCH, seq);
+        await queuedAppend(sessionId, logPath, serializeEntry(entry, LOG_SOURCE.PROFILE_SWITCH, sessionId), LOG_SOURCE.PROFILE_SWITCH, seq);
       },
 
       /**
@@ -765,7 +772,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
           content: "",
           model: newModel,
         });
-        await queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.MODEL_CHANGE, seq);
+        await queuedAppend(sessionId, logPath, serializeEntry(entry, LOG_SOURCE.MODEL_CHANGE, sessionId), LOG_SOURCE.MODEL_CHANGE, seq);
       },
 
       /**
@@ -798,7 +805,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
           content: "",
           effort: newEffort ?? null,
         };
-        await queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.REASONING_CHANGE, seq);
+        await queuedAppend(sessionId, logPath, serializeEntry(entry, LOG_SOURCE.REASONING_CHANGE, sessionId), LOG_SOURCE.REASONING_CHANGE, seq);
       },
 
       [HOOKS.OUTPUT_EVENT]: async (payload) => {
@@ -849,7 +856,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
               ? { hold_server: d.server }
               : {}),
           });
-          await queuedFsyncAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.QUESTION_ASKED, seq);
+          await queuedFsyncAppend(sessionId, logPath, serializeEntry(entry, LOG_SOURCE.QUESTION_ASKED, sessionId), LOG_SOURCE.QUESTION_ASKED, seq);
           // Commit point: awaiting_question is honest the moment the record
           // lands -- alive or dead, the session IS waiting on a human now.
           await safeIndex("question_asked", () => indexQuestionAsked(sessionId, toolCallId));
@@ -891,7 +898,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
             },
             tool_call_id: toolCallId,
           });
-          await queuedFsyncAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.APPROVAL, seq);
+          await queuedFsyncAppend(sessionId, logPath, serializeEntry(entry, LOG_SOURCE.APPROVAL, sessionId), LOG_SOURCE.APPROVAL, seq);
           return;
         }
 
@@ -927,7 +934,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
             parent_tool_call_id: parentToolCallId,
             tool_name: typeof d.toolName === "string" ? d.toolName : null,
           });
-          await queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.NESTED_TOOL_RESULT, seq);
+          await queuedAppend(sessionId, logPath, serializeEntry(entry, LOG_SOURCE.NESTED_TOOL_RESULT, sessionId), LOG_SOURCE.NESTED_TOOL_RESULT, seq);
           // The inner tool_started mirror row closes here, exactly like a
           // tool_result closes a model-issued one.
           await safeIndex("nested_tool_result", () => indexToolResult(sessionId, toolCallId));
@@ -989,7 +996,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
               ? { durationMs: d.durationMs }
               : {}),
           });
-          await queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.TOKEN_USAGE, seq);
+          await queuedAppend(sessionId, logPath, serializeEntry(entry, LOG_SOURCE.TOKEN_USAGE, sessionId), LOG_SOURCE.TOKEN_USAGE, seq);
           // Mirror the sidebar's ctx numbers into the index so cold-log rows
           // carry them without a log scan (absolute values: idempotent).
           // used = max(reported, image-aware estimate): the honest floor when
@@ -1092,7 +1099,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
                   )
               : null;
           if (!snapshot) {
-            await queuedAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.COMPACTION, seq);
+            await queuedAppend(sessionId, logPath, serializeEntry(entry, LOG_SOURCE.COMPACTION, sessionId), LOG_SOURCE.COMPACTION, seq);
             return;
           }
           const checkpointEntry = { ...entry, checkpoint: true };
@@ -1100,7 +1107,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
             await queuedFsyncAppend(
               sessionId,
               logPath,
-              JSON.stringify(checkpointEntry) + "\n",
+              serializeEntry(checkpointEntry, LOG_SOURCE.COMPACTION, sessionId),
               LOG_SOURCE.COMPACTION,
               seq,
             );
@@ -1115,7 +1122,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
           let done: Promise<void> = queuedAppend(
             sessionId,
             logPath,
-            JSON.stringify(checkpointEntry) + "\n",
+            serializeEntry(checkpointEntry, LOG_SOURCE.COMPACTION, sessionId),
             LOG_SOURCE.COMPACTION,
             seq,
           );

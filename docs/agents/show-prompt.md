@@ -39,6 +39,14 @@ description
 - **No session**: No session is actually started.
 - **Tool definitions**: After the system prompt, each tool is printed as a `## ToolName` heading, its description, and its compact JSON parameter schema.
 
+## Redaction
+
+The rendered prompt (subcommand stdout and the `/show-prompt` slash command)
+passes through the diagnostic content-filter channel, so with `secret-scrub`
+loaded sensitive values in the prompt/tool descriptions are masked before
+printing. See `docs/agents/debugging.md` for the caveats (boot lines, rescue /
+validate seats above the extension loader, streaming deltas).
+
 ## Related Subcommands
 
 - `info` — Shows system diagnostics, providers, models, connectivity

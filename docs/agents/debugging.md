@@ -62,6 +62,23 @@ bun bin/hotdog info --json
 ```
 - Shows configuration, models, providers, skills, MCP servers, connectivity
 
+### Diagnostic redaction
+
+`info` (plain and `--json`), `info --config-debug`, `show-prompt`, webui config
+snapshot/edit replies, `rescue`, and `extension validate` route their output
+through the generic `content:filter` hook (channel `"diagnostic"`); with the
+default-loaded `secret-scrub` extension, value-shape secrets, URL userinfo/query
+tokens, sensitive config keys, and user-defined `secretScrub.rules` are masked
+before printing. `--config-debug` reports only whether the config file exists,
+never its raw bytes. `rescue` and `extension validate` run above the extension
+loader, so the scrub extension is not loaded on those seats: their output is
+filtered only when a host registers a filter (or in test harnesses that
+thread hooks manually). The logger's line filter is installed when `secret-scrub`
+loads, so boot lines emitted before extension load are not filtered (documented
+caveat); a throwing filter drops the line and prints a fixed failure marker.
+Streaming UI chunks are filtered per emitted delta, not reassembled across
+deltas.
+
 ### Examine Specific Tool Call Results
 ```bash
 # Extract a range of lines around the suspect tool calls

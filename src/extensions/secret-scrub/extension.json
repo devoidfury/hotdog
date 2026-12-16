@@ -1,0 +1,51 @@
+{
+  "name": "secret-scrub",
+  "provides": [],
+  "loadOrder": 10,
+  "description": "Best-effort content scrubber on every core content-filter channel: value shapes, token-aware key names, and user-defined regex rules",
+  "configSchema": {
+    "secretScrub": {
+      "type": "object",
+      "properties": {
+        "rules": {
+          "type": "array",
+          "default": [],
+          "description": "Extra regex rules applied to every scrubbed string; replacement supports JS $1 captures. Flags allow g i m s u (global is always enforced).",
+          "items": {
+            "type": "object",
+            "required": ["pattern", "replacement"],
+            "properties": {
+              "pattern": {
+                "type": "string",
+                "description": "Regular expression source applied to every string value."
+              },
+              "replacement": {
+                "type": "string",
+                "description": "Replacement text; JS capture references ($1, ...) are supported."
+              },
+              "flags": {
+                "type": "string",
+                "default": "",
+                "description": "Optional regex flags subset: g i m s u (global is always added)."
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "extraKeyPatterns": {
+          "type": "array",
+          "default": [],
+          "description": "Regular expressions tested against object key names and dotted paths to add sensitive key shapes.",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "layers": [
+        { "source": "config", "key": "secretScrub" },
+        { "default": {} }
+      ]
+    }
+  }
+}

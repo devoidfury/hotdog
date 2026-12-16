@@ -30,6 +30,7 @@ The hook system is the primary extension mechanism in hotdog. It decouples the c
 |--------|---------|----------|
 | `notifyHooks(name, data)` | Awaitable notify — handlers start immediately in registration order (async ones run in parallel); returns a promise that settles once every handler has settled | Notifications, logging, tracing, side effects |
 | `runHookPipeline(name, data, opts)` | Sequential, adopts returns into the payload | Modifications that chain (e.g., context, tool call gate) |
+| `runHookPipelineSync(name, data, opts)` | Synchronous sequential pipeline; a Promise return throws | Content filtering (`content:filter`) and other sync chains |
 
 **Key distinction:**
 - **Notify (awaitable)** — handlers start immediately and their return values are discarded. The returned promise settles once every handler has completed, so core call sites `await` it whenever later code depends on the handlers' effects (e.g. the tool executor awaits `AGENT_TOOL_CONTEXT` so context mounts are complete before the `TOOL_CALL` gate). Unawaited call sites keep plain fire-and-forget behavior.
@@ -323,6 +324,34 @@ The `LlmProtocol` (selected by the `protocol` field on the model or provider ent
 |---------------|------|---------|------|
 | `OUTPUT_EVENT` | `output:event` | notify (fire-and-forget) | Any output event (tool call, result, streaming, etc.) |
 | `LOG` | `log` | notify (fire-and-forget) | Logger emits a log entry |
+
+### Content Filtering
+
+| Hook Constant | Name | Pattern | When |
+|---------------|------|---------|------|
+| `CONTENT_FILTER` | `content:filter` | synchronous pipeline (fail closed) | Every supported content surface before observation/transport; see below |
+
+`content:filter` is core's generic content-filter primitive
+(`src/core/content-filter.ts`). Core owns no patterns or secret knowledge: the
+payload is `{ channel, value, meta? }` with `channel` one of `"model.request"`,
+`"tool.result"`, `"session.log"`, `"ui.event"`, `"diagnostic"`, `"log"`, and a
+handler is synchronous returning `{ value: replacement }` (undefined leaves the
+value unchanged; partial patches adopt only defined fields). Composition is
+sequential in the usual priority order. **Fail closed:** a handler that throws
+or returns a Promise aborts the chain and throws — it is never logged-and-
+continued and the unfiltered value never passes through. `applyContentFilter(hooks,
+channel, value, meta)` is the helper call sites use (identity fast path when no
+handler is registered). Wired surfaces: the LLM request body after
+`protocol.buildRequest` (never headers/auth/baseUrl), tool results after the
+existing `tool:result` pipeline, session-log entries before JSON serialization,
+UI output events before sink/`output:event`, diagnostic output (`info`,
+`info --json`, `info --config-debug`, `show-prompt`, webui config snapshot and
+edit replies, rescue/validate when a filter is registered), and the logger's
+synchronous line filter. The shipped `secret-scrub` extension registers one
+handler over all channels and installs the log filter (removed on shutdown).
+The log filter applies to lines emitted after extension load (boot lines
+before load are outside it), and streaming UI chunks are filtered per emitted
+event (a secret split across deltas is not reassembled for the UI filter).
 
 ### Shutdown
 

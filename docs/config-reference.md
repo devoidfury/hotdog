@@ -1308,6 +1308,38 @@ A per-extension key with richer meaning is unaffected and keeps working inside a
 { "gitStatus": { "enabled": false }, "agentBrowser": { "enabled": false } }
 ```
 
+### `secretScrub`
+
+[Secret Scrub](../src/extensions/secret-scrub) -- Shipped and default-loaded (turn it off with `secretScrub.enabled`, the [uniform switch](#the-uniform-enabled-switch)). A best-effort content scrubber on core's `content:filter` channels (`model.request`, `tool.result`, `session.log`, `ui.event`, `diagnostic`, `log`): built-in value shapes (provider keys, GitHub/AWS/Slack/Google/HF/Stripe tokens, JWTs, Bearer/Basic credentials, PEM blocks, URL userinfo, credential query params, secret-named CLI flags, secret env assignments), a token-aware sensitive key-name matcher applied structurally to object keys and as assignment syntax in free text (never mangling docs prose), and user-defined regex rules. Config is read once at extension load, so changes are **restart-bound**; `enabled: false` keeps the module out of the load set.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | `boolean` | `true` | [Uniform switch](#the-uniform-enabled-switch): `false` disables scrubbing entirely. Restart-bound. |
+| `rules` | `array` | `[]` | Extra `{ pattern, replacement, flags? }` regex rules applied to every scrubbed string; `replacement` supports JS `$1` captures. `flags` allows `g i m s u` (global is always enforced). An invalid pattern or flag fails loudly at extension load naming the config path. |
+| `extraKeyPatterns` | `string[]` | `[]` | Extra regex strings tested against object key names and dotted paths to add sensitive key shapes (structurally redacted and in free-text assignment syntax). |
+
+```json
+{
+  "secretScrub": {
+    "enabled": true,
+    "rules": [
+      { "pattern": "alice@example\\.com", "replacement": "*****@****.com" }
+    ],
+    "extraKeyPatterns": ["^tenant$", "^mcp\\."]
+  }
+}
+```
+
+Built-ins use `[REDACTED]` and `scheme://***@` for URL userinfo. Sensitive key
+names are token-aware: `apiKey`, `api_key`, `x-api-key`, `apikey`, `accessToken`,
+`refreshToken`, `authToken`, `sessionToken`, `clientSecret`, `secret`,
+`password`/`passwd`/`pwd`/`passphrase`, `credential(s)`, `authorization`,
+`proxy-authorization`, `bearer`, `cookie`/`set-cookie`, `certificate`/`certPem`,
+`privateKey`, `secretKey`, `signingKey`, `GITHUB_TOKEN`/`OPENAI_API_KEY` and
+nested env map entries are redacted; `monkey`, `hotkey`, `primaryKey`,
+`reserveTokens`, `maxTokens`, `tokenizer`, `tokenCount`, `author`, `authorName`,
+`oauth`, `keyboard`, `keyName`, `keyLabel` and generic `key` are not.
+
 ### `agentsMd`
 
 [Agents MD](../src/extensions/agents-md) — Loads `AGENTS.md` for project context.

@@ -29,6 +29,7 @@ import type { Agent } from "../agent.ts";
 import type { AgentLike } from "../session/index.ts";
 import type { ImageAttachment, Message, MessageSource } from "../context/message.ts";
 import type { ParsedCommand } from "../commands.ts";
+import type { ContentChannel } from "../content-filter.ts";
 import type { ToolContext } from "./tool-context.ts";
 export type {
   ToolContext,
@@ -171,6 +172,10 @@ export interface HookPayloads {
   "commands:register": CommandsRegisterPayload;
 
   "output:event": { type: string; data: unknown; agent: Agent };
+
+  // Synchronous pipeline; a returned { value } replaces the channel value.
+  // Throwing or returning a Promise aborts the chain (fail closed).
+  "content:filter": { channel: ContentChannel; value: unknown; meta?: Record<string, unknown> };
 
   "shutdown:cleanup": unknown;
 

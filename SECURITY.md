@@ -171,6 +171,27 @@ inline-code flags (`sh -lc`, `node -e`, glued `-c'...'`), find's executing words
 -- so a cmd-level allow is never consent to inline code at either door:
 `exec {command:"sh",args:["-lc",...]}` holds exactly like `sh -lc ...` in bash.
 
+## Content Scrubbing (best-effort, not a boundary)
+
+The default-loaded `secret-scrub` extension is a **best-effort pattern
+scrubber**, not an OS boundary or a guarantee against exfiltration. It registers
+one synchronous handler on core's generic `content:filter` hook and masks
+values on the `model.request`, `tool.result`, `session.log`, `ui.event`,
+`diagnostic`, and `log` channels: built-in credential value shapes, token-aware
+sensitive key names, and operator-supplied regex rules (`secretScrub.rules`,
+`secretScrub.extraKeyPatterns`). Fail-closed behavior is core-owned: a filter
+that throws or returns a Promise aborts that surface (request not sent, event
+not emitted, entry not appended, diagnostic not printed, log line dropped with
+a fixed marker). Limits: session logs are scrubbed **at write time** (the file
+holds only masked bytes; patterns cannot catch a novel credential shape);
+streaming UI chunks are filtered per emitted delta (a value split across deltas
+is not reassembled); logger input emitted before extension load is unfiltered;
+`rescue` and `extension validate` run above the extension loader so the scrub
+extension is not active on those seats; and `secretScrub.enabled: false` turns
+scrubbing off completely. Do not treat the scrubber as containment for an
+adversarial model or operator mistake -- the exec fence (`toolExec`/`execFence`)
+and workspace checks remain the mediation planes.
+
 ## Reporting a Vulnerability
 
 Report any discovered vulnerability to devoidfury at `hotdog.agent.hotline@gmail.com` or via `furycodes.com`.

@@ -5,6 +5,7 @@
 import { Agent } from "@core/agent.ts";
 import { CONFIG_SCHEMA, getLayerDefault, type CliArgv } from "@core/config/index.ts";
 import type { CoreContext } from "@core/extensions/types.ts";
+import { applyContentFilter } from "@core/content-filter.ts";
 
 // Renders the agent's system prompt + tool defs in the show-prompt format.
 // Shared by the CLI subcommand (throwaway agent) and the /show-prompt slash
@@ -33,7 +34,10 @@ export async function renderPrompt(agent: Agent): Promise<string> {
       lines.push("");
     }
   }
-  return lines.join("\n");
+  return applyContentFilter(agent.hooks, "diagnostic", lines.join("\n"), {
+    surface: "show-prompt",
+    format: "text",
+  }) as string;
 }
 
 // Builds a throwaway agent so we can render the real system prompt + tool defs.

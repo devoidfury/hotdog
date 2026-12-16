@@ -60,6 +60,11 @@ export interface LlmClientOptions {
    * Resolved from core config (streamIdleTimeout); see _withIdleWatchdog.
    */
   streamIdleTimeoutSecs?: number;
+  /**
+   * Content-filter callback over the built request body (channel
+   * "model.request"). Optional: bare clients stay identity.
+   */
+  contentFilter?: (channel: string, value: unknown, meta?: Record<string, unknown>) => unknown;
 }
 
 export interface LlmClientRequiredOptions {
@@ -142,6 +147,7 @@ export class LlmClient {
   #roleMappingRegistry: RoleMappingRegistry;
   #protocolRegistry: LlmProtocolRegistry;
   #mangler: MarkerMangler | null;
+  #contentFilter?: (channel: string, value: unknown, meta?: Record<string, unknown>) => unknown;
 
   constructor(options: LlmClientOptions & LlmClientRequiredOptions) {
     this.baseUrl = options.baseUrl || null;
@@ -162,6 +168,7 @@ export class LlmClient {
     this.#roleMappingRegistry = options.roleMappingRegistry ?? createRoleMappingRegistry();
     this.#protocolRegistry = options.llmProtocolRegistry ?? createDefaultProtocolRegistry();
     this.#mangler = options.markerMangler !== undefined ? options.markerMangler : new MarkerMangler();
+    this.#contentFilter = options.contentFilter;
   }
 
   get markerMangler(): MarkerMangler | null {
@@ -330,7 +337,7 @@ export class LlmClient {
     tools: Array<ToolDef> | null | undefined,
     stream: boolean = true,
   ): Record<string, unknown> {
-    return this.#buildRequest(messages, modelConfig, tools || null, stream).body;
+    return this.#buildRequest(messages, modelConfig, tools || null, stream, this.sessionId).body;
   }
 
   /** Build the protocol request (path + body) for a model. */
@@ -339,12 +346,20 @@ export class LlmClient {
     modelConfig: ModelConfig,
     tools: Array<ToolDef> | null,
     stream: boolean,
+    sessionId: string,
   ): { path: string; body: Record<string, unknown> } {
     this.ensureManglerCovers(modelConfig);
     const protocol = this.protocolFor(modelConfig);
     const ctx = this.#buildProtocolContext(modelConfig);
     const { path, body } = protocol.buildRequest(messages, modelConfig, tools, stream, ctx);
-    return { path, body: body as Record<string, unknown> };
+    const filtered = this.#contentFilter
+      ? this.#contentFilter("model.request", body, {
+          protocolId: protocol.id,
+          modelName: modelConfig.name,
+          sessionId,
+        })
+      : body;
+    return { path, body: filtered as Record<string, unknown> };
   }
 
   async *chatStreamCancellable(
@@ -354,7 +369,14 @@ export class LlmClient {
     cancelToken: AbortSignal | null = null,
     sessionId?: string,
   ): AsyncGenerator<StreamEvent> {
-    const { path, body: request } = this.#buildRequest(messages, modelConfig, tools, true);
+    const effectiveSessionId = sessionId || this.sessionId;
+    const { path, body: request } = this.#buildRequest(
+      messages,
+      modelConfig,
+      tools,
+      true,
+      effectiveSessionId,
+    );
     const { url, apiKey, provider } = this.resolveProviderSettings(modelConfig.name);
     // Names the endpoint in network failures. A provider block supplies the URL
     // for any model whose prefix matches its name, outranking --ai-url, so a
@@ -388,8 +410,6 @@ export class LlmClient {
     let removeAttemptForwarder: (() => void) | null = null;
 
     try {
-      const effectiveSessionId = sessionId || this.sessionId;
-
       // Unbounded loop: every exit path is an explicit return/throw.
       for (let attempt = 1; ; attempt++) {
         if (abortController.signal.aborted) {

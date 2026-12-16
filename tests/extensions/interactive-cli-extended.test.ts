@@ -219,6 +219,48 @@ describe("handleSlashCommand — fork re-attach", () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(touched).toBe(0);
   });
+
+  it("/new re-attaches the channel onto the new session and enqueues nothing", async () => {
+    const { rl } = createMockRl();
+    let current = "old-session";
+    const order: string[] = [];
+    const mockSessionManager = {
+      sessionId: () => current,
+      executeCommand: async () => {
+        current = "new-session";
+        order.push("execute");
+        return ACTIONS.DISPLAY;
+      },
+      enqueue: (id: string) => order.push(`enqueue:${id}`),
+    } as any;
+    const mockChannel = {
+      attach: (id: string) => order.push(`attach:${id}`),
+      switchSession: (id: string) => order.push(`switch:${id}`),
+    } as any;
+
+    handleSlashCommand("new", mockSessionManager, mockChannel, rl as any, () => {});
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(order).toEqual(["execute", "attach:new-session", "switch:new-session"]);
+  });
+
+  it("/new does not re-attach when the command fails", async () => {
+    const { rl } = createMockRl();
+    const touched: string[] = [];
+    const mockSessionManager = {
+      sessionId: () => "old-session",
+      executeCommand: async () => ACTIONS.ERROR,
+    } as any;
+    const mockChannel = {
+      attach: (id: string) => touched.push(`attach:${id}`),
+      switchSession: (id: string) => touched.push(`switch:${id}`),
+    } as any;
+
+    handleSlashCommand("new", mockSessionManager, mockChannel, rl as any, () => {});
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(touched).toEqual([]);
+  });
 });
 
 describe("handleSlashCommand — channel commands", () => {

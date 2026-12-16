@@ -13,6 +13,7 @@ import {
   handleRewind,
   handleFork,
   parseForkArg,
+  handleNew,
   CORE_COMMAND_HANDLERS,
 } from "@core/command-handlers.ts";
 import { createCommandRegistry } from "@core/extensions/registries.ts";
@@ -760,11 +761,38 @@ describe("handleFork", () => {
   });
 });
 
+describe("handleNew", () => {
+  it("errors when no new-session seam is wired", async () => {
+    const result = await handleNew(makeMockAgent() as never);
+    expect(result.action).toBe(ACTIONS.ERROR);
+    expect(result.error).toContain("not available");
+  });
+
+  it("creates a new session and reports its id", async () => {
+    const newSession = mock(async () => ({ sessionId: "fresh-session" }));
+    const agent = makeMockAgent({ newSession }) as never;
+    const result = await handleNew(agent);
+    expect(newSession).toHaveBeenCalledTimes(1);
+    expect(result.action).toBe(ACTIONS.DISPLAY);
+    expect(result.content).toBe("Created new session fresh-session.");
+  });
+
+  it("surfaces failures as command errors", async () => {
+    const newSession = mock(async () => {
+      throw new Error("boom");
+    });
+    const result = await handleNew(makeMockAgent({ newSession }) as never);
+    expect(result.action).toBe(ACTIONS.ERROR);
+    expect(result.error).toContain("boom");
+  });
+});
+
 describe("CORE_COMMAND_HANDLERS registration", () => {
-  it("registers undo, rewind and fork", () => {
+  it("registers undo, rewind, fork and new", () => {
     expect(CORE_COMMAND_HANDLERS[Command.Undo]?.handler).toBe(handleUndo);
     expect(CORE_COMMAND_HANDLERS[Command.Rewind]?.handler).toBe(handleRewind);
     expect(CORE_COMMAND_HANDLERS[Command.Fork]?.handler).toBe(handleFork);
+    expect(CORE_COMMAND_HANDLERS[Command.New]?.handler).toBe(handleNew);
   });
 });
 

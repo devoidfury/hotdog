@@ -29,6 +29,7 @@ function stubRegistry(overrides: Record<string, unknown> = {}): any {
     list: () => [],
     size: 0,
     create: async () => ({ sessionId: "new-1", agent: makeWsMockAgent() }),
+    newSession: async () => ({ sessionId: "new-1", agent: makeWsMockAgent() }),
     createChannel: () => ({}),
     removeChannel: () => {},
     registerConnection: () => {},
@@ -199,6 +200,14 @@ describe("routeMessage: async error closures", () => {
       stubRegistry({ fork: async () => { throw new Error("fork source session gone"); } }),
     );
     expect(messages).toEqual([{ type: S2C.ERROR, message: "fork source session gone" }]);
+  });
+
+  it("/new failure surfaces as ERROR instead of stranding the socket", async () => {
+    const { messages } = await send(
+      { type: C2S.COMMAND, sessionId: "s1", command: "/new" },
+      stubRegistry({ newSession: async () => { throw new Error("new session failed"); } }),
+    );
+    expect(messages).toEqual([{ type: S2C.ERROR, message: "new session failed" }]);
   });
 
   it("LIST_LOGS surfaces a directory read failure as ERROR", async () => {

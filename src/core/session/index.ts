@@ -14,7 +14,7 @@ import type { LlmClient } from "../llm-client/client.ts";
 import type { CommandResult } from "../extensions/registries.ts";
 import type { ProfileManager, SwitchProfile } from "../config/index.ts";
 import type { Message, ImageAttachment, MessageSource } from "../context/message.ts";
-import type { AgentRunResult, ForkSessionFn, ForkSessionResult, OutputSink, ReasoningSource } from "../agent.ts";
+import type { AgentRunResult, ForkSessionFn, ForkSessionResult, NewSessionFn, OutputSink, ReasoningSource } from "../agent.ts";
 import type { ModelConfig, ProviderDef } from "../config/providers.ts";
 import { ResolvedConfig } from "@core/extensions/types.ts";
 
@@ -33,6 +33,8 @@ export interface AgentLike {
   enqueueCallback: ((content: string | Array<Record<string, unknown>>, opts?: { source?: MessageSource; piped?: boolean; clientMessageId?: string; system?: boolean }) => void) | null;
   /** Branch this session (/fork). Set by the owning SessionManager; absent on sessionless agents. */
   forkSession?: ForkSessionFn | null;
+  /** Create a fresh session from this one and switch to it (/new). Set by the owning SessionManager; absent on sessionless agents. */
+  newSession?: NewSessionFn | null;
   serialize(): Record<string, unknown>;
   applyProfile(name: string, profile: SwitchProfile): void;
   run(
@@ -355,6 +357,45 @@ export class SessionManager {
     return { sessionId: newAgent.sessionId, branchAfter };
   }
 
+  /**
+   * Create a fresh session (/new command) from the source session's build config and switch
+   * this manager to it. No messages are copied: the new session starts empty. The source
+   * stays alive and untouched, reachable the same way as a forked session's source.
+   *
+   * The source metadata is cloned and `sessionId` stripped (a resumed run's id must not be
+   * adopted by the new session, or it would append to the source's log). Ordering mirrors
+   * forkSession/create: current points at the new session before SESSION_CREATE fires, and
+   * SESSION_SWAP records who was current before the switch.
+   */
+  async newSession(sourceSessionId: string): Promise<{ sessionId: string }> {
+    const entry = this.#sessions.get(sourceSessionId);
+    if (!entry) {
+      throw new AgentError(`Cannot create a new session from unknown session: ${sourceSessionId}`);
+    }
+    if (entry.bus.isRunning) {
+      throw new AgentError(
+        `Cannot create a new session from ${sourceSessionId} while the session is running.`,
+      );
+    }
+
+    const meta = { ...entry.metadata, sessionId: undefined };
+    const oldAgent = this.#currentSessionId
+      ? this.#store.getAgent(this.#currentSessionId)
+      : undefined;
+
+    const newAgent = await this.#buildAgent(meta);
+    const newSessionId = this.#store.addAgent(newAgent);
+    this.#createSessionEntry(newSessionId, newAgent, meta);
+    this.#currentSessionId = newSessionId;
+    await this.#hooks.notifyHooks(HOOKS.SESSION_CREATE, {
+      session: this,
+      sessionId: newSessionId,
+      config: meta,
+    });
+    this.#hooks.notifyHooks(HOOKS.SESSION_SWAP, { oldAgent, newAgent });
+    return { sessionId: newSessionId };
+  }
+
   getAgentBySessionId(sessionId: string): AgentLike | undefined {
     return this.#store.getAgent(sessionId);
   }
@@ -557,6 +598,7 @@ export class SessionManager {
 
     agent.enqueueCallback = (text, opts) => bus.enqueue(text, opts);
     agent.forkSession = (opts) => this.forkSession(sessionId, opts);
+    agent.newSession = () => this.newSession(sessionId);
 
     const runLoop = bus.run().catch((err: Error) => {
       logger.error(`[session ${sessionId}] bus error: ${formatError(err)}`);

@@ -577,4 +577,59 @@ describe('SessionManager.forkSession', () => {
     expect(swaps[0]!.oldAgent).toBe(src);
     expect(swaps[0]!.newAgent!.sessionId).toBe(newId);
   });
+
+  describe('newSession', () => {
+    it('creates an empty session, switches current, strips sessionId, and leaves the source untouched', async () => {
+      const { sm, src } = await createSourceSession();
+
+      const { sessionId: newId } = await sm.newSession('fork-src');
+
+      expect(newId).not.toBe('fork-src');
+      expect(sm.sessionId()).toBe(newId);
+      const created = sm.getAgentBySessionId(newId)!;
+      expect(created).toBeDefined();
+      expect(created.getMessages()).toHaveLength(0);
+      expect(src.getMessages()).toHaveLength(4);
+      expect(sm.sessionCount()).toBe(2);
+      expect(seenConfigs[seenConfigs.length - 1]!.sessionId).toBeUndefined();
+    });
+
+    it('is injected on the agent as the newSession seam', async () => {
+      const { sm, src } = await createSourceSession();
+      expect(typeof src.newSession).toBe('function');
+      const { sessionId: newId } = await src.newSession!();
+      expect(sm.sessionId()).toBe(newId);
+      expect(sm.getAgentBySessionId(newId)!.getMessages()).toHaveLength(0);
+    });
+
+    it('rejects unknown and running source sessions', async () => {
+      const { sm } = await createSourceSession();
+      await expect(sm.newSession('nope')).rejects.toThrow(
+        'Cannot create a new session from unknown session',
+      );
+      sm.getBus('fork-src')!.isRunning = true;
+      await expect(sm.newSession('fork-src')).rejects.toThrow(
+        'while the session is running',
+      );
+    });
+
+    it('fires SESSION_CREATE with current on the new session and SESSION_SWAP with the source as oldAgent', async () => {
+      const { sm, src } = await createSourceSession();
+      const createdSeen: Array<string | null> = [];
+      const swaps: Array<{ oldAgent?: AgentLike; newAgent?: AgentLike }> = [];
+      hooks.on(HOOKS.SESSION_CREATE, () => {
+        createdSeen.push(sm.sessionId());
+      });
+      hooks.on(HOOKS.SESSION_SWAP, (p: { oldAgent?: AgentLike; newAgent?: AgentLike }) => {
+        swaps.push(p);
+      });
+
+      const { sessionId: newId } = await sm.newSession('fork-src');
+      await settle(() => swaps.length > 0, 'SESSION_SWAP to fire');
+      expect(createdSeen).toEqual([newId]);
+      expect(swaps).toHaveLength(1);
+      expect(swaps[0]!.oldAgent).toBe(src);
+      expect(swaps[0]!.newAgent!.sessionId).toBe(newId);
+    });
+  });
 });

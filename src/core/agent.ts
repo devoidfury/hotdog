@@ -155,6 +155,16 @@ export interface ForkSessionResult {
 
 export type ForkSessionFn = (opts: { cut: ForkCut }) => Promise<ForkSessionResult>;
 
+/**
+ * Create a fresh session from this one's build config and switch to it (the /new command).
+ * Set by the owning SessionManager after construction; left null by sessionless harnesses, where /new errors.
+ */
+export interface NewSessionResult {
+  sessionId: string;
+}
+
+export type NewSessionFn = () => Promise<NewSessionResult>;
+
 // Subset of config keys read by Agent; extensions read the rest via core.config.
 export interface AgentConfig {
   workspaceRoots?: string[] | null;
@@ -291,6 +301,8 @@ export class Agent implements AgentLike {
   enqueueCallback: ((content: string | Array<Record<string, unknown>>, opts?: { source?: MessageSource; piped?: boolean; clientMessageId?: string; system?: boolean }) => void) | null;
   /** See ForkSessionFn. Injected by SessionManager; null when no session hosts this agent. */
   forkSession: ForkSessionFn | null;
+  /** See NewSessionFn. Injected by SessionManager; null when no session hosts this agent. */
+  newSession: NewSessionFn | null;
 
   constructor(options: AgentOptions) {
     if (options.maxIterations == null) {
@@ -400,6 +412,7 @@ export class Agent implements AgentLike {
       options.toolExec === "worker" ? (options.toolExecLink ?? null) : null;
     this.enqueueCallback = options.enqueueCallback || null;
     this.forkSession = null;
+    this.newSession = null;
   }
 
   // ── Properties ────────────────────────────────────────────────────────────

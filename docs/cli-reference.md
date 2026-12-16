@@ -160,6 +160,8 @@ instead of silently accepting a payload the schema would reject.
                    optionally send a prompt there
                      Fork auto-switches to the new session; the original stays
                      attached (interactive/switch-capable UIs)
+/new               Create a new empty session and switch to it; the source
+                   session stays attached (interactive/switch-capable UIs)
 /sessions          Live sessions + stored logs: the split renderer opens the
                    interactive session browser (see below); other paths print
                    the plain live-session list

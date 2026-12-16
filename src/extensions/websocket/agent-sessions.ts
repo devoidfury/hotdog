@@ -534,6 +534,44 @@ export class AgentSessions {
     return { sessionId: newSessionId, agent };
   }
 
+  /**
+   * Create a fresh session from a source session (webui `/new`): SessionManager.newSession
+   * clones the source's build config, copies no messages, and switches the manager to the
+   * new session. UI-side metadata mirrors fork(), minus any copied history.
+   */
+  async newSession(
+    sourceSessionId: string,
+  ): Promise<{ sessionId: string; agent: AgentLike }> {
+    const meta = this.#metadata.get(sourceSessionId);
+    if (!meta || meta.kind === "worker") {
+      throw new AgentError(`Cannot create a new session from unknown session: ${sourceSessionId}`);
+    }
+
+    const { sessionId: newSessionId } = await this.#sessionManager.newSession(sourceSessionId);
+    const agent = this.#sessionManager.getAgentBySessionId(newSessionId);
+    if (!agent) {
+      throw new AgentError(`New session vanished: ${newSessionId}`);
+    }
+
+    this.#metadata.set(newSessionId, {
+      profile: meta.profile,
+      title: null,
+      model: agent.model || meta.model,
+      createdAt: Date.now(),
+      lastActivityAt: Date.now(),
+      connectedClients: 0,
+      questionStrategy: meta.questionStrategy,
+      questionTimeoutSecs: meta.questionTimeoutSecs,
+    });
+
+    await seedRecordCount(newSessionId);
+    this.#trackModelChanges(newSessionId);
+    this.#trackUsage(newSessionId);
+    this.#trackWorking(newSessionId);
+    this.#trackUserInput(newSessionId);
+    return { sessionId: newSessionId, agent };
+  }
+
   // In-memory only, by owner decision: the sidebar follows a switch at once
   // (the agent IS on it), the durable row waits for confirmation. Accepted
   // boundary -- after a stray switch a HOT session reports the new model, a

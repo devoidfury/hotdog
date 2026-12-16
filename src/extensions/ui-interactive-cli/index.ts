@@ -76,6 +76,7 @@ Commands:
   /rewind [N]   - Cut to visible message #N (keep #N; #N form accepted); bare /rewind cuts one back, exactly /rewind -1
   /rewind -N    - Cut N visible messages back (the status row's #N)
   /fork [-N | N] [prompt] - Branch a new session: N (or #N) after message #N, -N messages back, omitted = head; optionally send prompt there
+  /new          - Create a new session and switch to it
   /sessions     - Live sessions + stored logs. Split renderer: opens an interactive
                   browser (type to filter the loaded rows and full-text search the
                   conversation corpus; Up/Down move and page older rows, Enter opens
@@ -1585,19 +1586,21 @@ export function handleSlashCommand(
 
   sessionManager.executeCommand(sessionManager.sessionId()!, cmdText).then(
     (action: number | undefined) => {
-      if (cmd.type === Command.Fork) {
-        // Successful fork only (a running-session rejection or failure returns ERROR and
-        // current still points at the source). The manager switched to the fork; retarget
-        // this channel's input and event subscription onto it -- THEN enqueue the optional
-        // prompt, so no fork output fires before anyone is listening.
+      if (cmd.type === Command.Fork || cmd.type === Command.New) {
+        // Successful branch/new only (a running-session rejection or failure returns ERROR and
+        // current still points at the source). The manager switched to the new session; retarget
+        // this channel's input and event subscription onto it -- THEN enqueue the optional fork
+        // prompt, so no output fires before anyone is listening.
         // The source session stays attached, reachable via /switch back.
-        const forkedSessionId = sessionManager.sessionId();
-        if (forkedSessionId && action !== undefined && !(action & ACTIONS.ERROR)) {
-          channel.attach(forkedSessionId);
-          channel.switchSession(forkedSessionId);
-          const { prompt } = parseForkArg(cmd.value ?? "");
-          if (prompt) {
-            sessionManager.enqueue(forkedSessionId, prompt);
+        const switchedSessionId = sessionManager.sessionId();
+        if (switchedSessionId && action !== undefined && !(action & ACTIONS.ERROR)) {
+          channel.attach(switchedSessionId);
+          channel.switchSession(switchedSessionId);
+          if (cmd.type === Command.Fork) {
+            const { prompt } = parseForkArg(cmd.value ?? "");
+            if (prompt) {
+              sessionManager.enqueue(switchedSessionId, prompt);
+            }
           }
         }
       }

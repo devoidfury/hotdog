@@ -112,4 +112,9 @@ describe('parseCommand — undo / rewind / fork', () => {
   it('undo with an argument is not a core command', () => {
     expect(parseCommand('undo 2').type).toBe(Command.Unknown);
   });
+
+  it('parses new without an argument', () => {
+    expect(parseCommand('new')).toEqual({ type: Command.New, value: null });
+    expect(parseCommand('new foo').type).toBe(Command.Unknown);
+  });
 });

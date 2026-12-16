@@ -23,6 +23,7 @@ export const Command = {
   Undo: "undo",
   Rewind: "rewind",
   Fork: "fork",
+  New: "new",
   Fence: "fence",
   Unknown: "unknown",
 } as const;
@@ -119,6 +120,10 @@ export function parseCommand(
   if (cmd === "fork" || cmd.startsWith("fork ")) {
     const arg = cmd.slice("fork".length).trim();
     return { type: Command.Fork, value: arg || null };
+  }
+
+  if (cmd === "new") {
+    return { type: Command.New, value: null };
   }
 
   if (cmd === "reasoning" || cmd.startsWith("reasoning ")) {

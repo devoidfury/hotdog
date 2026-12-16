@@ -226,6 +226,13 @@ export class SessionRegistry {
     return this.#sessions.fork(sourceSessionId, opts);
   }
 
+  /** Create a fresh, empty session from a source session (webui `/new`). */
+  async newSession(
+    sourceSessionId: string,
+  ): Promise<{ sessionId: string; agent: AgentLike }> {
+    return this.#sessions.newSession(sourceSessionId);
+  }
+
   get(
     sessionId: string,
   ): { agent: AgentLike; metadata: SessionMetadata } | null {

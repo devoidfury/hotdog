@@ -369,6 +369,25 @@ export async function handleFork(
   }
 }
 
+export async function handleNew(agent: Agent): Promise<CommandResult> {
+  if (typeof agent.newSession !== "function") {
+    return {
+      action: ACTIONS.ERROR,
+      error: "New session is not available in this harness (no session manager).",
+    };
+  }
+
+  try {
+    const { sessionId: newSessionId } = await agent.newSession();
+    return {
+      action: ACTIONS.DISPLAY,
+      content: `Created new session ${newSessionId}.`,
+    };
+  } catch (err) {
+    return { action: ACTIONS.ERROR, error: formatError(err) };
+  }
+}
+
 /**
  * Handler for /fence — handled at the interactive-UI level (per-session
  * runtime exec-fence toggle; see ui-interactive-cli/fence-command.ts). This
@@ -469,6 +488,11 @@ export const CORE_COMMAND_HANDLERS: Record<string, CommandHandlerDef> = {
     handler: handleFork,
     description:
       "Branch a new session: N after visible message #N, -N messages back, omitted = head; optional prompt",
+    mutatesSession: true,
+  },
+  [Command.New]: {
+    handler: handleNew,
+    description: "Create a new session and switch to it",
     mutatesSession: true,
   },
   [Command.Reasoning]: {

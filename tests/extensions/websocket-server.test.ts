@@ -692,6 +692,31 @@ describe("createWsServer", () => {
     expect(cursor.value).toBe(0);
   });
 
+  it("intercepts COMMAND /new: announces a fresh session and re-targets the socket", async () => {
+    const ws = await connectWithSession();
+    const sourceId = (ws as unknown as HotdogServerSocket).activeSessionId!;
+    const sendCount = ws.messages.length;
+
+    wsServer.onMessage(
+      ws,
+      JSON.stringify({ type: C2S.COMMAND, sessionId: sourceId, command: "/new" }),
+    );
+
+    const created = await waitForMessage(ws, S2C.SESSION_CREATED, { after: sendCount });
+    expect(created.sessionId).not.toBe(sourceId);
+    expect((ws as unknown as HotdogServerSocket).activeSessionId).toBe(created.sessionId);
+    expect((ws as unknown as HotdogServerSocket).activeChannel).toBeDefined();
+    expect(wsServer.sessionRegistry.get(created.sessionId)).toBeDefined();
+    expect(wsServer.sessionRegistry.get(sourceId)).toBeDefined();
+    expect(wsServer.sessionRegistry.get(created.sessionId)!.agent.getMessages()).toHaveLength(0);
+    const cursor = await waitForMessageOf(
+      ws,
+      (m: any) => isCursorReport(m) && m.sessionId === created.sessionId,
+      "new cursor report",
+    );
+    expect(cursor.value).toBe(0);
+  });
+
   it("handles QUESTION_ANSWER message (no pending question → error)", async () => {
     const ws = await connectWithSession();
     const sessionId = (ws as unknown as HotdogServerSocket).activeSessionId!;

@@ -181,14 +181,19 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
   // is synchronous today, but the flag was one inserted await away from a
   // silent audit hole.
   const restoringSessions = new Set<string>();
-  // Durability-barrier failures keyed by tool call id (set when that call's
-  // tool_started fsync fails). notifyHooks swallows handler errors, so the
+  // Durability-barrier failures keyed by the (session_id, tool_call_id) pair
+  // (set when that call's tool_started fsync fails; cleared on success). The
+  // pair is required: local providers reuse ids like "call_0" across sessions,
+  // so a toolCallId-only key let a successful write in session B clear session
+  // A's failure (and vice versa). notifyHooks swallows handler errors, so the
   // failure cannot propagate from TOOL_BEFORE_EXECUTE -- the TOOL_CALL gate
   // below refuses the call instead. Per-call, never a global flag: this
   // instance is shared across webui sessions, and another session's landed
   // write must not rescue a call whose own record is missing (replay would
   // read it as "never ran, safe to retry" when it may have run). Records
-  // carry their session so SESSION_END can reclaim a dead session's ids.
+  // carry their session so SESSION_END can reclaim a dead session's entries.
+  const barrierKey = (sessionId: string, toolCallId: string): string =>
+    `${sessionId}\u0000${toolCallId}`;
   const barrierFailures = new Map<string, { sessionId: string; why: string }>();
   // Open turns per session (v2): set on the turn_started record, cleared on
   // turn_end. A rewind checkpoint (CONTEXT_REWOUND) uses this to re-emit the
@@ -368,8 +373,8 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
         openTurns.delete(sessionId);
         loggedPrompts.delete(sessionId);
         restoringSessions.delete(sessionId);
-        for (const [callId, rec] of barrierFailures) {
-          if (rec.sessionId === sessionId) barrierFailures.delete(callId);
+        for (const [key, rec] of barrierFailures) {
+          if (rec.sessionId === sessionId) barrierFailures.delete(key);
         }
         try {
           dropWrites(sessionPath(sessionId));
@@ -548,10 +553,10 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
         // the TOOL_CALL gate refuse it.
         try {
           await queuedFsyncAppend(sessionId, logPath, JSON.stringify(entry) + "\n", LOG_SOURCE.TOOL_STARTED, seq);
-          barrierFailures.delete(toolCallId);
+          barrierFailures.delete(barrierKey(sessionId, toolCallId));
         } catch (err) {
           const why = formatError(err);
-          barrierFailures.set(toolCallId, { sessionId, why });
+          barrierFailures.set(barrierKey(sessionId, toolCallId), { sessionId, why });
           logger.error(
             `[session-log] durability barrier failed: ${why} -- tool ${toolCallId} is blocked until its record can be written`,
           );
@@ -570,13 +575,21 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
        * run. The block surfaces to the model as a normal blocked tool result.
        * A retry is a new call id with a fresh barrier attempt.
        */
-      [HOOKS.TOOL_CALL]: ({ toolCallId }: { toolCallId?: string }): GateAction | undefined => {
+      [HOOKS.TOOL_CALL]: ({
+        toolCallId,
+        agent,
+      }: {
+        toolCallId?: string;
+        agent?: { sessionId?: string };
+      }): GateAction | undefined => {
         if (typeof toolCallId !== "string" || toolCallId === "") return undefined;
-        const failure = barrierFailures.get(toolCallId);
+        const sessionId = agent?.sessionId || "unknown";
+        const key = barrierKey(sessionId, toolCallId);
+        const failure = barrierFailures.get(key);
         if (!failure) return undefined;
         // The call is answered once (the block); forget its failure so the
-        // map cannot accumulate stale ids.
-        barrierFailures.delete(toolCallId);
+        // map cannot accumulate stale entries.
+        barrierFailures.delete(key);
         return {
           action: "block",
           result:

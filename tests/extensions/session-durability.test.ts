@@ -179,7 +179,7 @@ describe("tool_started records (session-log extension)", () => {
       rmSync(SESSIONS_DIR, { recursive: true, force: true });
       await preflight("call_blocked");
       // Same call reaches the gate: the failed barrier must block it.
-      const blocked = (await gate({ toolCallId: "call_blocked", toolName: "bash", agent: {} })) as
+      const blocked = (await gate({ toolCallId: "call_blocked", toolName: "bash", agent: { sessionId } })) as
         | Record<string, unknown>
         | undefined;
       expect(blocked!.action).toBe("block");
@@ -188,7 +188,7 @@ describe("tool_started records (session-log extension)", () => {
       // Disk recovered: the next pre-flight lands, that call passes the gate.
       mkdirSync(SESSIONS_DIR, { recursive: true });
       await preflight("call_after_recovery");
-      expect(await gate({ toolCallId: "call_after_recovery", toolName: "bash", agent: {} })).toBeUndefined();
+      expect(await gate({ toolCallId: "call_after_recovery", toolName: "bash", agent: { sessionId } })).toBeUndefined();
 
       const entries = await readSessionEntries(sessionId);
       expect(entries.map((e) => e.tool_call_id)).toEqual(["call_after_recovery"]);
@@ -222,16 +222,100 @@ describe("tool_started records (session-log extension)", () => {
 
       // Y's success must not rescue X: X's started record never landed, so
       // X must be refused or replay would claim "never ran, safe to retry".
-      const blockedX = (await gate({ toolCallId: "call_x", toolName: "bash", agent: {} })) as
+      const blockedX = (await gate({ toolCallId: "call_x", toolName: "bash", agent: { sessionId } })) as
         | Record<string, unknown>
         | undefined;
       expect(blockedX!.action).toBe("block");
-      expect(await gate({ toolCallId: "call_y", toolName: "bash", agent: {} })).toBeUndefined();
+      expect(await gate({ toolCallId: "call_y", toolName: "bash", agent: { sessionId } })).toBeUndefined();
 
       const entries = await readSessionEntries(sessionId);
       expect(entries.map((e) => e.tool_call_id)).toEqual(["call_y"]);
     } finally {
       cleanup(sessionId);
+    }
+  });
+});
+
+describe("durability barrier keyed by (sessionId, toolCallId)", () => {
+  type Ext = {
+    hooks: Record<string, (p: unknown) => Promise<unknown> | unknown>;
+  };
+  const before = (ext: Ext, sessionId: string, toolCallId: string) =>
+    ext.hooks[HOOKS.TOOL_BEFORE_EXECUTE]!({
+      toolCallId,
+      toolName: "bash",
+      input: "{}",
+      agent: { sessionId },
+    });
+  const gate = (ext: Ext, sessionId: string, toolCallId: string) =>
+    ext.hooks[HOOKS.TOOL_CALL]!({
+      toolCallId,
+      toolName: "bash",
+      agent: { sessionId },
+    }) as Promise<Record<string, unknown> | undefined> | Record<string, unknown> | undefined;
+
+  it("A's failed write is not cleared by B's successful write for the same local call id", async () => {
+    // Local providers reuse ids like call_0 across sessions: the barrier must
+    // be keyed by the pair, never by the call id alone.
+    const sidA = uniqueId("barrier-pair-a");
+    const sidB = uniqueId("barrier-pair-b");
+    try {
+      const ext = (await create(createMockCore() as never)) as never as Ext;
+      mkdirSync(join(SESSIONS_DIR, `${sidA}.jsonl`)); // A's append fails
+      await before(ext, sidA, "call_0");
+      await before(ext, sidB, "call_0"); // B's record lands for the same id
+
+      const blockedA = await gate(ext, sidA, "call_0");
+      expect(blockedA!.action).toBe("block");
+      expect(String(blockedA!.result)).toContain("unwritable");
+      expect(await gate(ext, sidB, "call_0")).toBeUndefined();
+    } finally {
+      for (const sid of [sidA, sidB]) {
+        try { rmSync(join(SESSIONS_DIR, `${sid}.jsonl`), { recursive: true, force: true }); } catch {}
+      }
+    }
+  });
+
+  it("a failure in A does not block an innocent B call with the same id (reverse order)", async () => {
+    const sidA = uniqueId("barrier-pair-rev-a");
+    const sidB = uniqueId("barrier-pair-rev-b");
+    try {
+      const ext = (await create(createMockCore() as never)) as never as Ext;
+      mkdirSync(join(SESSIONS_DIR, `${sidA}.jsonl`));
+      await before(ext, sidA, "call_0");
+      // B never even had a barrier event yet: A's failure must not match B.
+      expect(await gate(ext, sidB, "call_0")).toBeUndefined();
+      // B's own write then lands too and stays unaffected.
+      await before(ext, sidB, "call_0");
+      expect(await gate(ext, sidB, "call_0")).toBeUndefined();
+      const blockedA = await gate(ext, sidA, "call_0");
+      expect(blockedA!.action).toBe("block");
+    } finally {
+      for (const sid of [sidA, sidB]) {
+        try { rmSync(join(SESSIONS_DIR, `${sid}.jsonl`), { recursive: true, force: true }); } catch {}
+      }
+    }
+  });
+
+  it("SESSION_END reclaims only that session's barrier entries, even for a shared call id", async () => {
+    const sidA = uniqueId("barrier-pair-end-a");
+    const sidB = uniqueId("barrier-pair-end-b");
+    try {
+      const ext = (await create(createMockCore() as never)) as never as Ext;
+      mkdirSync(join(SESSIONS_DIR, `${sidA}.jsonl`));
+      mkdirSync(join(SESSIONS_DIR, `${sidB}.jsonl`));
+      await before(ext, sidA, "call_0");
+      await before(ext, sidB, "call_0");
+      (ext.hooks[HOOKS.SESSION_END] as (p: unknown) => void)({ sessionId: sidA });
+
+      // A's failure is gone; B's own failure for the same id survives cleanup.
+      expect(await gate(ext, sidA, "call_0")).toBeUndefined();
+      const blockedB = await gate(ext, sidB, "call_0");
+      expect(blockedB!.action).toBe("block");
+    } finally {
+      for (const sid of [sidA, sidB]) {
+        try { rmSync(join(SESSIONS_DIR, `${sid}.jsonl`), { recursive: true, force: true }); } catch {}
+      }
     }
   });
 });

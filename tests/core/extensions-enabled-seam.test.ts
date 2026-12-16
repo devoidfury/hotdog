@@ -99,15 +99,8 @@ describe("the injected switch, swept over every shipped extension", () => {
         ?.enabled as Record<string, unknown> | undefined;
       expect(prop, `${tier}/${dir}: no injected ${key}.enabled`).toBeDefined();
       expect(prop!.type).toBe("boolean");
-      // Owner opt-out (2026-12-10): background-terminals ships the switch
-      // default-OFF by its own declaration -- run_terminal is only for
-      // processes that outlive the call and models kept reaching for it on
-      // run-to-completion commands. Every other extension defaults on.
-      const shipsOff = dir === "background-terminals";
-      expect(prop!.default).toBe(!shipsOff);
-      if (!shipsOff) {
-        expect(prop!.description).toBe("Whether this extension is enabled");
-      }
+      expect(prop!.default).toBe(true);
+      expect(prop!.description).toBe("Whether this extension is enabled");
 
       // The switch key is camelCase of the extension name -- the key the gate
       // reads. Every shipped extension that declares a namespace spells it that
@@ -126,15 +119,12 @@ describe("the injected switch, swept over every shipped extension", () => {
     }
   });
 
-  it("every extension resolves enabled out of the box (default-on; background-terminals ships off)", async () => {
+  it("every extension resolves enabled out of the box (default-on)", async () => {
     const dirs = shippedExtensionDirs();
     const config = getDefaultConfig(await getExtensionConfigDefaults(["@extensions", "@experimental"]));
     for (const [, dir] of dirs) {
       const key = extensionConfigKey(dir);
-      // Owner opt-out (2026-12-10): the one declared default-off switch;
-      // run_terminal is only for processes that outlive the call.
-      const expected = dir === "background-terminals" ? false : true;
-      expect((config as Record<string, any>)[key]?.enabled, `${key}.enabled`).toBe(expected);
+      expect((config as Record<string, any>)[key]?.enabled, `${key}.enabled`).toBe(true);
     }
   });
 

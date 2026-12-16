@@ -4,6 +4,8 @@
 
 - **session durability - approval and elicitation holds resume truthfully, and the fail-closed barrier is keyed by (session, call).** A crash with an approval prompt open no longer replays the human's answer JSON as the tool result: resume re-presents the prompt through the gate, runs a durably approved but unstarted call (honouring a live hard deny), blocks a durable deny, treats an already-started call as outcome-unknown, and closes MCP elicitation holds with an honest interrupted error result (question-tool holds are unchanged). The durability barrier map now keys on sessionId + toolCallId, so another session's successful write for a reused local call id can neither clear nor block a failure it does not own.
 
+- **extensions - removed `background-terminals` (`run_terminal` / `terminal_output` / `stop_terminal`).** The unfenced second shell door and its tools are gone; every shipped extension now defaults on (the manifest-declared default-off escape hatch remains).
+
 **Full Changelog**: https://github.com/devoidfury/hotdog/compare/v0.18.0...main
 
 ## [v0.18.0] - 2026-12-11

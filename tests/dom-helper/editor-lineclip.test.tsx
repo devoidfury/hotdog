@@ -140,7 +140,7 @@ describe("Ctrl+C / Ctrl+X with no selection (the whole line)", () => {
     expect(copied).toBe("\n");
     copied = null;
     expect(hotkey(host, "x", { ctrlKey: true })).toBe(false);
-    expect(copied).toBe("\n"); // Ctrl+X writes the same payload as Ctrl+C
+    expect(copied as string | null).toBe("\n"); // Ctrl+X writes the same payload as Ctrl+C
     expect(contentOf(buf())).toBe("one\nthree\n");
     expect(contentOf(undo(buf()))).toBe("one\n\nthree\n");
   });
@@ -151,7 +151,7 @@ describe("Ctrl+C / Ctrl+X with no selection (the whole line)", () => {
     expect(copied).toBe("\n");
     copied = null;
     expect(hotkey(host, "x", { ctrlKey: true })).toBe(false);
-    expect(copied).toBe("\n");
+    expect(copied as string | null).toBe("\n");
     expect(contentOf(buf())).toBe("");
     expect(buf().undo).toHaveLength(0);
   });

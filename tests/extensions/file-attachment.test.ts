@@ -675,7 +675,7 @@ describe("file-attachment extension", () => {
     // Wire: real wrapper tag, mangled file data (the forged marker is aliased).
     const fmtReg = createWireFormatRegistry();
     fmtReg.register(xmlWireFormat);
-    const client = new LlmClient({ roleMapping: "system-first", roleMappingRegistry: testRoleReg,
+    const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, roleMapping: "system-first", roleMappingRegistry: testRoleReg,
       chatTimeoutSecs: 600,
       maxRetries: 0,
       markerMangler: new MarkerMangler([...CORE_PROTECTED_PREFIXES, ...xmlWireFormat.markers]),

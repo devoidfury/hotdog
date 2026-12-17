@@ -83,7 +83,7 @@ describe("ui-one-shot extension", () => {
         cleanup: async () => {},
       },
       createLlmClient: ((overrides?: Record<string, unknown>) =>
-        new LlmClient({ roleMapping: "system-first", roleMappingRegistry: testRoleReg, baseUrl: "http://localhost:8000", apiKey: "test-key",
+        new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, roleMapping: "system-first", roleMappingRegistry: testRoleReg, baseUrl: "http://localhost:8000", apiKey: "test-key",
           chatTimeoutSecs: 30, maxRetries: 3, ...overrides })) as any,
     } as any;
   }

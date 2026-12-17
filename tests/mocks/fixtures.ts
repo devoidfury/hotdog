@@ -288,7 +288,7 @@ export function createMockCore(
         providers: config.providers || [],
       })) as CoreContext["buildConfig"]),
     createLlmClient: ((overrides?: Record<string, unknown>) =>
-      new LlmClient({ roleMapping: "system-first", roleMappingRegistry: testRoleReg,
+      new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, roleMapping: "system-first", roleMappingRegistry: testRoleReg,
         baseUrl: "http://localhost:8080",
         apiKey: "test-key",
         chatTimeoutSecs: 30,

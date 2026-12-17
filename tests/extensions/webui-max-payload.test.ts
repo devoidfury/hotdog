@@ -57,7 +57,7 @@ function createMockCore() {
       uploadLimits: { maxFileSize: 102400, maxImageSize: MAX_IMAGE_SIZE, maxFiles: 10 },
     },
     createLlmClient: ((overrides?: Record<string, unknown>) =>
-      new LlmClient({
+      new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240,
         roleMapping: "system-first",
         roleMappingRegistry: testRoleReg,
         baseUrl: "http://localhost:8000",

@@ -73,7 +73,7 @@ describe("resolveRoleMappingId (same chain as wireFormat)", () => {
 
 describe("the wire without a mapping", () => {
   function request(messages: Message[]) {
-    const client = new LlmClient({ chatTimeoutSecs: 60, maxRetries: 3, markerMangler: null });
+    const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, chatTimeoutSecs: 60, maxRetries: 3, markerMangler: null });
     return client.buildChatRequest(messages, mc(), null, false).messages as Array<{ role: string }>;
   }
 
@@ -92,7 +92,7 @@ describe("the wire without a mapping", () => {
   it("a configured-but-unregistered mapping name is a config error naming the id", () => {
     const reg = createRoleMappingRegistry();
     reg.register(systemFirstRoleMapping);
-    const client = new LlmClient({
+    const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240,
       chatTimeoutSecs: 60,
       maxRetries: 3,
       markerMangler: null,
@@ -107,7 +107,7 @@ describe("the wire without a mapping", () => {
   it("a configured mapping decides where harness rides", () => {
     const reg = createRoleMappingRegistry();
     reg.register(developerRoleMapping);
-    const client = new LlmClient({
+    const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240,
       chatTimeoutSecs: 60,
       maxRetries: 3,
       markerMangler: null,
@@ -125,7 +125,7 @@ describe("resolveRoleMapping (tolerant resolver, non-request paths)", () => {
   it("resolves a registered name and returns null -- never throws -- for unresolvable ones", () => {
     const reg = createRoleMappingRegistry();
     reg.register(systemFirstRoleMapping);
-    const client = new LlmClient({
+    const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240,
       chatTimeoutSecs: 60,
       maxRetries: 3,
       markerMangler: null,
@@ -136,7 +136,7 @@ describe("resolveRoleMapping (tolerant resolver, non-request paths)", () => {
     // Tolerant on purpose: callers outside the request path (compaction, the
     // mangler union) must not throw on a broken or absent config. The strict
     // request path is the one that raises (pinned above).
-    const unregistered = new LlmClient({
+    const unregistered = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240,
       chatTimeoutSecs: 60,
       maxRetries: 3,
       markerMangler: null,
@@ -144,7 +144,7 @@ describe("resolveRoleMapping (tolerant resolver, non-request paths)", () => {
       roleMappingRegistry: reg,
     });
     expect(unregistered.resolveRoleMapping(mc())).toBeNull();
-    const unset = new LlmClient({ chatTimeoutSecs: 60, maxRetries: 3, markerMangler: null });
+    const unset = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, chatTimeoutSecs: 60, maxRetries: 3, markerMangler: null });
     expect(unset.resolveRoleMapping(mc())).toBeNull();
   });
 });

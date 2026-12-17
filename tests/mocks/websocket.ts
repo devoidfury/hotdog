@@ -94,7 +94,7 @@ export function createWsMockCore(): any {
       cleanup: async () => {},
     },
     createLlmClient: (overrides?: Record<string, unknown>) =>
-      new LlmClient({ roleMapping: "system-first", roleMappingRegistry: testRoleReg,
+      new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, roleMapping: "system-first", roleMappingRegistry: testRoleReg,
         baseUrl: resolved.baseUrl as string,
         apiKey: resolved.apiKey as string,
         chatTimeoutSecs: 30,

@@ -50,7 +50,7 @@ function createMockCore(hooks?: ReturnType<typeof createHooks>) {
       toolRetryDelay: 1,
     },
     createLlmClient: ((overrides?: Record<string, unknown>) =>
-      new LlmClient({
+      new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240,
         roleMapping: "system-first",
         roleMappingRegistry: testRoleReg,
         baseUrl: "http://localhost:8000",

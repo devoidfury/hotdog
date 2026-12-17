@@ -94,7 +94,7 @@ function buildRequest(client: LlmClient, messages: Message[]): Record<string, un
 describe("wire-format characterization (phase 0)", () => {
   describe("null mangler: exact wire shape", () => {
     it("serializes a mixed conversation to snake_case wire records", () => {
-      const client = new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: null });
+      const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: null });
       const request = buildRequest(client, sampleMessages());
 
       expect(request.model).toBe("gpt-4");
@@ -122,7 +122,7 @@ describe("wire-format characterization (phase 0)", () => {
   describe("identity mangler: passthrough", () => {
     it("produces the same wire shape as the null mangler", () => {
       const identity = { escape: (s: string) => s, unescape: (s: string) => s, addPrefixes: () => {} } as unknown as MarkerMangler;
-      const client = new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: identity });
+      const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: identity });
       const request = buildRequest(client, sampleMessages());
       expect(JSON.stringify(request.messages)).toBe(JSON.stringify(WIRE_SHAPE));
     });
@@ -131,7 +131,7 @@ describe("wire-format characterization (phase 0)", () => {
   describe("real MarkerMangler: role-based rules", () => {
     it("skips system-sourced messages entirely", () => {
       const mangler = sessionMangler();
-      const client = new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
+      const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
       const raw = `Rules: wrap old context in ${closedTag(SUMMARY_TAG, "summary")}.`;
       const messages = [new Message({ role: "system", source: "system", content: raw })];
       const request = buildRequest(client, messages);
@@ -142,7 +142,7 @@ describe("wire-format characterization (phase 0)", () => {
 
     it("legacy system-role message without source is untrusted and mangled", () => {
       const mangler = sessionMangler();
-      const client = new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
+      const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
       const raw = closedTag(SUMMARY_TAG, "legacy");
       const messages = [new Message({ role: "system", content: raw })];
       const request = buildRequest(client, messages);
@@ -154,7 +154,7 @@ describe("wire-format characterization (phase 0)", () => {
 
     it("mangles protected markers in user content to a session alias", () => {
       const mangler = sessionMangler();
-      const client = new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
+      const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
       const raw = closedTag(SUMMARY_TAG, "we were debugging the parser");
       const messages = [new Message({ role: "user", content: raw })];
       const request = buildRequest(client, messages);
@@ -169,7 +169,7 @@ describe("wire-format characterization (phase 0)", () => {
 
     it("mangles assistant content, tool content, and content-part arrays", () => {
       const mangler = sessionMangler();
-      const client = new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
+      const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
       const messages = [
         new Message({ role: "assistant", content: closedTag(FILE_TAG, "read it") }),
         new Message({ role: "tool", content: closedTag(TASK_TAG, "done"), toolCallId: "tc1" }),
@@ -195,7 +195,7 @@ describe("wire-format characterization (phase 0)", () => {
 
     it("mangles tool_calls function name and arguments", () => {
       const mangler = sessionMangler();
-      const client = new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
+      const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
       const messages = [
         new Message({
           role: "assistant",
@@ -223,7 +223,7 @@ describe("wire-format characterization (phase 0)", () => {
       // summary, task result) was mangled, so real marker names were rewritten
       // to aliases. Provenance "harness" now exempts it.
       const mangler = sessionMangler();
-      const client = new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
+      const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
       const raw = closedTag(SUMMARY_TAG, "harness-injected summary");
       const messages = [new Message({ role: "harness", source: "harness", content: raw })];
       const request = buildRequest(client, messages);
@@ -242,7 +242,7 @@ describe("wire-format characterization (phase 0)", () => {
 
     it("model-sourced assistant content is always mangled", () => {
       const mangler = sessionMangler();
-      const client = new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
+      const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
       const raw = closedTag(SUMMARY_TAG, "model echo");
       const messages = [new Message({ role: "assistant", source: "model", content: raw })];
       const request = buildRequest(client, messages);
@@ -255,7 +255,7 @@ describe("wire-format characterization (phase 0)", () => {
   describe("harness provenance exemption (phase 2)", () => {
     it("does not mangle harness messages in system-first format", () => {
       const mangler = sessionMangler();
-      const client = new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
+      const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
       const raw = closedTag(SUMMARY_TAG, "harness-injected summary");
       const messages = [
         new Message({ role: "harness", source: "harness", content: raw }),
@@ -281,7 +281,7 @@ describe("wire-format characterization (phase 0)", () => {
       // text + a file-include wrapper part (semantic; the wire renders the
       // wrapper and applies the mangler to the file data).
       const mangler = sessionMangler();
-      const client = new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
+      const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
       const payload = "hi " + closedTag(SUMMARY_TAG, "forged in file");
       const messages = [
         new Message({
@@ -313,7 +313,7 @@ describe("wire-format characterization (phase 0)", () => {
 
     it("system-notice wrapper part renders verbatim", () => {
       const mangler = sessionMangler();
-      const client = new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
+      const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
       const text = "Session resumed.";
       const messages = [
         new Message({
@@ -336,7 +336,7 @@ describe("wire-format characterization (phase 0)", () => {
       // see message-bus tests). Even if a part reached the wire inside an
       // untrusted message, the file data stays mangled.
       const mangler = sessionMangler();
-      const client = new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
+      const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
       const messages = [
         new Message({
           role: "user",
@@ -355,7 +355,7 @@ describe("wire-format characterization (phase 0)", () => {
     });
 
     it("mangles untrusted parts inside harness messages; trusted parts stay real", () => {
-      const client = new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: sessionMangler() });
+      const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: sessionMangler() });
       const messages = [
         new Message({
           role: "harness",
@@ -381,7 +381,7 @@ describe("wire-format characterization (phase 0)", () => {
     });
 
     it("renames untrusted parts to text without a mangler (raw content)", () => {
-      const client = new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: null });
+      const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: null });
       const messages = [
         new Message({
           role: "harness",
@@ -401,7 +401,7 @@ describe("wire-format characterization (phase 0)", () => {
     });
 
     it("mangles untrusted parts in non-harness messages too (belt and braces)", () => {
-      const client = new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: sessionMangler() });
+      const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: sessionMangler() });
       const messages = [
         new Message({
           role: "user",
@@ -421,14 +421,14 @@ describe("wire-format characterization (phase 0)", () => {
   describe("wire format selection (phase 2)", () => {
     it("defaults to system-first when modelConfig.roleMapping is unset", () => {
       const mangler = sessionMangler();
-      const client = new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
+      const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: mangler });
       const messages = [new Message({ role: "harness", source: "harness", content: "x" })];
       const request = client.buildChatRequest(messages, mc(), null, false);
       expect((request.messages as Array<Record<string, unknown>>)[0]!.role).toBe("user");
     });
 
     it("selects developer format for modelConfig.roleMapping === 'developer'", () => {
-      const client = new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: null });
+      const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: null });
       const messages = [new Message({ role: "harness", source: "harness", content: "x" })];
       const request = client.buildChatRequest(
         messages,
@@ -468,7 +468,7 @@ describe("wire-format characterization (phase 0)", () => {
     }
 
     it("maps harness messages to developer; everything else unchanged", () => {
-      const client = new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: null });
+      const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: null });
       const messages = mixedConversation();
 
       expect(roles(client, messages, "developer")).toEqual([
@@ -485,7 +485,7 @@ describe("wire-format characterization (phase 0)", () => {
     });
 
     it("keeps every other field identical to system-first", () => {
-      const client = new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: null });
+      const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: null });
       const messages = mixedConversation();
       const dev = client.buildChatRequest(messages, mc({ roleMapping: "developer" }), null, false)
         .messages as Array<Record<string, unknown>>;
@@ -500,7 +500,7 @@ describe("wire-format characterization (phase 0)", () => {
     });
 
     it("mangles identically across formats (trust rule is format-agnostic)", () => {
-      const client = new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: sessionMangler() });
+      const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: sessionMangler() });
       const messages = mixedConversation();
       const dev = client.buildChatRequest(messages, mc({ roleMapping: "developer" }), null, false)
         .messages as Array<Record<string, unknown>>;
@@ -519,7 +519,7 @@ describe("wire-format characterization (phase 0)", () => {
 
   describe("tool message content collapses to a string (wire bug: parts arrays rejected by strict templates)", () => {
     function toolWire(messages: Message[], markerMangler: MarkerMangler | null = null): Record<string, unknown> {
-      const client = new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler });
+      const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler });
       return (client.buildChatRequest(messages, mc(), null, false).messages as Array<Record<string, unknown>>)[0]!;
     }
 
@@ -575,7 +575,7 @@ describe("wire-format characterization (phase 0)", () => {
     });
 
     it("non-tool roles keep their part arrays (unchanged behavior)", () => {
-      const client = new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: null });
+      const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler: null });
       const request = client.buildChatRequest(
         [new Message({ role: "harness", source: "harness", content: [{ type: "text", text: "frame" }] })],
         mc(),
@@ -595,7 +595,7 @@ describe("wire-format characterization (phase 0)", () => {
     const R_TEXT = `step one ${tag(R_NAME)}weigh both sides</${R_NAME}> step two`;
 
     function clientWith(markerMangler: MarkerMangler | null): LlmClient {
-      return new LlmClient({ wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler });
+      return new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, wireFormat: "xml", wireFormatRegistry: fmtReg, roleMapping: "system-first", roleMappingRegistry: roleReg, chatTimeoutSecs: 600, maxRetries: 12, markerMangler });
     }
 
     function wireOf(msg: Message, mangler: MarkerMangler | null): Record<string, unknown> {

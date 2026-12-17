@@ -97,7 +97,7 @@ describe("controlTokens: untrusted content mangled at the wire, raw context clea
     // surface: an untrusted closing tag can prematurely close a block.
     const FAKE_TOKEN = "think";
 
-    const client = new LlmClient({ roleMapping: "system-first", roleMappingRegistry: testRoleReg,
+    const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, roleMapping: "system-first", roleMappingRegistry: testRoleReg,
       chatTimeoutSecs: 60,
       maxRetries: 3,
       markerMangler: new MarkerMangler(DEFAULT_UNION),
@@ -128,7 +128,7 @@ describe("controlTokens: untrusted content mangled at the wire, raw context clea
   });
 
   it("grows the mangler on model switch when the token set grows", () => {
-    const client = new LlmClient({ roleMapping: "system-first", roleMappingRegistry: testRoleReg,
+    const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, roleMapping: "system-first", roleMappingRegistry: testRoleReg,
       chatTimeoutSecs: 60,
       maxRetries: 3,
       markerMangler: new MarkerMangler(DEFAULT_UNION),
@@ -164,7 +164,7 @@ describe("controlTokens: untrusted content mangled at the wire, raw context clea
     };
     const wireReg = createWireFormatRegistry();
     wireReg.register(toyFormat);
-    const client = new LlmClient({
+    const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240,
       roleMapping: "system-first",
       roleMappingRegistry: testRoleReg,
       chatTimeoutSecs: 60,

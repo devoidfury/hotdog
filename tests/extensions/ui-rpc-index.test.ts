@@ -79,7 +79,7 @@ function createMockCore(cleanupSpy?: () => void) {
     },
     cliSubcommandRegistry: new CliSubcommandRegistry(),
     createLlmClient: (() =>
-      new LlmClient({
+      new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240,
         roleMapping: "system-first",
         roleMappingRegistry: testRoleReg,
         baseUrl: "http://localhost:8000",

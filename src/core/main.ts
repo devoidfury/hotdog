@@ -191,7 +191,8 @@ export function createCore(
         chatTimeoutSecs: resolved?.chatTimeout ?? (getLayerDefault(CONFIG_SCHEMA.chatTimeout) as number),
         healthCheckTimeoutSecs:
           resolved?.healthCheckTimeout ?? (getLayerDefault(CONFIG_SCHEMA.healthCheckTimeout) as number),
-        streamIdleTimeoutSecs: resolved?.streamIdleTimeout as number | undefined,
+        streamIdleTimeoutSecs:
+          resolved?.streamIdleTimeout ?? (getLayerDefault(CONFIG_SCHEMA.streamIdleTimeout) as number),
         // Schema default (core.config.json) as fallback when resolved is
         // unset; ?? so an explicit 0 (no retries) survives.
         maxRetries: resolved?.maxRetries ?? (getLayerDefault(CONFIG_SCHEMA.maxRetries) as number),

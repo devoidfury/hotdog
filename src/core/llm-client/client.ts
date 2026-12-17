@@ -53,13 +53,6 @@ export interface LlmClientOptions {
   llmProtocolRegistry?: LlmProtocolRegistry | null;
   /** Base delay in ms before first retry (default: 1000). Useful for fast tests. */
   retryBaseDelayMs?: number;
-  /** Health-check (ping) timeout in seconds (default: 5). */
-  healthCheckTimeoutSecs?: number;
-  /**
-   * SSE inactivity watchdog, in seconds (default: 240; <= 0 disables).
-   * Resolved from core config (streamIdleTimeout); see _withIdleWatchdog.
-   */
-  streamIdleTimeoutSecs?: number;
   /**
    * Content-filter callback over the built request body (channel
    * "model.request"). Optional: bare clients stay identity.
@@ -69,6 +62,13 @@ export interface LlmClientOptions {
 
 export interface LlmClientRequiredOptions {
   chatTimeoutSecs: number;
+  /** Health-check (ping) timeout in seconds; resolved from core config (healthCheckTimeout). */
+  healthCheckTimeoutSecs: number;
+  /**
+   * SSE inactivity watchdog, in seconds (<= 0 disables); resolved from core
+   * config (streamIdleTimeout); see _withIdleWatchdog.
+   */
+  streamIdleTimeoutSecs: number;
   /** Retries after the initial attempt (total attempts = 1 + maxRetries). */
   maxRetries: number;
 }
@@ -155,8 +155,8 @@ export class LlmClient {
     this.sessionId = options.sessionId || "";
     this.loud = options.loud || false;
     this.chatTimeoutSecs = options.chatTimeoutSecs;
-    this.healthCheckTimeoutSecs = options.healthCheckTimeoutSecs ?? 5;
-    this.streamIdleTimeoutSecs = options.streamIdleTimeoutSecs ?? 240;
+    this.healthCheckTimeoutSecs = options.healthCheckTimeoutSecs;
+    this.streamIdleTimeoutSecs = options.streamIdleTimeoutSecs;
     this.maxRetries = options.maxRetries;
     this.retryBaseDelayMs = options.retryBaseDelayMs;
     this.providers = options.providers || [];

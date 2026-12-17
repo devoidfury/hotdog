@@ -116,7 +116,7 @@ describe("resolveWireFormatId (wireFormat-style chain)", () => {
 
 describe("active format via LlmClient.resolveWireFormat", () => {
   it("resolves model-level wireFormat from ModelConfig", () => {
-    const client = new LlmClient({ roleMapping: "system-first", roleMappingRegistry: testRoleReg,
+    const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, roleMapping: "system-first", roleMappingRegistry: testRoleReg,
       chatTimeoutSecs: 60,
       maxRetries: 3,
       markerMangler: null,
@@ -126,7 +126,7 @@ describe("active format via LlmClient.resolveWireFormat", () => {
   });
 
   it("resolves provider-level wireFormat from providers", () => {
-    const client = new LlmClient({ roleMapping: "system-first", roleMappingRegistry: testRoleReg,
+    const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, roleMapping: "system-first", roleMappingRegistry: testRoleReg,
       chatTimeoutSecs: 60,
       maxRetries: 3,
       providers: [{ name: "prov", models: [], wireFormat: "md-table" }],
@@ -136,7 +136,7 @@ describe("active format via LlmClient.resolveWireFormat", () => {
   });
 
   it("model-level beats provider-level", () => {
-    const client = new LlmClient({ roleMapping: "system-first", roleMappingRegistry: testRoleReg,
+    const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, roleMapping: "system-first", roleMappingRegistry: testRoleReg,
       chatTimeoutSecs: 60,
       maxRetries: 3,
       providers: [{ name: "prov", models: [], wireFormat: "md-table" }],
@@ -146,7 +146,7 @@ describe("active format via LlmClient.resolveWireFormat", () => {
   });
 
   it("global default (client option) is the floor", () => {
-    const client = new LlmClient({ roleMapping: "system-first", roleMappingRegistry: testRoleReg,
+    const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, roleMapping: "system-first", roleMappingRegistry: testRoleReg,
       chatTimeoutSecs: 60,
       maxRetries: 3,
       wireFormat: "md-table",
@@ -156,12 +156,12 @@ describe("active format via LlmClient.resolveWireFormat", () => {
   });
 
   it("an unconfigured client resolves to null -- no core-invented shape", () => {
-    const client = new LlmClient({ roleMapping: "system-first", roleMappingRegistry: testRoleReg, chatTimeoutSecs: 60, maxRetries: 3, markerMangler: null });
+    const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, roleMapping: "system-first", roleMappingRegistry: testRoleReg, chatTimeoutSecs: 60, maxRetries: 3, markerMangler: null });
     expect(client.resolveWireFormat(mc())).toBeNull();
   });
 
   it("a configured-but-unregistered name resolves to null", () => {
-    const client = new LlmClient({ roleMapping: "system-first", roleMappingRegistry: testRoleReg,
+    const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, roleMapping: "system-first", roleMappingRegistry: testRoleReg,
       chatTimeoutSecs: 60,
       maxRetries: 3,
       markerMangler: null,
@@ -173,12 +173,12 @@ describe("active format via LlmClient.resolveWireFormat", () => {
   it("resolution uses the injected registry, not another session's", () => {
     const otherSessionReg = regWithToys();
     expect(otherSessionReg.has("md-table")).toBe(true);
-    const client = new LlmClient({ roleMapping: "system-first", roleMappingRegistry: testRoleReg, chatTimeoutSecs: 60, maxRetries: 3, markerMangler: null });
+    const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, roleMapping: "system-first", roleMappingRegistry: testRoleReg, chatTimeoutSecs: 60, maxRetries: 3, markerMangler: null });
     expect(client.resolveWireFormat(mc({ wireFormat: "md-table" }))).toBeNull();
   });
 
   it("markers are [] while the configured format is unresolved (no crash before the wire)", () => {
-    const client = new LlmClient({ roleMapping: "system-first", roleMappingRegistry: testRoleReg,
+    const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, roleMapping: "system-first", roleMappingRegistry: testRoleReg,
       chatTimeoutSecs: 60,
       maxRetries: 3,
       markerMangler: new MarkerMangler(CORE_PROTECTED_PREFIXES),
@@ -273,7 +273,7 @@ function textPart(content: unknown): string {
 }
 
 function request(messages: Message[], clientOpts: Record<string, unknown>) {
-    const client = new LlmClient({ roleMapping: "system-first", roleMappingRegistry: testRoleReg, chatTimeoutSecs: 60, maxRetries: 3, ...clientOpts });
+    const client = new LlmClient({ healthCheckTimeoutSecs: 5, streamIdleTimeoutSecs: 240, roleMapping: "system-first", roleMappingRegistry: testRoleReg, chatTimeoutSecs: 60, maxRetries: 3, ...clientOpts });
     return client.buildChatRequest(messages, mc(), null, false).messages as Array<{ content: unknown }>;
   }
 

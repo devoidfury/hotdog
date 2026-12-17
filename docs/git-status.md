@@ -28,6 +28,9 @@ Two settings, both under `gitStatus` (see also [config-reference.md](../config-r
 - **Tabs:** the file name in the workbench tab takes the status color. No letter.
 - **Editor gutter:** a thin rail on lines you changed, and a small triangle
   between lines where content was deleted (including at the top of the file).
+  The editor's minimap scrollbar on the right edge mirrors those same colors,
+  alongside caret ticks and the viewport thumb; click or drag the wide rail to
+  scroll.
 
 Markers mean "reported changed", and their absence just means "nothing reported",
 never a promise that a file is clean.

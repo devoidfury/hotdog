@@ -26,14 +26,148 @@
     font-feature-settings: "liga" 0, "calt" 0;
 }
 
+/* The editor stage pairs the scrolling text viewport with the minimap rail
+   as flex siblings: the rail never overlays text and the viewport keeps its
+   clean wrap width. */
+.editor-stage {
+    display: flex;
+    flex-direction: row;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+}
+
 .editor-viewport {
     position: relative;
     flex: 1;
     min-height: 0;
+    min-width: 0;
     overflow: auto;
     background: var(--bg-canvas);
     line-height: 20px;
     outline: none;
+}
+
+/* The minimap is THE vertical scrollbar: hide only the vertical native bar
+   per-axis and keep a 6px horizontal bar for unwrapped long lines. Browsers
+   without per-axis WebKit scrollbar pseudo-elements fall back to hiding both
+   (scrollbar-width:none); horizontal scrolling stays reachable via Shift+wheel
+   / trackpad horizontal gesture, and wrap mode removes horizontal overflow. */
+.editor-viewport::-webkit-scrollbar:vertical {
+    width: 0;
+    display: none;
+}
+.editor-viewport::-webkit-scrollbar:horizontal {
+    height: 6px;
+    display: block;
+}
+@supports not selector(::-webkit-scrollbar) {
+    .editor-viewport {
+        scrollbar-width: none;
+    }
+}
+
+/* Wide invisible hit target (26px click/drag), narrow visible track inset at
+   the right edge (10px). Pointer events are owned by the rail press handler;
+   the track's children never steal them. */
+.editor-minimap {
+    position: relative;
+    flex: 0 0 26px;
+    width: 26px;
+    min-height: 0;
+    cursor: pointer;
+    user-select: none;
+    touch-action: none;
+    background: transparent;
+}
+
+.editor-minimap-track {
+    position: absolute;
+    top: 0;
+    right: 2px;
+    bottom: 0;
+    width: 10px;
+    overflow: hidden;
+    border-radius: var(--radius-full);
+    background: var(--bg-surface-2);
+    pointer-events: none;
+}
+
+/* Static group wrappers: their vnodes are cached and reused across scroll
+   repaints so the JSX diff bails the whole marks/cursors subtrees. */
+.editor-minimap-marks {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+
+.editor-minimap-cursors {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+
+.editor-minimap:hover .editor-minimap-track {
+    background: var(--bg-surface-3);
+}
+
+.editor-minimap:active .editor-minimap-track {
+    background: var(--bg-active);
+}
+
+/* Diff marks ride the SAME hues as the gutter marks (ws-mark-*) so gutter and
+   rail read as one instrument across every theme. */
+.editor-minimap-mark {
+    position: absolute;
+    left: 0;
+    right: 0;
+    pointer-events: none;
+    border-radius: 1px;
+}
+
+.editor-minimap-added {
+    background: #81b88b;
+}
+
+.editor-minimap-modified {
+    background: #e2c08d;
+}
+
+/* deleted-before: a short red tick anchored at the line's top edge. */
+.editor-minimap-deleted {
+    right: auto;
+    width: 4px;
+    background: #c74e39;
+}
+
+.editor-minimap-thumb {
+    position: absolute;
+    left: 0;
+    right: 0;
+    box-sizing: border-box;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-full);
+    background: var(--accent-soft);
+    pointer-events: none;
+    transition: background-color 0.12s ease;
+}
+
+.editor-minimap-cursor {
+    position: absolute;
+    left: 0;
+    right: 0;
+    background: var(--text-muted);
+    pointer-events: none;
+}
+
+.editor-minimap-cursor.is-primary {
+    background: var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .editor-minimap-thumb {
+        transition: none;
+    }
 }
 
 /* The scroll spacer sized to the WHOLE buffer; the windowed rows ride the

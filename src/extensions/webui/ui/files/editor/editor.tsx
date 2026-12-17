@@ -142,6 +142,15 @@ import {
   searchWrapCols,
   selectionSegments,
 } from "./editor-wrap.ts";
+import {
+  MINIMAP_PAD,
+  minimapCursorTicks,
+  minimapMarkBands,
+  minimapScrollForPointer,
+  minimapThumb,
+  type MinimapCursorTick,
+  type MinimapMarkBand,
+} from "./editor-minimap.ts";
 
 /** CSS-owned row height of the editor's line layer, in px. Hit-testing and
  *  the caret/selection overlay trust this constant; styles.css pins it. */
@@ -345,6 +354,38 @@ interface EditorView {
    *  height changes refresh viewportH; either one pokes the repaint. */
   wrapRO: { observe(el: HTMLElement): void; disconnect(): void } | null;
   wrapProbeTimer: ReturnType<typeof setTimeout> | null;
+  /** Minimap rail state (view-only, per path): the rail node + its drag
+   *  listeners, the cached rail height (measured on mount/resize; 0 falls
+   *  back to 30 rows), the press-time drag snapshot, and the cached static
+   *  marks/cursor group vnodes keyed on identities so scroll repaints bail
+   *  out of the JSX diff. */
+  mmEl: HTMLElement | null;
+  mmDragging: boolean;
+  mmDragMove: ((e: MouseEvent) => void) | null;
+  mmDragUp: (() => void) | null;
+  mmRef: ((el: unknown) => void) | null;
+  mmH: number;
+  mmDragSnap: MinimapDragSnapshot | null;
+  totalRows: number;
+  mmMarksCache: {
+    marks: (GutterMark | null)[] | null;
+    tops: number[];
+    totalRows: number;
+    railH: number;
+    bands: MinimapMarkBand[];
+    node: JsxChild;
+  } | null;
+  mmCursorsCache: {
+    sels: TextBuffer["sels"];
+    primary: number;
+    tops: number[];
+    totalRows: number;
+    cols: number;
+    railH: number;
+    ticks: MinimapCursorTick[];
+    node: JsxChild;
+  } | null;
+  mmStats: { marksHits: number; marksMisses: number; cursorHits: number; cursorMisses: number };
 }
 
 const editorViews = new Map<string, EditorView>();
@@ -352,7 +393,7 @@ const editorViews = new Map<string, EditorView>();
 function viewOf(path: string): EditorView {
   let v = editorViews.get(path);
   if (!v) {
-    v = { scrollTop: 0, viewportH: 0, vpTop: 0, vpLeft: 0, codeLeft: 0, gutterPx: 0, ta: null, composing: false, dragging: false, boxAnchor: null, dragMove: null, dragUp: null, repaint: null, vp: null, gotoOpen: false, gotoText: "", gotoEl: null, findOpen: false, findQuery: "", findRepl: "", findCase: false, findWord: false, findRegex: false, findCursor: 0, findFocus: null, queryEl: null, replEl: null, live: null, rows: new Map(), findCache: null, matchCache: null, vpRef: null, taRef: null, probeRef: null, viewportW: 0, wrapProbeRef: null, wrapOn: false, wrapEl: null, wrapCols: 0, wrapTops: null, wrapRO: null, wrapProbeTimer: null };
+    v = { scrollTop: 0, viewportH: 0, vpTop: 0, vpLeft: 0, codeLeft: 0, gutterPx: 0, ta: null, composing: false, dragging: false, boxAnchor: null, dragMove: null, dragUp: null, repaint: null, vp: null, gotoOpen: false, gotoText: "", gotoEl: null, findOpen: false, findQuery: "", findRepl: "", findCase: false, findWord: false, findRegex: false, findCursor: 0, findFocus: null, queryEl: null, replEl: null, live: null, rows: new Map(), findCache: null, matchCache: null, vpRef: null, taRef: null, probeRef: null, viewportW: 0, wrapProbeRef: null, wrapOn: false, wrapEl: null, wrapCols: 0, wrapTops: null, wrapRO: null, wrapProbeTimer: null, mmEl: null, mmDragging: false, mmDragMove: null, mmDragUp: null, mmRef: null, mmH: 0, mmDragSnap: null, totalRows: 0, mmMarksCache: null, mmCursorsCache: null, mmStats: { marksHits: 0, marksMisses: 0, cursorHits: 0, cursorMisses: 0 } };
     editorViews.set(path, v);
   }
   return v;
@@ -367,6 +408,32 @@ export function editorRowCacheEntry(path: string, line: number): { text: string;
 
 export function editorRowCacheSize(path: string): number {
   return editorViews.get(path)?.rows.size ?? 0;
+}
+
+/** Test/bench seam for the minimap vnode caches: current cached group nodes,
+ *  projection arrays, rail-height cache and hit/miss counters. */
+export interface EditorMinimapCacheEntry {
+  railH: number;
+  marksNode: JsxChild | null;
+  bands: MinimapMarkBand[];
+  cursorNode: JsxChild | null;
+  ticks: MinimapCursorTick[];
+  hasDragSnapshot: boolean;
+  stats: { marksHits: number; marksMisses: number; cursorHits: number; cursorMisses: number };
+}
+
+export function editorMinimapCacheEntry(path: string): EditorMinimapCacheEntry | undefined {
+  const v = editorViews.get(path);
+  if (!v) return undefined;
+  return {
+    railH: v.mmH,
+    marksNode: v.mmMarksCache?.node ?? null,
+    bands: v.mmMarksCache?.bands ?? [],
+    cursorNode: v.mmCursorsCache?.node ?? null,
+    ticks: v.mmCursorsCache?.ticks ?? [],
+    hasDragSnapshot: v.mmDragSnap !== null,
+    stats: { ...v.mmStats },
+  };
 }
 
 // ── Shared cell width (the advance the caret/hit/paint all trust) ───────────
@@ -567,6 +634,98 @@ function endDrag(v: EditorView): void {
   if (v.dragUp !== null) document.removeEventListener("mouseup", v.dragUp);
 }
 
+// ── Minimap scrollbar rail ───────────────────────────────────────────────────
+// No layout reads in the render, scroll-repaint or drag-move paths: rail
+// height is cached in v.mmH (measured on mount/resize; 0 = the old 30-row
+// fallback), content height is totalRows x EDIT_LINE_H (the canvas formula),
+// and viewport height comes from cached v.viewportH. A press reads the rail
+// rect once into a snapshot; mousemove maps against that snapshot only.
+
+const MINIMAP_FALLBACK_H = 30 * EDIT_LINE_H;
+
+interface MinimapDragSnapshot {
+  top: number;
+  height: number;
+  contentH: number;
+  viewportH: number;
+}
+
+function minimapRailHeightOf(v: EditorView): number {
+  return v.mmH > 0 ? v.mmH : MINIMAP_FALLBACK_H;
+}
+
+function minimapViewportHeightOf(v: EditorView): number {
+  return v.viewportH > 0 ? v.viewportH : MINIMAP_FALLBACK_H;
+}
+
+function minimapContentOf(v: EditorView): { contentH: number; viewportH: number } {
+  return { contentH: v.totalRows * EDIT_LINE_H, viewportH: minimapViewportHeightOf(v) };
+}
+
+/** Adopt a measured rail height; repaint only when the EFFECTIVE height
+ *  changes (a measured fallback height with 0 cached is not a geometry change). */
+function adoptMinimapRailHeight(v: EditorView, measured: number, repaintOnChange: boolean): void {
+  const before = minimapRailHeightOf(v);
+  v.mmH = Number.isFinite(measured) && measured > 0 ? measured : 0;
+  if (repaintOnChange && minimapRailHeightOf(v) !== before) v.repaint?.();
+}
+
+function minimapRailRect(v: EditorView): { top: number; height: number } | null {
+  const node = v.mmEl;
+  if (node === null) return null;
+  let r: { top: number; height: number };
+  try {
+    r = node.getBoundingClientRect();
+  } catch {
+    return null;
+  }
+  if (!r || !(r.height > 0) || !Number.isFinite(r.top) || !Number.isFinite(r.height)) return null;
+  return { top: r.top, height: r.height };
+}
+
+function minimapScrollFromSnapshot(v: EditorView, snap: MinimapDragSnapshot, clientY: number): void {
+  const target = minimapScrollForPointer(clientY, snap.top, snap.height, snap.contentH, snap.viewportH, MINIMAP_PAD);
+  const next = Math.max(0, Math.min(target.maxScroll, target.scrollTop));
+  const vp = v.vp;
+  if (next === v.scrollTop && (vp === null || vp.scrollTop === next)) return;
+  v.scrollTop = next;
+  if (vp !== null) vp.scrollTop = next;
+  // Repaint the windowed slice + rail. A real browser's scroll event re-enters
+  // onScroll with the same number (a no-op repaint; no commit loop).
+  v.repaint?.();
+}
+
+function minimapHandlersOf(v: EditorView): { move: (e: MouseEvent) => void; up: () => void } {
+  if (v.mmDragMove === null) {
+    v.mmDragMove = (e: MouseEvent): void => {
+      if (!v.mmDragging || (e.buttons & 1) === 0) return;
+      const snap = v.mmDragSnap;
+      if (snap === null) return;
+      minimapScrollFromSnapshot(v, snap, e.clientY);
+    };
+  }
+  if (v.mmDragUp === null) {
+    v.mmDragUp = (): void => {
+      endMinimapDrag(v);
+    };
+  }
+  return { move: v.mmDragMove, up: v.mmDragUp };
+}
+
+function beginMinimapDrag(v: EditorView): void {
+  v.mmDragging = true;
+  const { move, up } = minimapHandlersOf(v);
+  document.addEventListener("mousemove", move);
+  document.addEventListener("mouseup", up);
+}
+
+function endMinimapDrag(v: EditorView): void {
+  v.mmDragging = false;
+  v.mmDragSnap = null;
+  if (v.mmDragMove !== null) document.removeEventListener("mousemove", v.mmDragMove);
+  if (v.mmDragUp !== null) document.removeEventListener("mouseup", v.mmDragUp);
+}
+
 /** Row-vnode cache bound. Scrolling churns line numbers; entries outside
  *  the window are dropped when the map reaches this size (correctness
  *  never rides the cache -- a dropped entry just rebuilds). */
@@ -584,6 +743,46 @@ const MARK_CLASS: Record<GutterMark, string> = {
   modified: "ws-mark-modified",
   "deleted-before": "ws-mark-deleted",
 };
+const MINIMAP_MARK_CLASS: Record<GutterMark, string> = {
+  added: "editor-minimap-added",
+  modified: "editor-minimap-modified",
+  "deleted-before": "editor-minimap-deleted",
+};
+
+function minimapRowOfLine(tops: number[] | null, total: number): (line: number) => number {
+  return (line: number): number => {
+    const i = Math.max(0, Math.min(total, Math.floor(line)));
+    return (tops !== null ? tops[i] : i) ?? i;
+  };
+}
+
+function buildMinimapMarksNode(bands: MinimapMarkBand[]): JsxChild {
+  return (
+    <div className="editor-minimap-marks">
+      {bands.map((band, i) => (
+        <span
+          key={`m${i}`}
+          className={`editor-minimap-mark ${MINIMAP_MARK_CLASS[band.kind]}`}
+          style={{ top: `${band.y}px`, height: `${band.h}px` }}
+        />
+      ))}
+    </div>
+  );
+}
+
+function buildMinimapCursorsNode(ticks: MinimapCursorTick[]): JsxChild {
+  return (
+    <div className="editor-minimap-cursors">
+      {ticks.map((tick, i) => (
+        <span
+          key={`c${i}`}
+          className={`editor-minimap-cursor${tick.primary ? " is-primary" : ""}`}
+          style={{ top: `${tick.y}px`, height: `${tick.h}px` }}
+        />
+      ))}
+    </div>
+  );
+}
 
 // ── Stable-identity refs ─────────────────────────────────────────────────────
 // The diff detaches/reattaches callback refs when their identity changes,
@@ -612,6 +811,7 @@ function vpRefOf(v: EditorView): (el: unknown) => void {
         // tests, resurrection writes into detached DOM in the app). The next
         // render re-stamps it.
         endDrag(v);
+        endMinimapDrag(v);
         v.repaint = null;
         if (v.wrapRO !== null) {
           v.wrapRO.disconnect();
@@ -633,6 +833,11 @@ function vpRefOf(v: EditorView): (el: unknown) => void {
             v.viewportH = v.vp.clientHeight;
             v.viewportW = v.vp.clientWidth;
           }
+          // A pane resize invalidates a held press snapshot (moves no-op until
+          // the next mousedown re-reads geometry) and refreshes the rail cache;
+          // the existing repaint below applies both.
+          v.mmDragSnap = null;
+          if (v.mmEl !== null) adoptMinimapRailHeight(v, v.mmEl.clientHeight, false);
           if (v.wrapEl !== null) {
             if (v.wrapProbeTimer !== null) clearTimeout(v.wrapProbeTimer);
             v.wrapProbeTimer = setTimeout(() => {
@@ -673,6 +878,29 @@ function vpRefOf(v: EditorView): (el: unknown) => void {
     };
   }
   return v.vpRef;
+}
+
+function minimapRefOf(v: EditorView): (el: unknown) => void {
+  if (v.mmRef === null) {
+    v.mmRef = (el: unknown): void => {
+      const node = el as HTMLElement | null;
+      v.mmEl = node;
+      if (!node) {
+        endMinimapDrag(v);
+        v.mmH = 0;
+        return;
+      }
+      // The rail's height is layout-owned; read clientHeight once the node is
+      // live (the ref fires before insertion). A repaint is scheduled only
+      // when the effective height changes (not when it equals the fallback).
+      queueMicrotask(() => {
+        if (v.mmEl !== node) return;
+        if ((node as unknown as { isConnected?: boolean }).isConnected === false) return;
+        adoptMinimapRailHeight(v, node.clientHeight, true);
+      });
+    };
+  }
+  return v.mmRef;
 }
 
 function taRefOf(v: EditorView): (el: unknown) => void {
@@ -843,6 +1071,17 @@ export function FileEditor(p: FileEditorProps): JsxChild {
     : { lines: buf.lines, cols, tops: lineTops(buf.lines, cols) };
   v.wrapTops = geo;
   const tops = wrapped ? geo.tops : null;
+  // Visual row count + scroll clamp: an edit, wrap toggle or resize can
+  // shrink the canvas under a parked offset; clamp before windowing so the
+  // slice and the minimap thumb both read the legal offset.
+  const totalRows = geo.tops[total] ?? total;
+  v.totalRows = totalRows;
+  const clampVh = v.viewportH;
+  const maxTop = Math.max(0, totalRows * EDIT_LINE_H - clampVh);
+  if (clampVh > 0 && v.scrollTop > maxTop) {
+    v.scrollTop = maxTop;
+    if (v.vp !== null && v.vp.scrollTop !== maxTop) v.vp.scrollTop = maxTop;
+  }
   let start: number;
   let end: number;
   if (wrapped) {
@@ -865,6 +1104,69 @@ export function FileEditor(p: FileEditorProps): JsxChild {
   // fold below.
   noteBufferText(p.path, buf.lines, buf.endsNL);
   const marks = marksFor(p.path);
+
+  // Minimap geometry (editor-minimap.ts owns the arithmetic): cached rail /
+  // viewport heights and the canvas row formula, zero layout reads here. The
+  // static marks and cursor groups are reused vnode objects (row-cache idiom)
+  // so a scroll repaint bails their subtrees and patches only the thumb.
+  const mmRailH = minimapRailHeightOf(v);
+  const mmContent = minimapContentOf(v);
+  let mmMarksNode: JsxChild;
+  const mmMarksCache = v.mmMarksCache;
+  if (
+    mmMarksCache !== null &&
+    mmMarksCache.marks === marks &&
+    mmMarksCache.tops === geo.tops &&
+    mmMarksCache.totalRows === totalRows &&
+    mmMarksCache.railH === mmRailH
+  ) {
+    v.mmStats.marksHits++;
+    mmMarksNode = mmMarksCache.node;
+  } else {
+    v.mmStats.marksMisses++;
+    const bands = minimapMarkBands(marks, minimapRowOfLine(tops, total), totalRows, mmRailH, MINIMAP_PAD);
+    mmMarksNode = buildMinimapMarksNode(bands);
+    v.mmMarksCache = { marks, tops: geo.tops, totalRows, railH: mmRailH, bands, node: mmMarksNode };
+  }
+  let mmCursorsNode: JsxChild;
+  const mmCursorsCache = v.mmCursorsCache;
+  if (
+    mmCursorsCache !== null &&
+    mmCursorsCache.sels === buf.sels &&
+    mmCursorsCache.primary === buf.primary &&
+    mmCursorsCache.tops === geo.tops &&
+    mmCursorsCache.totalRows === totalRows &&
+    mmCursorsCache.cols === cols &&
+    mmCursorsCache.railH === mmRailH
+  ) {
+    v.mmStats.cursorHits++;
+    mmCursorsNode = mmCursorsCache.node;
+  } else {
+    v.mmStats.cursorMisses++;
+    const rowOfLine = minimapRowOfLine(tops, total);
+    const rowOfCaret = wrapped
+      ? (sel: { head: Pos }): number => {
+          const h = sel.head;
+          const starts = rowStartCols(buf.lines[h.line] ?? "", cols);
+          return rowOfLine(h.line) + rowIndexOfCol(starts, h.col);
+        }
+      : undefined;
+    const ticks = minimapCursorTicks(buf.sels, buf.primary, rowOfLine, totalRows, mmRailH, MINIMAP_PAD, rowOfCaret);
+    mmCursorsNode = buildMinimapCursorsNode(ticks);
+    v.mmCursorsCache = {
+      sels: buf.sels,
+      primary: buf.primary,
+      tops: geo.tops,
+      totalRows,
+      cols,
+      railH: mmRailH,
+      ticks,
+      node: mmCursorsNode,
+    };
+  }
+  const mmThumb = minimapThumb(v.scrollTop, mmContent.viewportH, mmContent.contentH, mmRailH, MINIMAP_PAD);
+  const mmMaxScroll = Math.max(0, mmContent.contentH - mmContent.viewportH);
+  const mmScrollNow = Math.max(0, Math.min(mmMaxScroll, v.scrollTop));
 
   // The poke the shared cell width uses to repaint this editor when the
   // webfont settles; refreshed every render so it captures the live props.
@@ -1064,9 +1366,10 @@ export function FileEditor(p: FileEditorProps): JsxChild {
 
   return (
     <div className={`editor${p.wrap ? " is-wrap" : ""}`} data-path={p.path}>
-      <div
-        className="editor-viewport"
-        ref={vpRefOf(v)}
+      <div className="editor-stage">
+        <div
+          className="editor-viewport"
+          ref={vpRefOf(v)}
         onScroll={(e: Event) => {
           const node = e.currentTarget as unknown as HTMLElement;
           v.scrollTop = node.scrollTop;
@@ -1313,6 +1616,41 @@ export function FileEditor(p: FileEditorProps): JsxChild {
             test DOM reports no geometry (offsetWidth 0) and the fallback
             holds; document.fonts drives the real-browser re-measure. */}
         <span className="editor-measure" aria-hidden="true" ref={probeRefOf(v)}>{Array.from({ length: 100 }, () => "0").join("")}</span>
+        </div>
+        {/* The minimap scrollbar rail: a flex sibling (never overlays text),
+            hit target wider than the visible track. A press snapshots the
+            rail rect once; marks/cursor ticks/thumb paint from the pure
+            editor-minimap projection with cached static group vnodes. */}
+        <div
+          className="editor-minimap"
+          role="scrollbar"
+          aria-orientation="vertical"
+          aria-label={`${p.path} minimap scrollbar`}
+          aria-valuemin="0"
+          aria-valuemax={String(Math.round(mmMaxScroll))}
+          aria-valuenow={String(Math.round(mmScrollNow))}
+          title="Minimap: click or drag to scroll"
+          ref={minimapRefOf(v)}
+          onMousedown={(e: MouseEvent) => {
+            e.preventDefault();
+            const rail = minimapRailRect(v);
+            if (rail === null) return;
+            const content = minimapContentOf(v);
+            v.mmDragSnap = { top: rail.top, height: rail.height, contentH: content.contentH, viewportH: content.viewportH };
+            beginMinimapDrag(v);
+            minimapScrollFromSnapshot(v, v.mmDragSnap, e.clientY);
+          }}
+          onMouseup={() => {
+            if (v.mmDragging) endMinimapDrag(v);
+          }}
+          onDragstart={(e: Event) => e.preventDefault()}
+        >
+          <div className="editor-minimap-track" aria-hidden="true">
+            {mmMarksNode}
+            <span className="editor-minimap-thumb" style={{ top: `${mmThumb.y}px`, height: `${mmThumb.h}px` }} />
+            {mmCursorsNode}
+          </div>
+        </div>
       </div>
       {v.findOpen
         ? // The find & replace strip: the house popover idiom (the goto

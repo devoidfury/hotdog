@@ -412,3 +412,45 @@ describe("an absolute word is answered from the filesystem root", () => {
     expect(r.every((v) => v.startsWith("/"))).toBe(true);
   });
 });
+describe("the '@/' spelling is absolute and workspace-rooted (owner ruling)", () => {
+  // "@" words stay workspace-scoped (the walk never leaves the roots), but the
+  // slash spelling carries the root in its base, so its VALUES are absolute:
+  // "@/" -> "@<root>/src/". A bare "@" word keeps the relative spelling.
+
+  it("@/ browses the workspace roots with absolute values, not the filesystem root", async () => {
+    const r = values(await completion(ctx("Read @/")));
+    expect(r.length).toBeGreaterThan(0);
+    expect(r.every((v) => v.startsWith(`@${tmpDir}/`))).toBe(true);
+    expect(r).toContain(`@${tmpDir}/src/`);
+    expect(r).toContain(`@${tmpDir}/test.txt`);
+    expect(r.some((v) => v.startsWith("/home/"))).toBe(false); // not the filesystem root
+  });
+
+  it("a hand-typed absolute '@/' reference under a root completes from there", async () => {
+    const r = values(await completion(ctx(`Read @${tmpDir}/src/c`)));
+    expect(r).toContain(`@${tmpDir}/src/core/agent.ts`);
+    expect(r.every((v) => v.startsWith(`@${tmpDir}/`))).toBe(true);
+  });
+
+  it("a bare '@' word keeps its relative spelling, no root prepended", async () => {
+    const r = values(await completion(ctx("Read @sr")));
+    expect(r).toContain("@src/");
+    expect(r.some((v) => v.startsWith(tmpDir))).toBe(false);
+  });
+
+  it("the inserted '@' + absolute value attaches through the input hook", async () => {
+    const core = {
+      resolved: { uploadLimits: { maxFileSize: 102400, maxImageSize: 10485760, maxFiles: 10 } },
+      completion: createCompletionService(),
+    } as any;
+    const hook = create(core).hooks![HOOKS.INPUT]!;
+    const result = (await hook({ text: `Read @${tmpDir}/test.txt`, agent: { config: { workspaceRoots: [tmpDir] } } } as any)) as {
+      action: string;
+      content: Array<Record<string, unknown>>;
+    };
+    expect(result.action).toBe("transform");
+    expect(result.content.filter((p) => p.type === "file-include")).toEqual([
+      { type: "file-include", path: `${tmpDir}/test.txt`, content: "content" },
+    ]);
+  });
+});

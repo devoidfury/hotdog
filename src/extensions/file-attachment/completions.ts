@@ -66,10 +66,18 @@ function splitWord(word: string, isAttachment: boolean, roots: string[]): { quer
   }
   const dots = raw.match(/^(\.\/)+/);
   if (dots) return { query: raw.slice(dots[0].length), base: "./", absolute: false };
-  // A word that starts with "/" is ABSOLUTE: it is searched from the
+  // A non-"@" word that starts with "/" is ABSOLUTE: it is searched from the
   // filesystem root and answered with its own spelling, never re-rooted onto
-  // the workspace ("cd /ho" means /home, not hotdog/).
-  if (raw.startsWith("/")) return { query: raw.replace(/^\/+/, ""), base: "/", absolute: true };
+  // the workspace ("cd /ho" means /home, not hotdog/). An "@" word stays
+  // workspace-scoped, and its spelling is per-word: a slash spelling
+  // ("@/", "@/abs/...") carries the workspace root as its base, so its values
+  // are absolute; a bare spelling ("@", "@foo") keeps base "" and stays
+  // relative.
+  if (raw.startsWith("/")) {
+    return isAttachment
+      ? { query: raw.replace(/^\/+/, ""), base: roots[0] + "/", absolute: false }
+      : { query: raw.replace(/^\/+/, ""), base: "/", absolute: true };
+  }
   return { query: raw, base: "", absolute: false };
 }
 
@@ -96,9 +104,11 @@ async function search(query: string, workspace: Workspace, respectIgnores: boole
  * the ancestor DIRECTORIES of those matches (deduped, ending in "/") fill the
  * rows the files leave, and a directory the word itself names rides in front
  * of them. The empty query (the "@" posture) is a BROWSE: it keeps walk order
- * and leads with the dirs. Values replay the word's spelling ("@", an absolute
- * root prefix, "./", or "/" for an absolute word, which is walked from the
- * filesystem root rather than re-rooted onto the workspace).
+ * and leads with the dirs. Values replay the word's spelling: a bare "@" word
+ * stays relative ("@src/x"), a slash spelling ("@/", "@/abs/...") carries the
+ * workspace root and answers absolute ("@/home/x/y"); a bare-path word replays
+ * "", "./", or "/" for an absolute word, which is walked from the filesystem
+ * root rather than re-rooted onto the workspace.
  *
  * Hidden entries are the walk's to exclude (skipHidden): "@hotdog" never
  * suggests ".hotdog", "@.hotdog" does. An explicit @ reference in submitted

@@ -8,6 +8,7 @@ import { createFixture, MockLLMClient, buildStreamResponse, simpleTool } from ".
 import { expectCompletion } from "../test-helpers.ts";
 import { toolContentText } from "@utils/tool-content.ts";
 import { OUTPUT_EVENT } from "@core/context/output.ts";
+import { logger } from "@utils/logger.ts";
 import type { StreamResult } from "@core/llm-client/stream-processor.ts";
 
 // ── Token builders ───────────────────────────────────────────────────────────
@@ -661,6 +662,26 @@ describe("stripCorruptToolCalls", () => {
     expect(msg.toolCalls).toHaveLength(2);
   });
 
+  it("drops calls whose arguments parse but are not an object (null, number, array)", () => {
+    const msg = new Message({
+      role: "assistant",
+      toolCalls: [
+        { id: "n", type: "function", function: { name: "t", arguments: "null" } },
+        { id: "num", type: "function", function: { name: "t", arguments: "5" } },
+        { id: "arr", type: "function", function: { name: "t", arguments: "[1,2]" } },
+        validCall("ok"),
+      ],
+    });
+    const { droppedCalls, corruptIds, kept } = stripCorruptToolCalls([msg]);
+    expect(droppedCalls).toBe(3);
+    expect(corruptIds.has("n")).toBe(true);
+    expect(corruptIds.has("num")).toBe(true);
+    expect(corruptIds.has("arr")).toBe(true);
+    expect(msg.toolCalls).toHaveLength(1);
+    expect(msg.toolCalls![0]!.id).toBe("ok");
+    expect(kept).toHaveLength(1);
+  });
+
   it("returns the same list untouched when nothing is corrupt", () => {
     const user = new Message({ role: "user", content: "hi" });
     const asst = new Message({ role: "assistant", toolCalls: [validCall("ok")] });
@@ -818,6 +839,65 @@ describe("PROVIDER_ERROR handler", () => {
     };
     expect(hook(payload)).toBeUndefined();
     expect(replaced).toHaveLength(0);
+  });
+
+  it("warns with a per-call inventory when neither array holds a corrupt call", () => {
+    const hook = loadErrorHook();
+    const { agent, replaced } = fakeHistoryAgent([
+      new Message({ role: "assistant", toolCalls: [validCall("ok")] }),
+    ]);
+    const injected = new Message({ role: "assistant", toolCalls: [validCall("steer")] });
+    const payload = {
+      error: new Error(GATEWAY_PARSE_ERROR_MSG),
+      params: { messages: [injected], modelConfig: {}, toolDefs: [] },
+      agent,
+      retry: false,
+    };
+    const warns: string[] = [];
+    const origWarn = logger.warn;
+    logger.warn = (m: string) => {
+      warns.push(m);
+    };
+    let out: unknown;
+    try {
+      out = hook(payload);
+    } finally {
+      logger.warn = origWarn;
+    }
+    expect(out).toBeUndefined();
+    expect(replaced).toHaveLength(0);
+    expect(warns).toHaveLength(1);
+    expect(warns[0]).toContain("session s");
+    expect(warns[0]).toContain("request[1] with 1 assistant call(s): steer/read/16");
+    expect(warns[0]).toContain("context[1] with 1 assistant call(s): ok/read/16");
+    expect(warns[0]).toContain("unterminated string");
+  });
+
+  it("drops non-object arguments (null, number, array) and retries", () => {
+    const hook = loadErrorHook();
+    const bad = new Message({
+      role: "assistant",
+      toolCalls: [
+        { id: "n", type: "function", function: { name: "t", arguments: "null" } },
+        { id: "num", type: "function", function: { name: "t", arguments: "5" } },
+        { id: "arr", type: "function", function: { name: "t", arguments: "[1,2]" } },
+        validCall("ok"),
+      ],
+    });
+    const { agent, replaced } = fakeHistoryAgent([bad]);
+    const payload = {
+      error: new Error(
+        'HTTP 400 (body: {"error":{"message":"tool arguments are not valid JSON: ' +
+          'JSON parse error: expected object key string","type":"invalid_request_error","code":"invalid_messages"}})',
+      ),
+      params: { messages: [bad], modelConfig: {}, toolDefs: [] },
+      agent,
+      retry: false,
+    };
+    expect(hook(payload)).toEqual({ retry: true });
+    expect(bad.toolCalls).toHaveLength(1);
+    expect(bad.toolCalls![0]!.id).toBe("ok");
+    expect(replaced).toHaveLength(0); // no orphans to prune
   });
 
   it("prunes the orphaned tool result from the request array when the call is dropped there", () => {

@@ -98,6 +98,23 @@ function isCorruptArgs(args: unknown): boolean {
 }
 
 /**
+ * True when a tool call's `arguments` PARSE but are not a JSON object: null,
+ * booleans, numbers, strings, arrays. Gateways reject these too ("expected
+ * object key string", "expected ',' or '}'"), yet JSON.parse alone calls them
+ * valid -- the blind spot isCorruptArgs cannot see.
+ */
+function isNonObjectArgs(args: unknown): boolean {
+  if (typeof args !== "string" || args.trim() === "") return false;
+  let value: unknown;
+  try {
+    value = JSON.parse(args);
+  } catch {
+    return false; // parse failure is isCorruptArgs' domain
+  }
+  return value === null || typeof value !== "object" || Array.isArray(value);
+}
+
+/**
  * Drop tool calls whose arguments fail JSON.parse from assistant messages
  * (mutates the Messages in place -- getMessages hands back live references),
  * and collect the ids so the caller can strand-proof the history: any tool
@@ -113,7 +130,8 @@ export function stripCorruptToolCalls(messages: Message[]): {
   for (const m of messages) {
     if (m.role !== "assistant" || !m.toolCalls || m.toolCalls.length === 0) continue;
     const valid = m.toolCalls.filter((tc) => {
-      if (!isCorruptArgs(tc.function?.arguments)) return true;
+      const args = tc.function?.arguments;
+      if (!isCorruptArgs(args) && !isNonObjectArgs(args)) return true;
       droppedCalls++;
       if (tc.id) corruptIds.add(tc.id);
       return false;
@@ -125,6 +143,38 @@ export function stripCorruptToolCalls(messages: Message[]): {
       ? messages
       : messages.filter((m) => !(m.role === "tool" && m.toolCallId && corruptIds.has(m.toolCallId)));
   return { corruptIds, droppedCalls, kept };
+}
+
+/**
+ * Per-call inventory of a messages array: "id/tool/arguments.length" per assistant tool call.
+ * Diagnostics only -- a 400 that neither strip explains is otherwise unlocatable.
+ */
+function toolCallInventory(messages: Message[]): string {
+  const parts: string[] = [];
+  for (const m of messages) {
+    if (m.role !== "assistant" || !m.toolCalls) continue;
+    for (const tc of m.toolCalls) {
+      parts.push(`${tc.id ?? "<no-id>"}/${tc.function?.name ?? "?"}/${tc.function?.arguments?.length ?? 0}`);
+    }
+  }
+  return parts.length > 0 ? parts.join(", ") : "(none)";
+}
+
+/** Assistant messages carrying at least one tool call. */
+function assistantCallsCount(messages: Message[]): number {
+  let n = 0;
+  for (const m of messages) if (m.role === "assistant" && m.toolCalls && m.toolCalls.length > 0) n++;
+  return n;
+}
+
+/** Calls whose arguments parse but are not a JSON object (the isNonObjectArgs blind spot). */
+function nonObjectArgsCount(messages: Message[]): number {
+  let n = 0;
+  for (const m of messages) {
+    if (m.role !== "assistant" || !m.toolCalls) continue;
+    for (const tc of m.toolCalls) if (isNonObjectArgs(tc.function?.arguments)) n++;
+  }
+  return n;
 }
 
 export function create(core: CoreContext): ExtensionInstance {
@@ -231,12 +281,31 @@ export function create(core: CoreContext): ExtensionInstance {
         // or steering call never persisted to the context), so strip BOTH arrays
         // and union the corrupt ids.
         const messages = agent.getMessages();
+        // Inventory BEFORE the strips mutate the calls in place.
+        const ctxInventory = toolCallInventory(messages);
+        const reqInventory = toolCallInventory(params.messages);
         const ctx = stripCorruptToolCalls(messages);
         const req = stripCorruptToolCalls(params.messages);
         const corruptIds = new Set([...ctx.corruptIds, ...req.corruptIds]);
         const droppedCalls = ctx.droppedCalls + req.droppedCalls;
+        if (droppedCalls > 0) {
+          // A repaired miss must be distinguishable from a clean one: what the arrays held.
+          logger.debug(
+            `[tool-call-repair] tool-args 400 in session ${agent.sessionId} before stripping -- ` +
+              `context[${messages.length}] ${ctxInventory}; request[${params.messages.length}] ${reqInventory}`,
+          );
+        }
         // Nothing corrupt in either array -- the 400 has another cause; do not retry.
-        if (droppedCalls === 0) return;
+        if (droppedCalls === 0) {
+          const nonObject = nonObjectArgsCount(params.messages) + nonObjectArgsCount(messages);
+          logger.warn(
+            `[tool-call-repair] tool-args 400 in session ${agent.sessionId} but no corrupt call found in either array ` +
+              `-- request[${params.messages.length}] with ${assistantCallsCount(params.messages)} assistant call(s): ` +
+              `${reqInventory}; context[${messages.length}] with ${assistantCallsCount(messages)} assistant call(s): ` +
+              `${ctxInventory}; non-object-args calls: ${nonObject}; error: ${error instanceof Error ? error.message : String(error ?? "")}`,
+          );
+          return;
+        }
 
         if (ctx.kept.length !== messages.length) agent.replaceContext(ctx.kept);
         // Prune orphaned tool results from the request array with the UNION: the

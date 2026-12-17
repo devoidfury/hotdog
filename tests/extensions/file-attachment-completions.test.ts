@@ -412,18 +412,38 @@ describe("an absolute word is answered from the filesystem root", () => {
     expect(r.every((v) => v.startsWith("/"))).toBe(true);
   });
 });
-describe("the '@/' spelling is absolute and workspace-rooted (owner ruling)", () => {
-  // "@" words stay workspace-scoped (the walk never leaves the roots), but the
-  // slash spelling carries the root in its base, so its VALUES are absolute:
-  // "@/" -> "@<root>/src/". A bare "@" word keeps the relative spelling.
+describe("@-words with a leading slash are ABSOLUTE (owner ruling)", () => {
+  // An "@" word whose path part starts with "/" walks from the filesystem
+  // root and its values replay the "@" + "/" spelling ("@/ho" -> "@/home/").
+  // An "@" word WITHOUT the slash stays workspace-relative ("@foo" -> "@foo").
+  // A configured root's own absolute prefix ("@<root>/src/c") is still
+  // stripped and answered root-relative.
 
-  it("@/ browses the workspace roots with absolute values, not the filesystem root", async () => {
+  it("@/ho offers the filesystem's /home, nothing workspace-relative", async () => {
+    fs.mkdirSync(path.join(tmpDir, "ho"), { recursive: true }); // workspace-relative decoy
+    const r = values(await completion(ctx("Read @/ho")));
+    expect(r).toContain("@/home/");
+    expect(r.some((v) => v.startsWith(`@${tmpDir}/`))).toBe(false);
+  });
+
+  // No fs seam exists for a fake root (mock.module is banned), so the descent
+  // is pinned against the real "/": every answer must be a prefix-matching
+  // child of the root, and a non-matching word must come back empty.
+  it("@/hom offers @/home/ and nothing but prefix-matching children of /", async () => {
+    const r = values(await completion(ctx("Read @/hom")));
+    expect(r).toContain("@/home/");
+    expect(r.every((v) => v.toLowerCase().startsWith("@/hom"))).toBe(true);
+  });
+
+  it("a non-matching absolute word returns empty", async () => {
+    expect(values(await completion(ctx("Read @/zzqq-nope")))).toEqual([]);
+  });
+
+  it("@/ browses from the filesystem root with absolute values", async () => {
     const r = values(await completion(ctx("Read @/")));
     expect(r.length).toBeGreaterThan(0);
-    expect(r.every((v) => v.startsWith(`@${tmpDir}/`))).toBe(true);
-    expect(r).toContain(`@${tmpDir}/src/`);
-    expect(r).toContain(`@${tmpDir}/test.txt`);
-    expect(r.some((v) => v.startsWith("/home/"))).toBe(false); // not the filesystem root
+    expect(r.every((v) => v.startsWith("@/"))).toBe(true);
+    expect(r.some((v) => v.startsWith(`@${tmpDir}/`))).toBe(false); // not re-rooted onto the workspace
   });
 
   it("a hand-typed absolute '@/' reference under a root completes from there", async () => {

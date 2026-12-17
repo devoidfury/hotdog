@@ -1,4 +1,6 @@
 import path from "node:path";
+import fsPromises from "node:fs/promises";
+import type { Dirent } from "node:fs";
 import { cwd } from "node:process";
 import { logger } from "@utils/logger.ts";
 import { formatError } from "@core/error.ts";
@@ -7,6 +9,8 @@ import {
   defaultTopIgnoreLayer,
   searchWorkspace,
   type FileSearchCaps,
+  type FileSearchMatch,
+  type FileSearchResult,
 } from "@utils/file-search.ts";
 import { rankFiles } from "@utils/file-rank.ts";
 import type { CompletionContext } from "@core/completion.ts";
@@ -66,17 +70,13 @@ function splitWord(word: string, isAttachment: boolean, roots: string[]): { quer
   }
   const dots = raw.match(/^(\.\/)+/);
   if (dots) return { query: raw.slice(dots[0].length), base: "./", absolute: false };
-  // A non-"@" word that starts with "/" is ABSOLUTE: it is searched from the
-  // filesystem root and answered with its own spelling, never re-rooted onto
-  // the workspace ("cd /ho" means /home, not hotdog/). An "@" word stays
-  // workspace-scoped, and its spelling is per-word: a slash spelling
-  // ("@/", "@/abs/...") carries the workspace root as its base, so its values
-  // are absolute; a bare spelling ("@", "@foo") keeps base "" and stays
-  // relative.
+  // A word whose path part starts with "/" is ABSOLUTE, "@" word or not: it
+  // is searched from the filesystem root and answered with its own spelling,
+  // never re-rooted onto the workspace ("cd /ho" means /home, not hotdog/;
+  // "@/ho" means "@/home/"). An "@" word WITHOUT the leading slash stays
+  // workspace-relative with base "".
   if (raw.startsWith("/")) {
-    return isAttachment
-      ? { query: raw.replace(/^\/+/, ""), base: roots[0] + "/", absolute: false }
-      : { query: raw.replace(/^\/+/, ""), base: "/", absolute: true };
+    return { query: raw.replace(/^\/+/, ""), base: "/", absolute: true };
   }
   return { query: raw, base: "", absolute: false };
 }
@@ -96,6 +96,49 @@ async function search(query: string, workspace: Workspace, respectIgnores: boole
   });
 }
 
+/** The ABSOLUTE word's answer, without the sweep: an absolute query is a
+ *  path FROM "/", so its search is a descent, not a walk -- one readdir per
+ *  segment from the root, keeping entries whose name starts with the next
+ *  segment (case-insensitive; hidden entries stay excluded like the walk's).
+ *  The final segment emits matching dirs (trailing "/") AND files; an empty
+ *  query is the "@"-root browse and lists "/" whole. Same deadline and cap
+ *  as the walk it replaces. */
+async function descendAbsolute(query: string, deadline: number): Promise<FileSearchMatch[]> {
+  const segs = query.split("/").filter((s) => s !== "");
+  if (segs.length === 0) segs.push(""); // the bare "@/" browse: every child of "/"
+  const out: FileSearchMatch[] = [];
+  let dirs = ["/"];
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i]!;
+    const lower = seg.toLowerCase();
+    const last = i === segs.length - 1;
+    const next: string[] = [];
+    for (const dir of dirs) {
+      if (Date.now() > deadline || out.length >= SEARCH_CAPS.maxResults) return out;
+      let entries: Dirent[];
+      try {
+        entries = await fsPromises.readdir(dir, { withFileTypes: true });
+      } catch {
+        continue; // an unreadable dir just answers nothing
+      }
+      for (const e of entries) {
+        if (out.length >= SEARCH_CAPS.maxResults) return out;
+        if (e.name.startsWith(".") && !seg.startsWith(".")) continue;
+        if (!e.name.toLowerCase().startsWith(lower)) continue;
+        const rel = dir === "/" ? e.name : `${dir.slice(1)}/${e.name}`;
+        if (e.isDirectory()) {
+          if (last) out.push({ root: "/", path: `${rel}/` });
+          next.push(dir === "/" ? `/${e.name}` : `${dir}/${e.name}`);
+        } else if (last) {
+          out.push({ root: "/", path: rel });
+        }
+      }
+    }
+    dirs = next;
+  }
+  return out;
+}
+
 /**
  * Fuzzy path completion over the shared search seam (utils/file-search.ts):
  * the word is a query against root-relative path TEXT, never a path. A typed
@@ -105,8 +148,8 @@ async function search(query: string, workspace: Workspace, respectIgnores: boole
  * rows the files leave, and a directory the word itself names rides in front
  * of them. The empty query (the "@" posture) is a BROWSE: it keeps walk order
  * and leads with the dirs. Values replay the word's spelling: a bare "@" word
- * stays relative ("@src/x"), a slash spelling ("@/", "@/abs/...") carries the
- * workspace root and answers absolute ("@/home/x/y"); a bare-path word replays
+ * stays relative ("@src/x"), a slash spelling ("@/", "@/ho") walks from the
+ * filesystem root and answers absolute ("@/home/x/y"); a bare-path word replays
  * "", "./", or "/" for an absolute word, which is walked from the filesystem
  * root rather than re-rooted onto the workspace.
  *
@@ -135,7 +178,16 @@ export async function completion(ctx: CompletionContext) {
         : new Workspace(roots);
     const respectIgnores = ctx.respectIgnores !== false;
     const deadline = Date.now() + SEARCH_BUDGET_MS;
-    let res = await search(query, workspace, respectIgnores, deadline);
+    // An absolute word descends from "/" (see descendAbsolute); the walk is
+    // the relative/bare-path answer and keeps its own posture. The descent
+    // never touches the ignore layer; a cap cut still attests truncated.
+    let res: FileSearchResult;
+    if (absolute) {
+      const matches = await descendAbsolute(query, deadline);
+      res = { matches, truncated: matches.length >= SEARCH_CAPS.maxResults, ignored: false };
+    } else {
+      res = await search(query, workspace, respectIgnores, deadline);
+    }
     // A configured root's own basename is not part of the root-relative paths
     // the walk answers, so "@hotdog/A" over the repo as the only root matches
     // nothing at all -- the word names a directory that IS the root. Only when

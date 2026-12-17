@@ -193,6 +193,13 @@ body.workbench-resizing {
     white-space: nowrap;
 }
 
+/* The label text is a bare text node and cannot shrink; the icon is a flex
+   item and would be squeezed to zero by it. Pin the icon. */
+.workbench-tab-label > svg {
+    flex: 0 0 auto;
+    flex-shrink: 0;
+}
+
 .workbench-tab.active .workbench-tab-label {
     color: var(--text-primary);
 }
@@ -200,6 +207,13 @@ body.workbench-resizing {
 /* PREVIEW STATE (workbench-state.ts WorkbenchTab.preview): the same tab in
    its browsing state -- the italic name is the ONLY visible difference. */
 .workbench-tab.preview .workbench-tab-label {
+    font-style: italic;
+}
+
+/* A rendered-markdown tab is italic in every state: the eye glyph marks the
+   kind, the italic marks the reading surface, and neither depends on the
+   preview-state flag. */
+.workbench-tab.mdpreview .workbench-tab-label {
     font-style: italic;
 }
 
@@ -337,6 +351,21 @@ body.workbench-resizing {
 .workbench-placeholder {
     color: var(--text-muted);
     margin: 8px;
+}
+
+/* Blank-workspace landing: centre the hint both axes. :has keeps it scoped
+   to the empty shape -- the body still lays out normally once a tab exists. */
+#workbench-body:has(#workbench-empty) {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+}
+
+.workbench-empty-hint {
+    color: var(--text-muted);
+    margin: 0 8px 8px;
+    font-size: 12px;
 }
 
 .workbench-empty-btn {
@@ -704,19 +733,18 @@ body.workbench-resizing {
    1. Shell command keeps the viewer's original hard-coded green -- shipped
       before the token vars, stays put (the operator moved to the shared
       muted reading: as accent it was indistinguishable from keywords).
-   2. Hotdog wears accent (#e0a32e) and warning (#fbbf24) as adjacent
-      mustards, so on the denser sheet the structural accent roles (key,
-      keyword, name, selector, property) carry a bold stance and separate
-      from the amber literals without a new hue; the tool block stays
+   2. The structural accent roles (key, keyword, name, selector, property)
+      carry a bold stance on the denser sheet, so they separate from the
+      literal families by weight as well as hue; the tool block stays
       regular (prose bubbles afford the adjacency). */
 
 .tk-command {
     color: #8bd5a0;
 }
 
-.tk-key { color: var(--accent); font-weight: 600; }
-.tk-keyword { color: var(--accent); font-weight: 600; }
-.tk-name { color: var(--accent); font-weight: 600; }
-.tk-selector { color: var(--accent); font-weight: 600; }
-.tk-property { color: var(--accent); font-weight: 600; }
+.tk-key { color: var(--syn-key); font-weight: 600; }
+.tk-keyword { color: var(--syn-keyword); font-weight: 600; }
+.tk-name { color: var(--syn-name); font-weight: 600; }
+.tk-selector { color: var(--syn-selector); font-weight: 600; }
+.tk-property { color: var(--syn-property); font-weight: 600; }
 

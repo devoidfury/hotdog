@@ -74,7 +74,7 @@ import type { JsxChild } from "@utils/jsx";
 import type { SyntaxRun } from "@utils/syntax/index.ts";
 import type { GutterMark } from "@utils/diff.ts";
 import type { DraftStorage } from "../../composer/draft.ts";
-import { IconReload, IconWhitespace, IconWrap } from "../../icons.tsx";
+import { IconEye, IconReload, IconWhitespace, IconWrap } from "../../icons.tsx";
 import { fileViewLangChoices, langLabel, tokenizeFileLines } from "../view.tsx";
 import { marksFor, noteBufferText } from "../status.ts";
 import { codeSpans } from "./ws-render.tsx";
@@ -1049,6 +1049,10 @@ export interface FileEditorProps {
    *  editor-wrap.ts owns the geometry contract, files.ts the pref. */
   wrap: boolean;
   onToggleWrap: () => void;
+  /** The foot bar's markdown-preview eye: opens the path's rendered tab.
+   *  Rendered only for markdown files (the guess is the gate). Absent = no
+   *  button. */
+  onPreview?: (path: string) => void;
   /** HOT EXIT: the session stash is OFF (a sessionStorage write failed with
    *  quota once); the foot bar says so honestly instead of silently. */
   stashOff?: boolean;
@@ -1950,6 +1954,19 @@ export function FileEditor(p: FileEditorProps): JsxChild {
             {`${head.line + 1}:${head.col + 1}`}
           </button>
         )}
+        {p.onPreview && p.guessed === "markdown" ? (
+          // The rendered-view eye: opens this path's markdown-rendered tab
+          // (a distinct kind, id prefixed -- see workbench-state.ts).
+          <button
+            type="button"
+            className="file-reload-btn editor-preview-btn"
+            title="Preview rendered markdown in a new tab"
+            aria-label="Preview rendered markdown"
+            onClick={() => p.onPreview!(p.path)}
+          >
+            <IconEye />
+          </button>
+        ) : null}
         <button
           type="button"
           className={`file-reload-btn editor-ws-btn${p.showWs ? " is-on" : ""}`}

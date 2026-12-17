@@ -121,6 +121,7 @@ import {
 import { FileView, guessLang, type FileViewEntry } from "./files/view.tsx";
 import { syntaxEpoch } from "./syntax-load.ts";
 import { FileEditor } from "./files/editor/editor.tsx";
+import { MarkdownPreview } from "./files/md-preview.tsx";
 import { contentChars, EDIT_CHAR_CAP } from "./files/editor/editor-buffer.ts";
 import { SettingsViewer, closeSettingsPanel } from "./settings/panel.tsx";
 import {
@@ -170,6 +171,7 @@ import {
   onCloseWorkbenchTab,
   onOpenFilePath,
   onPreviewFilePath,
+  onPreviewMarkdown,
   onFilePathMenu,
   onWorkbenchTabMenu,
   onTreeUploadPicked,
@@ -1269,13 +1271,19 @@ function App() {
             onOpenFile: (path: string) => onPreviewFilePath(path, ensureWorkbenchVisible),
             onOpenFilePermanent: (path: string) => workbenchStore.promote(path),
             onRefresh: onTreeRefresh,
-            onContextMenu: onFilePathMenu,
+            onContextMenu: (e: MouseEvent | KeyboardEvent, path: string, rowEl: HTMLElement, kind: Parameters<typeof onFilePathMenu>[3]) =>
+              onFilePathMenu(e, path, rowEl, kind, ensureWorkbenchVisible),
           }}
           fileViews={{
             views: fileViews.views,
             onReload: (path: string) => onFileReload(path),
             onMore: onFileMore,
             onLang: onFileViewLang,
+            // The rendered-markdown tab body: the chat's md-parser seam over
+            // the SAME fileViews entry the text tab holds for the path.
+            renderMdPreview: (path: string, view: FileViewEntry | undefined) => (
+              <MarkdownPreview path={path} view={view} />
+            ),
             // The editor-core projection: a path with a LIVE session (its
             // read came back complete and within the cap) renders the
             // editor; everything else keeps the read-only viewer, with an
@@ -1300,6 +1308,7 @@ function App() {
                     onReload={onFileReload}
                     onToggleWs={onToggleWhitespace}
                     onToggleWrap={onToggleWrap}
+                    onPreview={(path: string) => onPreviewMarkdown(path, ensureWorkbenchVisible)}
                     stashOff={stashQuota}
                   />
                 );

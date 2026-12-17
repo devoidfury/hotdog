@@ -275,6 +275,16 @@ export function IconWhitespace({ className }: { className?: string }): JsxChild 
   );
 }
 
+/** Markdown preview (eye): the rendered-view affordance on the foot bar. */
+export function IconEye({ className }: { className?: string }): JsxChild {
+  return (
+    <Glyph strokeWidth={2} className={className}>
+      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+      <circle cx="12" cy="12" r="3" />
+    </Glyph>
+  );
+}
+
 /** Word-wrap toggle: text lines with the last curving back. */
 export function IconWrap({ className }: { className?: string }): JsxChild {
   return (

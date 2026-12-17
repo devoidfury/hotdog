@@ -30,7 +30,7 @@ import {
   type ReadFileResultWire,
 } from "@extensions/websocket/protocol.ts";
 import { workbenchStore } from "./workbench.tsx";
-import type { WorkbenchTab } from "./workbench-state.ts";
+import { mdPreviewPath, mdPreviewTabId, type WorkbenchTab } from "./workbench-state.ts";
 import {
   emptyFileTree,
   openFileTree,
@@ -354,6 +354,16 @@ export function onPreviewFilePath(path: string, ensureDockVisible: () => void): 
   ensureFileView(path);
 }
 
+/** The foot-bar eye / row-menu Preview: open the path's RENDERED tab (kind
+ *  "mdpreview", id = prefix + path so it never collides with the text tab's
+ *  id). The bytes ride the SAME fileViews entry the text tab holds, so a
+ *  reload re-renders both; closing the tab is the normal close. */
+export function onPreviewMarkdown(path: string, ensureDockVisible: () => void): void {
+  workbenchStore.open({ id: mdPreviewTabId(path), kind: "mdpreview", label: baseName(path), dirty: false });
+  ensureDockVisible();
+  ensureFileView(path);
+}
+
 /** Open a path in the workbench (the file-link / palette funnel). The
  *  destination depends on a fact only the server holds (dir vs file), so the
  *  open's OWN readFile is the probe: no tab is minted until the reply routes.
@@ -670,8 +680,14 @@ function runFileTreeMenuAction(
   action: FileTreeMenuPlanItem["id"],
   path: string,
   kind: FileTreeRowKind,
+  /** The tree menu's dock-reveal gate (only "preview" needs it; the tab menu
+   *  never offers Preview, so it passes nothing). */
+  ensureDockVisible?: () => void,
 ): void {
   switch (action) {
+    case "preview":
+      onPreviewMarkdown(path, ensureDockVisible ?? (() => {}));
+      return;
     case "copyPath":
       // Absolute path on the clipboard (honest toast, copyText's fallback).
       copyRowValue(path, "Path");
@@ -884,6 +900,8 @@ export function onFileOpReply(
       // Tab identity FOLLOWS the file: the tab is re-pointed in place (same
       // strip slot, new label), and the viewer entry moves with it.
       workbenchStore.retarget(record.from, record.to, baseName(record.to));
+      // The rendered tab follows the same way (its id is the prefix + path).
+      workbenchStore.retarget(mdPreviewTabId(record.from), mdPreviewTabId(record.to), baseName(record.to));
       fileViewsAtom(retargetFileView(fileViewsAtom(), record.from, record.to));
       // The editor session follows too (dirty text survives, the next
       // save targets the NEW path). A save in flight for the OLD spelling
@@ -921,7 +939,10 @@ export function onFileOpReply(
       // the dirty ones were confirmed BEFORE the op shipped (you cannot
       // un-delete), so the close here is unconditional.
       for (const t of workbenchStore.get().tabs) {
-        if (t.kind === "file" && underPath(t.id, record.path)) {
+        if (
+          (t.kind === "file" && underPath(t.id, record.path)) ||
+          (t.kind === "mdpreview" && underPath(mdPreviewPath(t.id), record.path))
+        ) {
           dropSession(t.id);
           fileReadMeta.delete(t.id);
           workbenchStore.close(t.id);
@@ -942,14 +963,15 @@ export function onFilePathMenu(
   path: string,
   rowEl: HTMLElement,
   kind: FileTreeRowKind,
+  ensureDockVisible: () => void,
 ): void {
   const { x, y } = rowMenuPoint(e, rowEl);
-  const items: ContextMenuItem[] = fileTreeMenuPlan(kind).map((plan) => ({
+  const items: ContextMenuItem[] = fileTreeMenuPlan(kind, path).map((plan) => ({
     label: plan.label,
     ...(plan.danger ? { danger: true } : {}),
     onSelect: () => {
       dismissContextMenu();
-      runFileTreeMenuAction(plan.id, path, kind);
+      runFileTreeMenuAction(plan.id, path, kind, ensureDockVisible);
     },
   }));
   contextMenuAtom({ x, y, items });
@@ -975,7 +997,7 @@ export function onWorkbenchTabMenu(
         onCloseWorkbenchTab(tab.id);
       },
     },
-    ...fileTreeMenuPlan("file").map((plan) => ({
+    ...fileTreeMenuPlan("file", tab.kind === "mdpreview" ? undefined : tab.id).map((plan) => ({
       label: plan.label,
       ...(plan.danger ? { danger: true } : {}),
       onSelect: () => {

@@ -52,6 +52,7 @@
 
 import {
   createWorkbenchStore,
+  mdPreviewPath,
   type WorkbenchStore,
   type WorkbenchTab,
   type WorkbenchTabState,
@@ -67,7 +68,7 @@ import {
 } from "./tree.tsx";
 import { FileView, type FileViewEntry } from "./view.tsx";
 import { bumpStatusRefresh, statusJoinAtom, statusLookup } from "./status.ts";
-import { IconTreeRoot } from "../icons.tsx";
+import { IconEye, IconTreeRoot } from "../icons.tsx";
 
 /** Body wiring for the two real tab kinds; app.tsx owns the state and the
  *  socket, the bodies are dumb projections. Optional: without wiring the
@@ -91,6 +92,10 @@ export interface WorkbenchFileViewsWire {
   /** Foot-bar syntax override (see files/view.tsx FileViewEntry.lang).
    *  Optional like the rest of the wire: no chooser without wiring. */
   onLang?: (path: string, lang: string | null) => void;
+  /** The rendered-markdown tab body (kind "mdpreview"): the app projects the
+   *  path's fileViews entry through the chat's md-parser seam. Absent = the
+   *  kind falls through to the placeholder. */
+  renderMdPreview?: (path: string, view: FileViewEntry | undefined) => JsxChild;
   /** The app's file-body projection (editor-core): when wired, the panel
    *  hands the tab's path + view state to it and renders the result
    *  INSTEAD of the built-in FileView -- that is how editable files swap in
@@ -144,7 +149,7 @@ function isStoredTab(v: unknown): v is WorkbenchTab {
     typeof t.id === "string" &&
     t.id !== "" &&
     typeof t.label === "string" &&
-    (t.kind === "files" || t.kind === "file")
+    (t.kind === "files" || t.kind === "file" || t.kind === "mdpreview")
   );
 }
 
@@ -187,7 +192,7 @@ export function persistWorkbenchTabs(state: WorkbenchTabState): void {
   const storage = tabsStorage();
   if (!storage) return;
   const tabs = state.tabs
-    .filter((t) => (t.kind === "files" || t.kind === "file") && t.preview !== true)
+    .filter((t) => (t.kind === "files" || t.kind === "file" || t.kind === "mdpreview") && t.preview !== true)
     .map((t) => ({ id: t.id, kind: t.kind, label: t.label }));
   const activeId = tabs.some((t) => t.id === state.activeId) ? state.activeId : tabs[0]?.id ?? null;
   try {
@@ -524,7 +529,7 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
             return (
             <div
               key={t.id}
-              className={`workbench-tab${t.preview === true ? " preview" : ""}${t.id === p.state.activeId ? " active" : ""}`}
+              className={`workbench-tab${t.preview === true ? " preview" : ""}${t.kind === "mdpreview" ? " mdpreview" : ""}${t.id === p.state.activeId ? " active" : ""}`}
               // dragover on the files seat stays un-prevented: the browser
               // shows no-drop, the honest cursor for an anchor.
               onDragover={
@@ -600,11 +605,8 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
                 }
                 onKeydown={(e: KeyboardEvent) => onTabKeydown(e, stripTabs, i, activate, menu)}
               >
-                {isFiles ? <IconTreeRoot /> : tone ? (
-                  <span className={`ws-tone-${tone}`}>{t.label}</span>
-                ) : (
-                  t.label
-                )}
+                {...(isFiles ? [<IconTreeRoot />] : t.kind === "mdpreview" ? [<IconEye />] : [])}
+                {...(isFiles ? [] : [tone ? <span className={`ws-tone-${tone}`}>{t.label}</span> : t.label])}
                 {/* Visual dirty marker; the meaning arrives with real tabs
                     (writers: setTabDirty). Decorative for readers for now. */}
                 {t.dirty ? (
@@ -655,6 +657,10 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
                 onContextMenu={p.fileTree.onContextMenu}
                 pin={treePin}
               />
+            ) : bodyTab.kind === "mdpreview" && p.fileViews?.renderMdPreview ? (
+              // The rendered view of the path the tab id carries (the id is
+              // the prefix + path; the bytes ride the same fileViews entry).
+              p.fileViews.renderMdPreview(mdPreviewPath(bodyTab.id), p.fileViews.views[mdPreviewPath(bodyTab.id)])
             ) : bodyTab.kind === "file" && p.fileViews ? (
               p.fileViews.renderBody ? (
                 p.fileViews.renderBody(bodyTab.id, p.fileViews.views[bodyTab.id])
@@ -681,6 +687,7 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
             <p id="workbench-empty" className="workbench-empty">
               Files will open here
             </p>
+            <p className="workbench-empty-hint">Ctrl+K opens commands and file search</p>
             {p.onOpenFiles && !pinned && !p.fileTree ? (
               // Entry for shapes without a wired tree (nothing else can
               // render the seat); with one, the strip's sticky tab is it.

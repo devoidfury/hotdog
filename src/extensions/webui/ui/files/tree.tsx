@@ -28,6 +28,7 @@
 import type { DirEntryWire, FileRootWire, ListDirResultWire } from "@extensions/websocket/protocol.ts";
 import { openPaletteFiles } from "../composer/palette.tsx";
 import { bumpStatusRefresh, statusJoinAtom, statusLookup } from "./status.ts";
+import { guessLangForBase } from "@utils/syntax/index.ts";
 import { IconReload, IconTreeDock } from "../icons.tsx";
 import type { WorkbenchTab } from "./workbench-state.ts";
 
@@ -433,7 +434,7 @@ export function forgetTreePath(s: FileTreeState, path: string): FileTreeState {
  *  wears). The plan is PURE so the grammar (which row kinds get which items,
  *  and in which order) is pinned without booting the app. */
 export interface FileTreeMenuPlanItem {
-  id: "newFile" | "newFolder" | "upload" | "rename" | "download" | "copyPath" | "delete";
+  id: "newFile" | "newFolder" | "upload" | "rename" | "download" | "preview" | "copyPath" | "delete";
   label: string;
   danger?: boolean;
 }
@@ -444,7 +445,7 @@ export interface FileTreeMenuPlanItem {
  *  rename/delete/copy/download. Upload lands a picked NEW file in the dir
  *  (the app owns the POST; never overwrites). Delete last (danger), Copy
  *  path second-last (the safe default the keyboard lands on). */
-export function fileTreeMenuPlan(kind: FileTreeRowKind): FileTreeMenuPlanItem[] {
+export function fileTreeMenuPlan(kind: FileTreeRowKind, path?: string): FileTreeMenuPlanItem[] {
   const items: FileTreeMenuPlanItem[] = [];
   if (kind !== "file") {
     items.push({ id: "newFile", label: "New file" });
@@ -454,6 +455,11 @@ export function fileTreeMenuPlan(kind: FileTreeRowKind): FileTreeMenuPlanItem[] 
   if (kind !== "root") {
     items.push({ id: "rename", label: "Rename" });
     if (kind === "file") items.push({ id: "download", label: "Download" });
+  }
+  // The rendered-markdown tab, only for markdown files (the registry's own
+  // extension answer, the same fact the foot bar's eye button gates on).
+  if (kind === "file" && path !== undefined && guessLangForBase(path.split(/[/\\]/).pop() ?? "") === "markdown") {
+    items.push({ id: "preview", label: "Preview" });
   }
   items.push({ id: "copyPath", label: "Copy path" });
   if (kind !== "root") items.push({ id: "delete", label: "Delete", danger: true });

@@ -48,6 +48,17 @@
     outline: none;
 }
 
+/* Markdown preview tab body: same canvas as the editor viewport so a
+   preview and its text tab read as one surface, with a gutter so the prose
+   does not sit against the pane edge. */
+.md-preview-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    background: var(--bg-canvas);
+    padding: 12px 16px;
+}
+
 /* The minimap is THE vertical scrollbar: hide only the vertical native bar
    per-axis and keep a 6px horizontal bar for unwrapped long lines. Browsers
    without per-axis WebKit scrollbar pseudo-elements fall back to hiding both

@@ -20,7 +20,20 @@
 // path focuses the existing tab". "placeholder" stays for the shell's own
 // demo tabs.
 
-export type WorkbenchTabKind = "placeholder" | "files" | "file";
+export type WorkbenchTabKind = "placeholder" | "files" | "file" | "mdpreview";
+
+/** The rendered-markdown tab's id prefix: the tab tracks a path, but its id
+ *  must never collide with that path's TEXT tab (openTab keys on id), so the
+ *  id is the prefix + path and the path rides back out through here. */
+export const MD_PREVIEW_ID_PREFIX = "md:";
+
+export function mdPreviewTabId(path: string): string {
+  return MD_PREVIEW_ID_PREFIX + path;
+}
+
+export function mdPreviewPath(id: string): string {
+  return id.startsWith(MD_PREVIEW_ID_PREFIX) ? id.slice(MD_PREVIEW_ID_PREFIX.length) : id;
+}
 
 export interface WorkbenchTab {
   /** Stable identity: reopening the same target reuses the same id (openTab

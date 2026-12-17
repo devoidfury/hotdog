@@ -395,6 +395,11 @@ export async function createWebuiServer(
             "Content-Type": inlineMime,
             "Content-Disposition": `inline; filename="${safeName}"`,
             "X-Content-Type-Options": "nosniff",
+            // SVG can carry <script>: an <img> never runs it, but a top-level
+            // navigation to this URL would, in the webui's origin. Sandbox it.
+            ...(inlineMime === "image/svg+xml"
+              ? { "Content-Security-Policy": "default-src 'none'" }
+              : {}),
             ...lastModified,
           }
         : {

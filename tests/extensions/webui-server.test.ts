@@ -841,6 +841,27 @@ describe("webui download route", () => {
     expect(anon.status).toBe(401);
   });
 
+  it("inline SVG rides a sandbox CSP; non-SVG inline and non-inline do not", async () => {
+    const root = join(TMP, "root");
+    mkdirSync(root);
+    writeFileSync(join(root, "art.svg"), "<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>\n");
+    writeFileSync(join(root, "shot.png"), "\x89PNG-not-really\n");
+    const base = await start([root]);
+    const token = await getToken(base);
+
+    const svg = await fetch(`${base}/download/${encodeURIComponent(join(root, "art.svg"))}?token=${token}&inline=1`);
+    expect(svg.status).toBe(200);
+    expect(svg.headers.get("content-type")).toBe("image/svg+xml");
+    expect(svg.headers.get("content-security-policy")).toBe("default-src 'none'");
+
+    const png = await fetch(`${base}/download/${encodeURIComponent(join(root, "shot.png"))}?token=${token}&inline=1`);
+    expect(png.headers.get("content-security-policy")).toBeNull();
+
+    const plain = await fetch(`${base}/download/${encodeURIComponent(join(root, "art.svg"))}?token=${token}`);
+    expect(plain.status).toBe(200);
+    expect(plain.headers.get("content-security-policy")).toBeNull();
+  });
+
   it("refuses a DIRECTORY (400) and 404s a valid-but-missing path", async () => {
     const root = join(TMP, "root");
     mkdirSync(join(root, "dir"), { recursive: true });

@@ -563,7 +563,7 @@ function startChat(): void {
     onEditConfigList,
     onListDir: onListDirReply,
     onSearchFiles: onSearchFilesReply,
-    onReadFile: onReadFileReply,
+    onReadFile: (id, res) => onReadFileReply(id, res, ensureWorkbenchVisible),
     onFileOp: (id, res) => onFileOpReply(id, res, ensureWorkbenchVisible),
     onAuthFailure: handleAuthFailure,
     onWorkingMapChange: () => {

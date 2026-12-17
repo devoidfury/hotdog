@@ -606,11 +606,22 @@ describe("file links in the transcript (real app wiring)", () => {
     expect(head.getAttribute("data-open-path")).toBe("src/app.sh");
     head.click();
     await tick();
-    // Pane opened (it was collapsed), tab landed, read minted VERBATIM.
+    // The probe rides the open's own readFile, VERBATIM; no tab yet.
+    const req = sent<{ requestId: number; path: string }>("readFile").pop()!;
+    expect(req.path).toBe("src/app.sh");
+    expect(els("#workbench-tabs [role=tab]").map((b) => b.getAttribute("title"))).not.toContain("src/app.sh");
+    ws.fireMessage({
+      type: "readFileResult",
+      requestId: req.requestId,
+      path: "src/app.sh",
+      offset: 0,
+      content: "echo hi\n",
+      mtimeMs: 1000,
+    });
+    await tick();
+    // The file reply lands the tab (the pane was collapsed, so it opens).
     expect(el("#workbench-panel")).toBeTruthy();
     expect(els("#workbench-tabs [role=tab]").map((b) => b.getAttribute("title"))).toContain("src/app.sh");
-    const req = sent<{ path: string }>("readFile").pop()!;
-    expect(req.path).toBe("src/app.sh");
   });
 
   it("a parsed file:// markdown link opens the same funnel; the click is intercepted", async () => {
@@ -627,10 +638,19 @@ describe("file links in the transcript (real app wiring)", () => {
     // dispatchEvent returns false exactly when a handler preventDefaults.
     expect(a.dispatchEvent({ type: "click" } as unknown as Event)).toBe(false);
     await tick();
+    const req = sent<{ requestId: number; path: string }>("readFile").pop()!;
+    expect(req.path).toBe("/rootA/logs/run.log");
+    ws.fireMessage({
+      type: "readFileResult",
+      requestId: req.requestId,
+      path: "/rootA/logs/run.log",
+      offset: 0,
+      content: "line\n",
+      mtimeMs: 1000,
+    });
+    await tick();
     expect(el("#workbench-panel")).toBeTruthy();
     expect(els("#workbench-tabs [role=tab]").map((b) => b.getAttribute("title"))).toContain("/rootA/logs/run.log");
-    const req = sent<{ path: string }>("readFile").pop()!;
-    expect(req.path).toBe("/rootA/logs/run.log");
   });
 
   it("a BARE file:// URL autolinks in assistant markdown", async () => {
@@ -664,7 +684,7 @@ describe("file links in the transcript (real app wiring)", () => {
     expect(els("#workbench-tabs [role=tab]").length).toBe(tabsBefore);
   });
 
-  it("a nonexistent file:// path opens the tab and answers with the honest error", async () => {
+  it("a nonexistent file:// path probes, then opens the tab with the honest error", async () => {
     await attach();
     clearSent();
     ws.fireMessage({
@@ -678,7 +698,8 @@ describe("file links in the transcript (real app wiring)", () => {
     await tick();
     const req = sent<{ requestId: number; path: string }>("readFile").pop()!;
     expect(req.path).toBe("/rootA/nope.txt");
-    // The refusal renders verbatim -- the same failure UX a tree open shows.
+    // The refusal opens the tab and renders verbatim -- the same failure UX
+    // a tree open shows.
     ws.fireMessage({
       type: "readFileResult",
       requestId: req.requestId,
@@ -686,7 +707,54 @@ describe("file links in the transcript (real app wiring)", () => {
       error: "ENOENT: no such file or directory",
     });
     await tick();
+    expect(els("#workbench-tabs [role=tab]").map((b) => b.getAttribute("title"))).toContain("/rootA/nope.txt");
     expect(el(".file-view-error").textContent).toBe("ENOENT: no such file or directory");
+  });
+
+  it("a file:// DIRECTORY link never mints a tab: the probe reveals the tree", async () => {
+    await attach();
+    clearSent();
+    ws.fireMessage({
+      type: "assistantMessage",
+      sessionId: SID,
+      content: "[dir](file:///rootA/logs)",
+    });
+    await tick();
+    const a = el(".message.assistant .md-content a");
+    expect(a.dispatchEvent({ type: "click" } as unknown as Event)).toBe(false);
+    await tick();
+    const req = sent<{ requestId: number; path: string }>("readFile").pop()!;
+    expect(req.path).toBe("/rootA/logs");
+    // The directory refusal reroutes with NO tab ever on screen: the tree
+    // docks and the reveal's listDir rides the same path as a hand-opened tree.
+    ws.fireMessage({
+      type: "readFileResult",
+      requestId: req.requestId,
+      path: "/rootA/logs",
+      isDir: true,
+      error: "/rootA/logs is a directory -- use listDir",
+    });
+    await tick();
+    const titles = els("#workbench-tabs [role=tab]").map((b) => b.getAttribute("title"));
+    expect(titles).not.toContain("/rootA/logs");
+    expect(titles).toContain("Files");
+    expect(sent<{ path?: string }>("listDir").some((r) => r.path === "/rootA/logs")).toBe(true);
+    // The swap drops the view it minted, so a SECOND click probes again and
+    // reroutes again -- the cache never serves a directory as a file tab.
+    clearSent();
+    a.dispatchEvent({ type: "click" } as unknown as Event);
+    await tick();
+    const req2 = sent<{ requestId: number; path: string }>("readFile").pop()!;
+    expect(req2.path).toBe("/rootA/logs");
+    ws.fireMessage({
+      type: "readFileResult",
+      requestId: req2.requestId,
+      path: "/rootA/logs",
+      isDir: true,
+      error: "/rootA/logs is a directory -- use listDir",
+    });
+    await tick();
+    expect(els("#workbench-tabs [role=tab]").map((b) => b.getAttribute("title"))).not.toContain("/rootA/logs");
   });
 
   it("workflow_validate file mode: the declared path header opens; a stamped run_dir reveals", async () => {
@@ -1105,6 +1173,19 @@ describe("workbench file-tree row menu (write ops)", () => {
     expect(frame.path).toBe("/rootA/notes.txt");
     clearSent();
     ws.fireMessage({ type: "fileOpResult", requestId: frame.requestId, path: "/rootA/notes.txt" });
+    await tick();
+    // The new file opens through the probe funnel: its tab lands on the read
+    // reply, not before.
+    const probe = sent<{ requestId: number; path: string }>("readFile").pop()!;
+    expect(probe.path).toBe("/rootA/notes.txt");
+    ws.fireMessage({
+      type: "readFileResult",
+      requestId: probe.requestId,
+      path: "/rootA/notes.txt",
+      offset: 0,
+      content: "",
+      mtimeMs: 1000,
+    });
     await tick();
     expect(tabIds()).toContain("/rootA/notes.txt"); // opens in the workbench
     const refreshes = sent<{ requestId: number; path?: string }>("listDir");

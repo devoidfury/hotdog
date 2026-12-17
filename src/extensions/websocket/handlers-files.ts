@@ -385,7 +385,7 @@ export async function readPayload(
   } catch {
     return { error: `not found: ${display}` };
   }
-  if (st.isDirectory()) return { error: `${display} is a directory -- use listDir` };
+  if (st.isDirectory()) return { path: display, isDir: true, error: `${display} is a directory -- use listDir` };
   if (!st.isFile()) return { error: `not a regular file: ${display}` };
 
   const page = await readTextPage(resolved, st.size, offset, limit);

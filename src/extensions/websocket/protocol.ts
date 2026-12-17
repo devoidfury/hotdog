@@ -1417,6 +1417,10 @@ export type ReadFileResultWire = {
    *  directory -- use listDir, binary file (N bytes), line over the char
    *  cap). When set, content/truncated ride absent. */
   error?: string;
+  /** Structural marker of the DIRECTORY refusal only (the path exists and
+   *  is a dir): the client reroutes the open to the tree's reveal instead
+   *  of string-matching `error`. Additive; never rides any other reply. */
+  isDir?: true;
 };
 
 export type FileOpResultWire = {

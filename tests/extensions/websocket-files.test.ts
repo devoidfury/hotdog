@@ -354,6 +354,9 @@ describe("readFile reader", () => {
       (await send(createWsMockWs(), { type: C2S.READ_FILE, requestId: 55, path: "sub" }))[0]!,
     );
     expect(reply.error).toBe("sub is a directory -- use listDir");
+    // The structural marker the client reroutes on: path echoed, isDir set.
+    expect(reply.isDir).toBe(true);
+    expect(reply.path).toBe("sub");
   });
 
   it("not found / empty file / offset past EOF", async () => {

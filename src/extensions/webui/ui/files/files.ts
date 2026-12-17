@@ -208,9 +208,10 @@ export function openFilesTab(): void {
   dispatchTreeFetches(fetches);
 }
 
-/** Reveal a task's workflow RUN DIR (subagent row menu): open/focus the
- *  tree tab, expand every ancestor + the dir (revealDir), dispatch the
- *  minted fetches through the SAME listDir path as a hand-opened tree.
+/** Reveal a directory in the tree (subagent row menu, file:// directory
+ *  links): open/focus the tree tab, expand every ancestor + the dir
+ *  (revealDir), dispatch the minted fetches through the SAME listDir path
+ *  as a hand-opened tree, and arm the reveal scroll.
  *  Confinement is the server's (handlers-files resolveSafe): a run dir
  *  outside the roots degrades to "nothing to show", never to a lie.
  *  ensureDockVisible is the app's chat-mode un-collapse gate. */
@@ -220,6 +221,10 @@ export function revealTaskRunDir(path: string, ensureDockVisible: () => void): v
   const { state, fetches } = revealDir(fileTreeAtom(), path);
   fileTreeAtom(state);
   dispatchTreeFetches(fetches);
+  // Arm the reveal scroll so the row lands in view once its listing mounts
+  // (onListDirReply re-arms while the fetches are in flight).
+  revealScrollPath = path;
+  queueMicrotask(tryRevealScroll);
 }
 
 export function onTreeRefresh(): void {
@@ -349,15 +354,29 @@ export function onPreviewFilePath(path: string, ensureDockVisible: () => void): 
   ensureFileView(path);
 }
 
-/** Tree file click: open the "file" tab (id = path, so re-clicking reuses
- *  it) AND make the pane visible through the EXISTING toggle -- the
- *  collapsed default is never fought otherwise (no auto-open on load or
- *  tab close). */
+/** Open a path in the workbench (the file-link / palette funnel). The
+ *  destination depends on a fact only the server holds (dir vs file), so the
+ *  open's OWN readFile is the probe: no tab is minted until the reply routes.
+ *  A directory reveals in the tree; a file's tab lands with its first page
+ *  already applied. A CACHED view is never a directory (the swap forgets dir
+ *  views), so it opens the tab immediately at zero traffic. */
 export function onOpenFilePath(path: string, ensureDockVisible: () => void): void {
-  workbenchStore.open({ id: path, kind: "file", label: baseName(path), dirty: false });
-  ensureDockVisible();
-  ensureFileView(path);
+  if (fileViewsAtom().views[path] !== undefined) {
+    workbenchStore.open({ id: path, kind: "file", label: baseName(path), dirty: false });
+    ensureDockVisible();
+    ensureFileView(path);
+    return;
+  }
+  const { state, fetch } = openFileView(fileViewsAtom(), path);
+  fileViewsAtom(state);
+  dispatchFileFetch(fetch);
+  if (fetch !== null) dirProbes.set(fetch.requestId, path);
 }
+
+/** In-flight open probes: requestId -> the path whose readFile answers
+ *  "tab or tree". Dropped on the reply (both destinations) and never shared
+ *  with paging/reload fetches, which only a known file can mint. */
+const dirProbes = new Map<number, string>();
 
 function dispatchFileFetch(fetch: FileFetch | null): void {
   if (fetch) getChat()?.readFile(fetch.requestId, fetch.path, fetch.offset);
@@ -434,8 +453,26 @@ export function onFileViewLang(path: string, lang: string | null): void {
   fileViewsAtom(setFileViewLang(fileViewsAtom(), path, lang));
 }
 
-export function onReadFileReply(requestId: number | undefined, result: ReadFileResultWire): void {
+export function onReadFileReply(
+  requestId: number | undefined,
+  result: ReadFileResultWire,
+  ensureDockVisible: () => void,
+): void {
   fileViewsAtom(applyReadFile(fileViewsAtom(), requestId, result));
+  // Route an open probe: the directory refusal reveals in the tree (the
+  // view it minted is dropped so the next click probes again), a file's tab
+  // lands now with its first page already applied.
+  const probed = requestId !== undefined ? dirProbes.get(requestId) : undefined;
+  if (probed !== undefined) {
+    dirProbes.delete(requestId!);
+    if (result.isDir === true) {
+      fileViewsAtom(forgetFileViews(fileViewsAtom(), probed));
+      revealTaskRunDir(probed, ensureDockVisible);
+      return;
+    }
+    workbenchStore.open({ id: probed, kind: "file", label: baseName(probed), dirty: false });
+    ensureDockVisible();
+  }
   if (result.path !== undefined && result.error === undefined) {
     const prev = fileReadMeta.get(result.path);
     fileReadMeta.set(result.path, {

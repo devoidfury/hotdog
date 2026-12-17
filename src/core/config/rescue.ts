@@ -913,7 +913,19 @@ async function repairFile(
   const original = await fs.readFile(file, "utf-8");
   let backup = `${file}.bak`;
   for (let n = 1; await exists(backup); n++) backup = `${file}.bak.${n}`;
-  await fs.writeFile(backup, original, "utf-8");
+  // Same tmp + same-dir rename discipline as the config write below: a crash
+  // mid-backup must not leave a truncated .bak standing in for the original.
+  const tmpBak = `${backup}.${process.pid}.rescue-tmp`;
+  try {
+    await fs.writeFile(tmpBak, original, "utf-8");
+    await fs.rename(tmpBak, backup);
+  } catch (e) {
+    try {
+      await fs.rm(tmpBak, { force: true });
+    } catch {}
+    log(`  BACKUP FAILED for ${file}: ${e instanceof Error ? e.message : String(e)} (original untouched)`);
+    return null;
+  }
   const tmp = `${file}.${process.pid}.rescue-tmp`;
   try {
     await fs.writeFile(tmp, fixedText, "utf-8");

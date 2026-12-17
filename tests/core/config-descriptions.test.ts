@@ -31,7 +31,9 @@ const schema = JSON.parse(readFileSync(SCHEMA_PATH, "utf8")) as Record<string, a
 // (cliFlag + layers included) is gone; both spellings are REMOVED_KEYS tombstones.
 // 8f7edd13... = recomputed for the maxRetries maximum:50 bound (the settings
 // panel ships and writes it; see tests/extensions/websocket-config-clionly).
-const SHAPE_PIN = "8f7edd13a204d3a1507d61c46829e8a2b98a85417ccfe63e72d92adbc5e845cc";
+// 13a51693... = recomputed for the three timeout minimum:0 bounds (chatTimeout,
+// healthCheckTimeout, streamIdleTimeout; 30-M-30).
+const SHAPE_PIN = "13a516930e5650807bc5e4b4672b11d6f5f1119cfd3fd92093ad629ab22df8a7";
 
 /** Every schema node with its keyPath: each top-level entry, each nested
  *  properties child, and each items.properties child, recursively. */

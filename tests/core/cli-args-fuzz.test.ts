@@ -320,7 +320,8 @@ describe("cli-args fixtures", () => {
     withArgs(["-0"], () => expect(() => parseArgs(REGISTRY, SUBS)).toThrow(/Unknown flag: -0/));
     withArgs(["-m", "-1"], () => expect(parseArgs(REGISTRY, SUBS).model).toBe("-1"));
     withArgs(["--max-tokens", "-1"], () => expect(parseArgs(REGISTRY, SUBS).maxTokens).toBe(-1));
-    withArgs(["--max-tokens", "12abc"], () => expect(parseArgs(REGISTRY, SUBS).maxTokens).toBe(12));
+    withArgs(["--max-tokens", "12abc"], () => expect(() => parseArgs(REGISTRY, SUBS)).toThrow(/requires a numeric value/));
+    withArgs(["--max-tokens", "1e3"], () => expect(parseArgs(REGISTRY, SUBS).maxTokens).toBe(1000));
     withArgs(["--max-tokens", "abc"], () => expect(() => parseArgs(REGISTRY, SUBS)).toThrow(/requires a numeric value/));
   });
 

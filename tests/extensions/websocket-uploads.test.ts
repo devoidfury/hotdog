@@ -121,6 +121,18 @@ describe("parseUploadedFiles", () => {
     expect(errors[0]).toContain("file limit");
   });
 
+  it("sanitizes the name: basename, 255-char cap, no CR/LF/ANSI", () => {
+    const { parts } = parseUploadedFiles([{ name: "../../etc/passwd", data: b64("x") }], limits);
+    expect(parts[0]!.path).toBe("passwd");
+    const { parts: p2 } = parseUploadedFiles(
+      [{ name: "a\u001b[31mb.txt\r\nsecret", data: b64("y") }],
+      limits,
+    );
+    expect(p2[0]!.path).toBe("ab.txtsecret");
+    const { parts: p3 } = parseUploadedFiles([{ name: "z".repeat(300), data: b64("y") }], limits);
+    expect(p3[0]!.path).toHaveLength(255);
+  });
+
   it("rejects entries missing a name or data", () => {
     const { errors } = parseUploadedFiles(
       [{ name: "", data: b64("x") }, { data: b64("y") }, { name: "ok.txt" }],

@@ -309,6 +309,12 @@ describe("htmlToMarkdown", () => {
     expect(result).toContain("<");
   });
 
+  it("does not double-decode: &amp;#60; stays the literal &#60;", () => {
+    const result = htmlToMarkdown("<p>&amp;#60;</p>");
+    expect(result).toContain("&#60;");
+    expect(result).not.toContain("<");
+  });
+
   // ── Multiple ordered lists ────────────────────────────────────────
 
   it("resets numbering for separate ordered lists", () => {

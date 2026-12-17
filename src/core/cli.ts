@@ -161,10 +161,14 @@ export function parseArgs(
 
       let parsedValue: unknown = value;
       if (flagDef.type === "number" || flagDef.type === "int") {
-        parsedValue = parseInt(value, 10);
-        if (isNaN(parsedValue as number)) {
+        // Number(), not parseInt: the schema's "number" cast takes the full
+        // numeric grammar (1e3, 0x20); parseInt truncated those to 1 and 0.
+        const trimmed = value.trim();
+        const n = Number(trimmed);
+        if (trimmed === "" || !isFinite(n) || (flagDef.type === "int" && !Number.isInteger(n))) {
           throw CliError.InvalidValue(arg);
         }
+        parsedValue = n;
       } else if (flagDef.type === "array") {
         parsedValue = value.split(",");
       } else if (typeof flagDef.parse === "function") {

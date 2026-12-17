@@ -78,8 +78,10 @@ export function normalizeConfigKeys(obj: unknown): unknown {
     // Model keys stay verbatim; the rate entries below them normalize like any config.
     // Same in `services`: keys are raw manifest service names, read verbatim at
     // extensions.ts:642/:770; values are extension names (strings, pass through).
+    // Same in `profiles`: keys are profile NAMES ("front-desk" would camelCase
+    // into "frontDesk" and `--profile front-desk` would find nothing).
     if (
-      (camelKey === "modelPricing" || camelKey === "services") &&
+      (camelKey === "modelPricing" || camelKey === "services" || camelKey === "profiles") &&
       typeof value === "object" &&
       value !== null &&
       !Array.isArray(value)

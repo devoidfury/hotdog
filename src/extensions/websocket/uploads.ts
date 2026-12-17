@@ -10,6 +10,7 @@
 
 import type { ImageAttachment } from "@core/context/message.ts";
 import type { UploadFileWire } from "./protocol.ts";
+import { basename } from "node:path";
 
 export interface UploadLimits {
   /** Per-file byte ceiling for non-image files (after base64 decode). */
@@ -29,6 +30,18 @@ export interface ParsedUploads {
   images: ImageAttachment[];
   /** Human-readable rejections; non-empty means the whole send is refused. */
   errors: string[];
+}
+
+/**
+ * The name reaches the model and the session log: strip CR/LF and ANSI
+ * escapes, keep only the basename (no ../../ escapes), cap at 255 chars.
+ */
+function sanitizeUploadName(raw: string): string {
+  const cleaned = raw
+    .replace(/[\r\n]/g, "")
+    .replace(/\x1b\[[0-9;]*[A-Za-z]/g, "")
+    .trim();
+  return basename(cleaned).slice(0, 255);
 }
 
 /**
@@ -53,7 +66,7 @@ export function parseUploadedFiles(
   for (const raw of files) {
     const file = raw as Partial<UploadFileWire> | null | undefined;
     const rawName = file?.name;
-    const name = typeof rawName === "string" ? rawName.trim() : "";
+    const name = typeof rawName === "string" ? sanitizeUploadName(rawName) : "";
     const data = typeof file?.data === "string" ? file.data : "";
     if (!name || !data) {
       errors.push("each upload needs a name and base64 data");

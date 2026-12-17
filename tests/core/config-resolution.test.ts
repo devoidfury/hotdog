@@ -24,6 +24,14 @@ describe("CONFIG_KEYS schema", () => {
     profilesPath: "./config/profiles",
   };
 
+  it("timeout schemas reject negatives via minimum: 0 and fall through to the default", () => {
+    expect(resolveKey("chatTimeout", CONFIG_KEYS.chatTimeout, { ...baseContext, cli: { chatTimeout: -5 } })).toBe(600);
+    expect(resolveKey("healthCheckTimeout", CONFIG_KEYS.healthCheckTimeout, { ...baseContext, config: { healthCheckTimeoutSecs: -1 } })).toBe(5);
+    expect(resolveKey("streamIdleTimeout", CONFIG_KEYS.streamIdleTimeout, { ...baseContext, config: { streamIdleTimeoutSecs: -3 } })).toBe(240);
+    // Positive values still resolve normally.
+    expect(resolveKey("chatTimeout", CONFIG_KEYS.chatTimeout, { ...baseContext, cli: { chatTimeout: 30 } })).toBe(30);
+  });
+
   it("baseUrl resolves with correct priority: provider > cli > config > env > default", () => {
     // Provider wins
     let context: ResolutionContext = {

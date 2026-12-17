@@ -138,6 +138,16 @@ describe("normalizeConfigKeys", () => {
     expect(normalizeConfigKeys(undefined)).toBeUndefined();
   });
 
+  it("leaves profiles map keys verbatim (dashed profile names must survive and be found)", () => {
+    const result = normalizeConfigKeys({
+      profiles: { "front-desk": { model: "m", whitelist_tools: ["bash"] } },
+    }) as Record<string, Record<string, Record<string, unknown>>>;
+    expect(result.profiles!["front-desk"]).toBeDefined();
+    expect(result.profiles!["frontDesk"]).toBeUndefined();
+    // The entry's own keys still normalize like any config.
+    expect(result.profiles!["front-desk"]!.whitelistTools).toEqual(["bash"]);
+  });
+
   it("leaves env-object property names untouched (env var names must not be mangled)", () => {
     const result = normalizeConfigKeys({
       bash_tool: { bash_timeout_ms: 100, env: { http_proxy: "http://p", aws_secret_key: "s" } },

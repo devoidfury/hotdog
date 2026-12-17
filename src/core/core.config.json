@@ -81,6 +81,7 @@
   },
   "chatTimeout": {
     "type": "number",
+    "minimum": 0,
     "description": "Timeout in seconds for chat/API requests (default 600). Long-lived streams are bounded sooner by the streamIdleTimeout watchdog, which is the knob for wedged backends.",
     "cliFlag": {
       "long": "--chat-timeout",
@@ -95,6 +96,7 @@
   },
   "healthCheckTimeout": {
     "type": "number",
+    "minimum": 0,
     "description": "Timeout in seconds for provider health-check probes -- both the info connectivity checks and the provider-pool sweep (default 5).",
     "layers": [
       { "source": "config", "key": "healthCheckTimeoutSecs" },
@@ -111,6 +113,7 @@
   },
   "streamIdleTimeout": {
     "type": "number",
+    "minimum": 0,
     "description": "Streaming inactivity watchdog in seconds (default 240): a stream yielding no event is aborted and re-issued through the normal retry path, so a wedged local backend fails in minutes rather than at chatTimeout. 0 disables.",
     "layers": [
       { "source": "config", "key": "streamIdleTimeoutSecs" },

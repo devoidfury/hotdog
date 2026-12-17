@@ -38,9 +38,11 @@ const HTML_ENTITIES: Record<string, string> = {
 };
 
 function decodeEntities(text: string): string {
-  return text
-    .replace(/&[a-z]+;|&#\d+;/gi, (m) => HTML_ENTITIES[m] ?? m)
-    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(parseInt(n, 10)));
+  // Single pass: a second pass would decode the output of the first, turning
+  // "&amp;#60;" into "<" instead of the literal "&#60;".
+  return text.replace(/&[a-z]+;|&#(\d+);/gi, (m, num: string | undefined) =>
+    num !== undefined ? String.fromCharCode(parseInt(num, 10)) : HTML_ENTITIES[m] ?? m,
+  );
 }
 
 export function htmlToMarkdown(html: string | null | undefined): string {

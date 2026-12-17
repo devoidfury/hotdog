@@ -36,6 +36,14 @@ describe("parseArgs", () => {
     getCliFlags: () => schemaFlagTests.map((t) => ({ long: t.long, type: "string", description: "" })),
   } as any;
 
+  const numericFlagRegistry = {
+    buildDefaults: () => ({}),
+    getCliFlags: () => [
+      { long: "--max-iterations", type: "number", description: "" },
+      { long: "--max-steps", type: "int", description: "" },
+    ],
+  } as any;
+
   for (const { long, short, resultKey, value } of structuralFlagTests) {
     it(`parses ${long} flag`, () => {
       withArgs([long, value], () => {
@@ -59,6 +67,30 @@ describe("parseArgs", () => {
       });
     });
   }
+
+  it("parses number flags with the full numeric grammar (1e3, 0x20), not parseInt", () => {
+    withArgs(["--max-iterations", "1e3"], () => {
+      expect(parseArgs(numericFlagRegistry).maxIterations).toBe(1000);
+    });
+    withArgs(["--max-iterations", "0x20"], () => {
+      expect(parseArgs(numericFlagRegistry).maxIterations).toBe(32);
+    });
+  });
+
+  it("rejects non-numeric values and non-integers for int flags", () => {
+    withArgs(["--max-iterations", "abc"], () => {
+      expect(() => parseArgs(numericFlagRegistry)).toThrow(/numeric value/);
+    });
+    withArgs(["--max-iterations", ""], () => {
+      expect(() => parseArgs(numericFlagRegistry)).toThrow(/numeric value/);
+    });
+    withArgs(["--max-steps", "1.5"], () => {
+      expect(() => parseArgs(numericFlagRegistry)).toThrow(/numeric value/);
+    });
+    withArgs(["--max-steps", "3"], () => {
+      expect(parseArgs(numericFlagRegistry).maxSteps).toBe(3);
+    });
+  });
 
   it("treats schema-registered flags as unknown without a registry", () => {
     withArgs(["--profile", "explorer"], () => {

@@ -361,6 +361,25 @@ describe("main rescue subcommand", () => {
     }
   });
 
+  it("a failed repair write leaves the .bak intact and the config untouched", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rescue-fixfail-"));
+    try {
+      const cfg = path.join(dir, "defaults.json");
+      const broken = '{\n  // oops\n  "maxIterations": 30,\n}\n';
+      await fs.writeFile(cfg, broken);
+      // Block the repair's temp write: a directory at the tmp path makes the
+      // writeFile fail with EISDIR after the .bak (first write) succeeded.
+      await fs.mkdir(`${cfg}.${process.pid}.rescue-tmp`);
+
+      const { stdout } = await runMain(["--config-dir", dir, "rescue", "fix"]);
+      expect(stdout).toContain("WRITE FAILED");
+      expect(await fs.readFile(cfg, "utf-8")).toBe(broken);
+      expect(await fs.readFile(cfg + ".bak", "utf-8")).toBe(broken);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("fix repairs comments and trailing commas, keeps a .bak, and re-run is clean", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rescue-fix-"));
     try {

@@ -781,6 +781,60 @@ describe("PROVIDER_ERROR handler", () => {
     expect(replaced).toHaveLength(0);
     expect(bad.toolCalls).toBeNull();
   });
+
+  it("repairs a corrupt call that lives ONLY in params.messages (context clean)", () => {
+    const hook = loadErrorHook();
+    const clean = new Message({ role: "user", content: "hi" });
+    const injected = new Message({ role: "assistant", toolCalls: [corruptCall("bad")] });
+    const { agent, replaced } = fakeHistoryAgent([clean]);
+    const payload = {
+      error: new Error(PARSE_ERROR_MSG),
+      params: { messages: [clean, injected], modelConfig: {}, toolDefs: [] },
+      agent,
+      retry: false,
+    };
+    expect(hook(payload)).toEqual({ retry: true });
+    // The corrupt call is gone from the request the retry re-reads; the context
+    // was clean, so it is not replaced.
+    expect(injected.toolCalls).toBeNull();
+    expect(payload.params.messages.some((m: Message) => m.toolCalls)).toBe(false);
+    expect(replaced).toHaveLength(0);
+  });
+
+  it("does not retry when neither array holds a corrupt call", () => {
+    const hook = loadErrorHook();
+    const { agent, replaced } = fakeHistoryAgent([
+      new Message({ role: "assistant", toolCalls: [validCall("ok")] }),
+    ]);
+    const payload = {
+      error: new Error(PARSE_ERROR_MSG),
+      params: {
+        messages: [new Message({ role: "assistant", toolCalls: [validCall("ok2")] })],
+        modelConfig: {},
+        toolDefs: [],
+      },
+      agent,
+      retry: false,
+    };
+    expect(hook(payload)).toBeUndefined();
+    expect(replaced).toHaveLength(0);
+  });
+
+  it("prunes the orphaned tool result from the request array when the call is dropped there", () => {
+    const hook = loadErrorHook();
+    const injected = new Message({ role: "assistant", toolCalls: [corruptCall("bad")] });
+    const orphan = new Message({ role: "tool", toolCallId: "bad", content: "stale" });
+    const { agent, replaced } = fakeHistoryAgent([new Message({ role: "user", content: "hi" })]);
+    const payload = {
+      error: new Error(PARSE_ERROR_MSG),
+      params: { messages: [injected, orphan], modelConfig: {}, toolDefs: [] },
+      agent,
+      retry: false,
+    };
+    expect(hook(payload)).toEqual({ retry: true });
+    expect(payload.params.messages).toEqual([injected]);
+    expect(replaced).toHaveLength(0); // context was clean
+  });
 });
 
 // ── Agent loop integration ──────────────────────────────────────────────────

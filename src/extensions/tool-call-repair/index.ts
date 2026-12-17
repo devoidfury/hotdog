@@ -5,9 +5,10 @@
 // parses one cleanly, rewrites the response in place with forged tool-call ids, stripped visible text --
 // so the agent's normal tool-execution path picks the calls up and the loop continues.
 //
-// It also hooks PROVIDER_ERROR: when the backend rejects every request because the stored history
-// holds a tool call with truncated (unparseable) arguments -- the classic state after interrupting a
-// hung call -- it drops the corrupt calls and their orphaned tool results, then asks for one retry.
+// It also hooks PROVIDER_ERROR: when the backend rejects a request because a tool call with
+// truncated (unparseable) arguments -- in the stored history (the classic state after
+// interrupting a hung call) or in the request's messages alone (an injected/steering call) --
+// it drops the corrupt calls and their orphaned tool results from both arrays, then asks for one retry.
 //
 // And it refuses length-truncated tool calls through core's `refuseToolCalls`
 // mechanism: a response that hit the output token limit carries arguments that are
@@ -226,22 +227,30 @@ export function create(core: CoreContext): ExtensionInstance {
         if (!agent || agent.cancelled) return;
         if (!isToolArgsParseError(error)) return;
 
+        // The corrupt call may live only in the request's messages (an injected
+        // or steering call never persisted to the context), so strip BOTH arrays
+        // and union the corrupt ids.
         const messages = agent.getMessages();
-        const { corruptIds, droppedCalls, kept } = stripCorruptToolCalls(messages);
-        // Nothing corrupt in our history -- the 500 has another cause; do not retry.
+        const ctx = stripCorruptToolCalls(messages);
+        const req = stripCorruptToolCalls(params.messages);
+        const corruptIds = new Set([...ctx.corruptIds, ...req.corruptIds]);
+        const droppedCalls = ctx.droppedCalls + req.droppedCalls;
+        // Nothing corrupt in either array -- the 400 has another cause; do not retry.
         if (droppedCalls === 0) return;
 
-        if (kept.length !== messages.length) {
-          agent.replaceContext(kept);
-          // params.messages is a separate array captured before the sanitize;
-          // prune the same orphaned tool results so the retry doesn't resend them.
-          params.messages = params.messages.filter(
-            (m) => !(m.role === "tool" && m.toolCallId && corruptIds.has(m.toolCallId)),
-          );
-        }
+        if (ctx.kept.length !== messages.length) agent.replaceContext(ctx.kept);
+        // Prune orphaned tool results from the request array with the UNION: the
+        // strips share Message objects with the context, so when the context
+        // strip already dropped a call the request strip sees nothing -- yet the
+        // orphaned result still rides along in params.messages.
+        const prunedReq = req.kept.filter(
+          (m) => !(m.role === "tool" && m.toolCallId && corruptIds.has(m.toolCallId)),
+        );
+        if (prunedReq.length !== params.messages.length) params.messages = prunedReq;
+
         logger.info(
           `[tool-call-repair] dropped ${droppedCalls} tool call(s) with unparseable arguments from session ` +
-            `${agent.sessionId}; retrying the request`,
+            `${agent.sessionId} (context: ${ctx.droppedCalls}, request: ${req.droppedCalls}); retrying the request`,
         );
         agent.sink?.emit({
           type: OUTPUT_EVENT.SYSTEM_MESSAGE,

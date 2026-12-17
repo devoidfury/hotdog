@@ -228,8 +228,8 @@
     border-bottom-color: var(--accent);
 }
 
-.queue-edit-save {
-    color: var(--accent) !important;
+.queue-row .queue-edit-save {
+    color: var(--accent);
 }
 
 .completion-item {

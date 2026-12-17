@@ -1134,7 +1134,7 @@
 .message.question .q-option {
     background: var(--bg-surface-1);
     border: 1px solid var(--border);
-    color: var(--text);
+    color: var(--text-primary);
     border-radius: var(--radius-full);
     padding: 3px 12px;
     font-size: 0.945rem;
@@ -1149,13 +1149,13 @@
 .message.question .q-option.selected {
     background: var(--accent);
     border-color: var(--accent);
-    color: #fff;
+    color: var(--accent-ink);
 }
 
 .message.question .q-text {
     background: var(--bg-surface-1);
     border: 1px solid var(--border);
-    color: var(--text);
+    color: var(--text-primary);
     border-radius: var(--radius);
     padding: 4px 10px;
     font-size: 0.975rem;
@@ -1171,7 +1171,7 @@
 .message.question .q-submit {
     align-self: flex-start;
     background: var(--accent);
-    color: #fff;
+    color: var(--accent-ink);
     border: none;
     border-radius: var(--radius);
     padding: 6px 16px;

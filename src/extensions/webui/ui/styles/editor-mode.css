@@ -330,7 +330,7 @@ body.workbench-resizing {
    edge to edge (the tab strip's hairline is their top line); gutters live
    on the parts that need one (file-view notes, foot bar, placeholders). */
 #workbench-body .file-tree {
-    padding: 12px;
+    padding: 0 12px 12px;
 }
 
 .workbench-empty,
@@ -375,9 +375,6 @@ body.workbench-resizing {
     top: 0;
     z-index: 1;
     background: var(--bg-surface-2);
-    /* Rides up at the top like the SESSIONS header band (the column header
-       IS a pane header, not body content); the background covers it, so it
-       doubles as the opaque seat the scroller's zero top-padding needs. */
     padding-top: 4px;
     /* Same opaque seat below the buttons: the band the list scrolls under
        stays panel-colored, not see-through. */

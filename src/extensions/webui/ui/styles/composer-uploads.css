@@ -59,7 +59,7 @@
     border: 1px solid transparent;
     border-radius: var(--radius, 8px);
     background: transparent;
-    color: var(--text, inherit);
+    color: var(--text-primary);
     cursor: pointer;
 }
 
@@ -83,7 +83,7 @@
     border: 1px solid transparent;
     border-radius: var(--radius, 8px);
     background: transparent;
-    color: var(--text, inherit);
+    color: var(--text-primary);
     cursor: pointer;
     white-space: nowrap;
 }

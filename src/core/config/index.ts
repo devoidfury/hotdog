@@ -76,7 +76,14 @@ export function normalizeConfigKeys(obj: unknown): unknown {
     const camelKey = camelCase(key);
     // Same problem in `modelPricing`: its keys are model IDs, and "claude-3.5-sonnet" would camelCase into "claude3.5Sonnet"
     // Model keys stay verbatim; the rate entries below them normalize like any config.
-    if (camelKey === "modelPricing" && typeof value === "object" && value !== null && !Array.isArray(value)) {
+    // Same in `services`: keys are raw manifest service names, read verbatim at
+    // extensions.ts:642/:770; values are extension names (strings, pass through).
+    if (
+      (camelKey === "modelPricing" || camelKey === "services") &&
+      typeof value === "object" &&
+      value !== null &&
+      !Array.isArray(value)
+    ) {
       normalized[camelKey] = Object.fromEntries(
         Object.entries(value as Record<string, unknown>)
             .map(([model, rates]) => [model, normalizeConfigKeys(rates)])

@@ -15,6 +15,10 @@ import {
 } from "@core/config/index.ts";
 import type { CoreConfigWithExtensions } from "@core/config/schema-loader.ts";
 import { ConfigError } from "@core/error.ts";
+import { resolveLoadOrder } from "@core/extensions/extensions.ts";
+import { createHooks } from "@core/hooks.ts";
+import type { LogEvent } from "@utils/logger.ts";
+import { initializeLogger, resetLoggerForTesting } from "@utils/logger.ts";
 
 // ── interpolateEnvVars ($VAR in config files) ───────────────────────────────
 
@@ -159,6 +163,38 @@ describe("normalizeConfigKeys", () => {
     expect(result.modelPricing).toEqual({
       "anthropic/claude-3.5-sonnet": { input: 3, cachedInput: 0.3, output: 15 },
     });
+  });
+
+  it("keeps services override keys verbatim so the raw-name lookup at extensions.ts finds them", () => {
+    // `services` keys are raw manifest service names, read verbatim at
+    // extensions.ts:642/:770. camelCasing "my-svc" to "myService" makes the
+    // override lookup miss: the override is dropped and the "Multiple
+    // extensions provide" warning fires instead.
+    const result = normalizeConfigKeys({
+      services: { "my-svc": "ext-b" },
+    }) as Record<string, unknown>;
+
+    expect(result.services).toEqual({ "my-svc": "ext-b" });
+
+    // The false warning: two extensions provide the same dashed service, the
+    // override picks one -- no warning may fire when the override is honored.
+    const exts = [
+      { name: "ext-a", loadOrder: 1, dependsOn: [], requires: {}, services: { "my-svc": ["do"] }, provides: [] },
+      { name: "ext-b", loadOrder: 1, dependsOn: [], requires: {}, services: { "my-svc": ["do"] }, provides: [] },
+    ] as unknown as Parameters<typeof resolveLoadOrder>[0];
+    const warns: string[] = [];
+    const hooks = createHooks();
+    hooks.on("log", (data) => {
+      const ev = data as LogEvent;
+      if (ev.level === "warn") warns.push(ev.message);
+    });
+    initializeLogger({ hooks, minLevel: "warn", target: "none" });
+    try {
+      resolveLoadOrder(exts, result.services as Record<string, string>);
+    } finally {
+      resetLoggerForTesting();
+    }
+    expect(warns).toEqual([]);
   });
 
   it("handles empty object and arrays", () => {

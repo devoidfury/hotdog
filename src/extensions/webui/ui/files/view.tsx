@@ -62,10 +62,10 @@ export function guessLang(path: string): string | undefined {
 //     array and fall through to level 2. A lang override or a
 //     registerTokenizer swap flips the identity check and re-scans honestly.
 //
-//  2. the per-line map keys on TOKENIZER IDENTITY + line text, so typing
-//     re-tokenizes only the edited line and the runs of unchanged lines are
-//     the SAME array objects -- what lets the editor/viewer row caches bail
-//     out. Eviction is FIFO (oldest entry out, NEVER a wholesale clear): a
+//  2. the per-line map keys on TOKENIZER IDENTITY + line text; it backs
+//     tokenizeLine (the per-line consumers in md-fences/file-runs/code-render
+//     and the tests), where identical lines reuse the SAME array objects.
+//     Eviction is FIFO (oldest entry out, NEVER a wholesale clear): a
 //     cap clear on the first overflow makes every later render thrash again,
 //     measurably WORSE than no cache for files above the cap. The cap sits
 //     above EDIT_PAGE_LINES so one full read page of unique lines survives.
@@ -123,8 +123,10 @@ export function tokenizeLine(line: string, lang: string | undefined): SyntaxRun[
  * prescan (opener on line 1 AND a visible closer), so a leading hr pair
  * never paints as yaml and profile-style files light up. The pager honest
  * limit: a frontmatter whose closer sits on an unread page reads plain
- * until that page lands. Every other lang keeps the per-line registry
- * path exactly as before.
+ * until that page lands. Every other lang keeps the per-line registry path,
+ * with block-comment state threaded across lines (see
+ * tokenizeWithCommentState) so a multi-line block comment paints every line
+ * it spans.
  */
 export function tokenizeFileLines(lines: string[], lang: string | undefined): SyntaxRun[][] {
   const tokenizer = lang !== undefined ? getTokenizer(lang) : undefined;
@@ -143,9 +145,40 @@ export function tokenizeFileLines(lines: string[], lang: string | undefined): Sy
   const runs =
     lang === "markdown"
       ? tokenizeMarkdownDoc(lines, hasFrontmatter(lines))
-      : lines.map((line) => tokenizeLine(line, lang));
+      : tokenizer === undefined
+        ? lines.map((line) => tokenizeLine(line, lang))
+        : tokenizeWithCommentState(lines, lang);
   fileRuns.set(lines, { lang, tokenizer, runs });
   return runs;
+}
+
+/** Per-line tokenization that carries BLOCK-COMMENT state across lines: a
+ *  line ending inside an open block comment paints its continuation as
+ *  comment until the closer appears (a mid-line closer splits the run).
+ *  Line-anchored tokenizers (shell) keep their per-line call, so only
+ *  comment state is threaded; everything else is the plain per-line path. */
+function tokenizeWithCommentState(lines: string[], lang: string | undefined): SyntaxRun[][] {
+  const out: SyntaxRun[][] = [];
+  let inComment = false;
+  for (const line of lines) {
+    if (inComment) {
+      const close = line.indexOf("*/");
+      if (close === -1) {
+        out.push([{ type: "comment", text: line }]);
+        continue;
+      }
+      const head = line.slice(0, close + 2);
+      const rest = line.slice(close + 2);
+      out.push(rest === "" ? [{ type: "comment", text: head }] : [{ type: "comment", text: head }, ...tokenizeLine(rest, lang)]);
+      inComment = false;
+      continue;
+    }
+    const runs = tokenizeLine(line, lang);
+    out.push(runs);
+    const last = runs[runs.length - 1];
+    inComment = last !== undefined && last.type === "comment" && last.text.startsWith("/*") && !last.text.includes("*/");
+  }
+  return out;
 }
 
 // ── Pure state ───────────────────────────────────────────────────────────────

@@ -593,11 +593,24 @@ describe("markdown file rendering (frontmatter behind prescan)", () => {
     expect(rows[0]!.some((r) => r.type === "strong")).toBe(true);
     expect(rows[2]!.map((r) => r.type)).toEqual(["code_block"]); // inert inside the fence
     expect(rows[4]!.some((r) => r.type === "strong")).toBe(true);
-    // Non-markdown langs keep the registry contract, one row per line.
+    // Non-markdown langs run the registry tokenizer over the joined buffer.
     expect(tokenizeFileLines(["a: 1"], "yaml")[0]![0]).toEqual({ type: "key", text: "a" });
     expect(tokenizeFileLines(['{"k": 1}'], "json")[0]!.some((r) => r.type === "key")).toBe(true);
     expect(tokenizeFileLines(["x"], undefined)).toEqual([[{ type: "default", text: "x" }]]);
     expect(tokenizeFileLines([], "markdown")).toEqual([]);
+  });
+
+  it("tokenizeFileLines: block-comment state carries across lines", () => {
+    // Three-line JSDoc: every line, including the closing */ line, is comment.
+    const jsdoc = tokenizeFileLines(["/**", " * text", " */"], "typescript");
+    expect(jsdoc.map((r) => r.map((x) => x.type))).toEqual([["comment"], ["comment"], ["comment"]]);
+    expect(jsdoc.map((r) => r.map((x) => x.text).join(""))).toEqual(["/**", " * text", " */"]);
+    // Mid-line start AND mid-line end on one line: only the /* */ slice is comment.
+    const mid = tokenizeFileLines(["const a = 1; /* c */ const b = 2;"], "typescript");
+    expect(mid[0]!.filter((r) => r.type === "comment").map((r) => r.text)).toEqual(["/* c */"]);
+    // Unterminated comment: runs to end of buffer, so every line is comment.
+    const open = tokenizeFileLines(["/* open", " more", " code"], "typescript");
+    expect(open.map((r) => r.map((x) => x.type))).toEqual([["comment"], ["comment"], ["comment"]]);
   });
 });
 

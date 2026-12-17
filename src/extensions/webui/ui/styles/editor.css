@@ -146,7 +146,6 @@
     right: 0;
     box-sizing: border-box;
     border: 1px solid var(--border-strong);
-    border-radius: var(--radius-full);
     background: var(--accent-soft);
     pointer-events: none;
     transition: background-color 0.12s ease;

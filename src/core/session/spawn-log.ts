@@ -103,6 +103,8 @@ export class SpawnLog {
   #liveAttest = new Map<string, { taskId: string; sessionId: string | null; outcome: string | null }>();
   /** Promotions recorded by THIS lifetime (recordPromote). */
   #livePromoted = new Set<string>();
+  /** Task ids whose resume this log handed out (see claimResume). */
+  #resumeClaims = new Set<string>();
   /** Promote ids the lineage read attested (boot file; refreshed with it). */
   #bootPromoted = new Set<string>();
 
@@ -172,6 +174,22 @@ export class SpawnLog {
       outcome: null,
     });
     this.#append({ ev: "agent", id: taskId, agent: agentSessionId });
+  }
+
+  /**
+   * Resume claim: the first resolver to claim a task id owns its resume, every
+   * later one gets false. The claim is a sidecar row written before the resume
+   * proceeds, so the durable file records who took it; the in-memory set is
+   * what makes the check atomic for resolvers sharing this log (two concurrent
+   * resumeOrphaned calls on one orphan). A claim is never released: a resume
+   * that dies after claiming leaves the task claimed for this lifetime rather
+   * than risk a second dispatch of the same brief.
+   */
+  claimResume(taskId: string): boolean {
+    if (this.#resumeClaims.has(taskId)) return false;
+    this.#resumeClaims.add(taskId);
+    this.#append({ ev: "resume", id: taskId });
+    return true;
   }
 
   /** D6 promotion: a human claimed this worker's log (manual Continue).

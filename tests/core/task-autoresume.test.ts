@@ -554,3 +554,22 @@ describe("doctrine: the old stance is gone from the sources", () => {
     expect(text).toContain("resumeOrphans");
   });
 });
+describe("resumeOrphaned: the claim", () => {
+  it("two concurrent resumes of one orphan dispatch exactly one", async () => {
+    writeFileSync(SIDECAR, "");
+    seedOrphan({ taskId: "t-claim", managerSession: "s-mgr", agentSessionId: "w-claim" });
+    seedWorkerLog("w-claim", BRIEF);
+    const seen: Array<unknown> = [];
+    const manager = managerFor(seen, new Map());
+
+    const outcomes = await Promise.all([
+      manager.resumeOrphaned("t-claim"),
+      manager.resumeOrphaned("t-claim"),
+    ]);
+
+    expect(outcomes.filter((o) => o.status === "resumed")).toHaveLength(1);
+    expect(outcomes.filter((o) => o.status === "claimed")).toHaveLength(1);
+    await settle(() => manager.taskStatus("t-claim") === "completed", "claim resume");
+    expect(seen.length).toBe(1);
+  });
+});

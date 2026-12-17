@@ -940,6 +940,10 @@ export class TaskManager {
     const brief = lineage ? await this.#recoverBrief(lineage) : null;
     if (brief === null) return outcome("no-brief");
 
+    // Claim before dispatching: a second resolver reaching this point for the
+    // same orphan (the orphans view is a boot snapshot both can read) loses.
+    if (!spawnLog.claimResume(taskId)) return outcome("claimed");
+
     const sessionId = orphan.sessionId;
     this.#resumeTargets.add(sessionId);
     logger.info(

@@ -633,3 +633,38 @@ describe('SessionManager.forkSession', () => {
     });
   });
 });
+
+describe('SESSION_CREATE fires from the shared build path', () => {
+  function countingHooks(): { hooks: HookSystem; fires: string[] } {
+    const hooks = createHooks();
+    const fires: string[] = [];
+    hooks.on(HOOKS.SESSION_CREATE, ({ sessionId }: { sessionId: string }) => {
+      fires.push(sessionId);
+    });
+    return { hooks, fires };
+  }
+
+  it('fires exactly once on the static create path', async () => {
+    const { hooks, fires } = countingHooks();
+    const toolRegistry = createToolRegistry();
+    await SessionManager.create({
+      hooks: hooks as any,
+      extensions: new ExtensionLoader({ hooks, toolRegistry, services: createServiceRegistry(), configRegistry: new ConfigRegistry(), cliSubcommandRegistry: createSubcommandRegistry(), completion: createCompletionService() }),
+      buildAgent: async () => createMockAgent({ hooks, toolRegistry }),
+      initialConfig: {},
+    });
+    expect(fires.length).toBe(1);
+  });
+
+  it('fires exactly once on the instance create path', async () => {
+    const { hooks, fires } = countingHooks();
+    const toolRegistry = createToolRegistry();
+    const manager = new SessionManager({
+      hooks: hooks as any,
+      extensions: new ExtensionLoader({ hooks, toolRegistry, services: createServiceRegistry(), configRegistry: new ConfigRegistry(), cliSubcommandRegistry: createSubcommandRegistry(), completion: createCompletionService() }),
+      buildAgent: async () => createMockAgent({ hooks, toolRegistry }),
+    });
+    await manager.create({});
+    expect(fires.length).toBe(1);
+  });
+});

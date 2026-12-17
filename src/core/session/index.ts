@@ -173,6 +173,8 @@ export class SessionManager {
   // no taskConfig was given: session turns then run uncoordinated.
   #turnLanes: TurnLanes | null;
   #llmClient: LlmClient | null;
+  /** Session ids SESSION_CREATE has already fired for (idempotence guard). */
+  #sessionCreateFired = new Set<string>();
 
   static async create(options: SessionManagerOptions): Promise<SessionManager> {
     const instance = new SessionManager(options);
@@ -182,7 +184,7 @@ export class SessionManager {
       const agent = await options.buildAgent(initialConfig);
       const sessionId = instance.#store.addAgent(agent);
       instance.#currentSessionId = sessionId;
-      instance.#createSessionEntry(sessionId, agent, initialConfig);
+      await instance.#createSessionEntry(sessionId, agent, initialConfig);
     }
 
     return instance;
@@ -254,12 +256,7 @@ export class SessionManager {
     const agent = await this.#buildAgent(config);
     const sessionId = this.#store.addAgent(agent);
     this.#currentSessionId = sessionId;
-    this.#createSessionEntry(sessionId, agent, config);
-    await this.#hooks.notifyHooks(HOOKS.SESSION_CREATE, {
-      session: this,
-      sessionId: sessionId,
-      config,
-    });
+    await this.#createSessionEntry(sessionId, agent, config);
     return sessionId;
   }
 
@@ -270,7 +267,7 @@ export class SessionManager {
     const newAgent = await this.#buildAgent(config);
     this.#store.addAgent(newAgent);
     this.#currentSessionId = newAgent.sessionId;
-    this.#createSessionEntry(newAgent.sessionId, newAgent, config);
+    await this.#createSessionEntry(newAgent.sessionId, newAgent, config);
     await this.#hooks.notifyHooks(HOOKS.SESSION_SWAP, {
       oldAgent: oldAgent ?? undefined,
       newAgent,
@@ -342,14 +339,9 @@ export class SessionManager {
 
     const newAgent = await this.#buildAgent(forkMeta);
     this.#store.addAgent(newAgent);
-    this.#createSessionEntry(newAgent.sessionId, newAgent, forkMeta);
     // Mirror create(): current points at the new session before SESSION_CREATE fires.
     this.#currentSessionId = newAgent.sessionId;
-    await this.#hooks.notifyHooks(HOOKS.SESSION_CREATE, {
-      session: this,
-      sessionId: newAgent.sessionId,
-      config: forkMeta,
-    });
+    await this.#createSessionEntry(newAgent.sessionId, newAgent, forkMeta);
 
     for (const msg of kept) {
       newAgent.addMessage(msg);
@@ -388,13 +380,8 @@ export class SessionManager {
 
     const newAgent = await this.#buildAgent(meta);
     const newSessionId = this.#store.addAgent(newAgent);
-    this.#createSessionEntry(newSessionId, newAgent, meta);
     this.#currentSessionId = newSessionId;
-    await this.#hooks.notifyHooks(HOOKS.SESSION_CREATE, {
-      session: this,
-      sessionId: newSessionId,
-      config: meta,
-    });
+    await this.#createSessionEntry(newSessionId, newAgent, meta);
     this.#hooks.notifyHooks(HOOKS.SESSION_SWAP, { oldAgent, newAgent });
     return { sessionId: newSessionId };
   }
@@ -406,7 +393,7 @@ export class SessionManager {
   registerAgent(agent: AgentLike, config?: Record<string, unknown>): string {
     const sessionId = this.#store.addAgent(agent);
     // Don't displace the current session -- a CLI session shouldn't be bumped by a websocket one.
-    this.#createSessionEntry(sessionId, agent, config || {});
+    void this.#createSessionEntry(sessionId, agent, config || {});
     // The mirror of deleteSession's task cascade below: a session coming alive
     // under a known id is where a resumed task's buffered completion lands
     // (a boot-swept orphan's delegating session reattaches by re-creating it).
@@ -576,11 +563,19 @@ export class SessionManager {
     return this.#store.size();
   }
 
+  /**
+   * The one place a session comes into existence: every entry point (static
+   * create, instance create, swap, fork, newSession, registerAgent) routes
+   * through here, so SESSION_CREATE fires from here and cannot be forgotten by
+   * a new one. The guard makes a second fire for the same id a no-op.
+   * Returns the hook promise so a caller that must not return before the log
+   * header landed can await it; fire-and-forget callers ignore it.
+   */
   #createSessionEntry(
     sessionId: string,
     agent: AgentLike,
     config: Record<string, unknown>,
-  ): void {
+  ): Promise<void> {
     const internalSink = {
       emit: (event: OutputEvent) => {
         this.emitToChannels(sessionId, event);
@@ -612,6 +607,14 @@ export class SessionManager {
       bus,
       busRunLoop: runLoop,
       metadata: config,
+    });
+
+    if (this.#sessionCreateFired.has(sessionId)) return Promise.resolve();
+    this.#sessionCreateFired.add(sessionId);
+    return this.#hooks.notifyHooks(HOOKS.SESSION_CREATE, {
+      session: this,
+      sessionId,
+      config,
     });
   }
 

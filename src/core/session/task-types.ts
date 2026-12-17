@@ -149,8 +149,16 @@ export type TurnPrompt = string | Array<Record<string, unknown>>;
  *   have no delivery target.
  * - `no-brief`: the worker's durable log holds no recoverable brief. The
  *   sidecar's `desc` is a 140-char display string and is NEVER a resume input.
+ * - `claimed`: another resolver already claimed this orphan's resume; the
+ *   claim is taken before dispatch, so the second caller re-dispatches nothing.
  */
-export type ResumeStatus = "resumed" | "live" | "not-orphaned" | "no-manager" | "no-brief";
+export type ResumeStatus =
+  | "resumed"
+  | "live"
+  | "not-orphaned"
+  | "no-manager"
+  | "no-brief"
+  | "claimed";
 
 export interface ResumeOutcome {
   taskId: string;

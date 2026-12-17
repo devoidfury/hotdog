@@ -79,7 +79,7 @@ function fixtureTool(name: string, metadata: Partial<ToolMetadata> = {}): MockTo
 }
 
 async function bootCodemode() {
-  const core = createTestCore();
+  const core = createTestCore({ config: { codeMode: { enabled: true } } });
   const loader = new ExtensionLoader(core);
   const inst = await loader.load("codemode", EXT_SPEC);
   expect(inst).not.toBeNull();

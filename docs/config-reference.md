@@ -1416,7 +1416,7 @@ nested env map entries are redacted; `monkey`, `hotkey`, `primaryKey`,
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `enabled` | `boolean` | `true` when sauce is not enabled; off while sauce is enabled | Sauce gate first (see above): while sauce is enabled this key is inert -- codemode is off for every agent. With sauce not enabled, `enabled` is the global default for the codemode surface (tool, shadow, prompt chunk). A profile's `codeMode` bool overrides it per agent, in both directions: `codeMode: false` opts one profile out of an on-by-default session, `codeMode: true` opts one profile back into a session with the global default off. Off per agent means the `codemode`/`head`/`tail`/`exec` defs leave the wire and no prompt chunk renders; resolved per request, so a profile switch lands immediately. |
+| `enabled` | `boolean` | `false` when sauce is not enabled; off while sauce is enabled | Sauce gate first (see above): while sauce is enabled this key is inert -- codemode is off for every agent. With sauce not enabled, `enabled` is the global default for the codemode surface (tool, shadow, prompt chunk), off by default -- the tier is opt-in in both senses. A profile's `codeMode` bool overrides it per agent, in both directions: `codeMode: false` opts one profile out of a session with the global default on, `codeMode: true` opts one profile into an off-by-default session. Off per agent means the `codemode`/`head`/`tail`/`exec` defs leave the wire and no prompt chunk renders; resolved per request, so a profile switch lands immediately. |
 
 ```json
 { "codeMode": { "enabled": false } }

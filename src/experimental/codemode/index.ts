@@ -5,7 +5,7 @@
 // The experimental tier is the outer opt-in (AGENTS.md): loaded only when the
 // user adds `@experimental` to extensionPaths. Once loaded, enablement is a
 // chain (enablement.ts): the profile's `codeMode` bool beats the global
-// `codeMode.enabled` config default (true), per agent. Registration is
+// `codeMode.enabled` config default (false), per agent. Registration is
 // unconditional -- the PROVIDER_REQUEST filter and this prompt chunk resolve
 // enablement at each fire, so a profile switch lands on the next request.
 //

@@ -42,6 +42,7 @@ async function bootShippedFleet(): Promise<LoaderCore> {
     configRegistry: new ConfigRegistry(),
     cliSubcommandRegistry: createSubcommandRegistry(),
     completion: createCompletionService(),
+    config: { codeMode: { enabled: true } },
   } as unknown as LoaderCore;
   // The built-in set registers `bash` (text shape); codemode registers `exec`
   // (argv shape). Load failures are skipped so an unrelated extension's drift

@@ -1,5 +1,5 @@
 // codemode enablement chain: sauce enabled -> hard OFF for every agent;
-// else profile `codeMode` bool > global `codeMode.enabled` (default true).
+// else profile `codeMode` bool > global `codeMode.enabled` (default false).
 // Same real machinery as codemode-shadow.test.ts: the shipped extension on
 // the testing-kit double, real HookSystem + ToolRegistry, fixture agents
 // driven by MockLLMClient. The off path runs THROUGH the PROVIDER_REQUEST
@@ -110,12 +110,12 @@ async function codemodeChunk(core: Awaited<ReturnType<typeof bootCodemode>>, age
 }
 
 describe("codemode enablement (global default + profile override)", () => {
-  it("default on: codemode rides the wire and the shadow fires", async () => {
+  it("default off: codemode stays off the wire; direct tools ride untouched", async () => {
     const core = await bootCodemode();
     registerEverything(core);
     const wire = await wireFor(core);
-    expect(wire).toContain("codemode");
-    expect(wire).not.toContain("read"); // shadowed
+    for (const name of SURFACE) expect(wire).not.toContain(name);
+    expect(wire).toContain("read"); // no shadow: direct tools ride
   });
 
   it("codeMode.enabled=false turns the whole surface off: no codemode/head/tail, shadow silent", async () => {
@@ -143,7 +143,7 @@ describe("codemode enablement (global default + profile override)", () => {
   });
 
   it("profile codeMode:false opts out while everyone else keeps codemode", async () => {
-    const core = await bootCodemode({}, { strict: { codeMode: false } });
+    const core = await bootCodemode({ codeMode: { enabled: true } }, { strict: { codeMode: false } });
     registerEverything(core);
     const wireOff = await wireFor(core, "strict");
     for (const name of SURFACE) expect(wireOff).not.toContain(name);
@@ -154,14 +154,14 @@ describe("codemode enablement (global default + profile override)", () => {
   });
 
   it("a non-boolean profile codeMode is ignored; the global default decides", async () => {
-    const core = await bootCodemode({}, { typo: { codeMode: "no" } });
+    const core = await bootCodemode({ codeMode: { enabled: true } }, { typo: { codeMode: "no" } });
     registerEverything(core);
     const wire = await wireFor(core, "typo");
     expect(wire).toContain("codemode"); // "no" must not read as false
   });
 
   it("no system-prompt chunk for a disabled agent; present when enabled", async () => {
-    const core = await bootCodemode({}, { strict: { codeMode: false } });
+    const core = await bootCodemode({ codeMode: { enabled: true } }, { strict: { codeMode: false } });
     registerEverything(core);
     expect(await codemodeChunk(core, { profileName: "strict" })).toBeUndefined();
     expect(await codemodeChunk(core, { profileName: "plain" })).toBeDefined();
@@ -209,9 +209,9 @@ describe("codemode hard-off while sauce is enabled (no configuration enables bot
     expect(wire).toContain("read");
   });
 
-  it("sauce loaded but sauce.enabled: false: the chain resumes (default ON, profile bool works)", async () => {
+  it("sauce loaded but sauce.enabled: false: the chain resumes (profile bool works both ways)", async () => {
     const core = await bootSauceCodemode(
-      { sauce: { enabled: false } },
+      { sauce: { enabled: false }, codeMode: { enabled: true } },
       { off: { codeMode: false } },
     );
     registerEverything(core);
@@ -225,11 +225,11 @@ describe("codemode hard-off while sauce is enabled (no configuration enables bot
     expect(wire).not.toContain("read"); // full-tilt shadow active again
   });
 
-  it("sauce absent: the resolver defaults ON (the pre-existing chain, pinned)", async () => {
+  it("sauce absent: the resolver defaults OFF (opt-in tier, pinned)", async () => {
     const core = await bootCodemode();
     registerEverything(core);
-    expect(codeModeEnabledFor(resolverCore(core), {})).toBe(true);
-    expect(codeModeEnabledFor(resolverCore(core), { profileName: "strict" })).toBe(true);
+    expect(codeModeEnabledFor(resolverCore(core), {})).toBe(false);
+    expect(codeModeEnabledFor(resolverCore(core), { profileName: "strict" })).toBe(false);
   });
 
   it("the uniform codemode.enabled pre-load kill is untouched: it drops codemode with sauce present, killed, or absent", async () => {

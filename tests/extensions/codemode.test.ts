@@ -105,7 +105,7 @@ describe("codemode manifest", () => {
     expect(meta.name).toBe("codemode");
     expect(meta.manifestError).toBeUndefined();
     expect(meta.provides).toEqual([]);
-    // codeMode.enabled (global default true): the profile `codeMode` bool
+    // codeMode.enabled (global default false): the profile `codeMode` bool
     // overrides it per agent (enablement.ts). execModelEnv is the argv exec
     // tool's env gate (schema-owned allowlist, no code-resident default).
     // `codemode` (camelCase of the extension name, which this manifest's
@@ -382,7 +382,7 @@ describe("codemode system-prompt chunk", () => {
   });
 
   it("present when loaded, mid-priority, with the batching guidelines", async () => {
-    const { core } = await bootCodemode();
+    const { core } = await bootCodemode({ codeMode: { enabled: true } });
     shadowFixtureRegistry(core.toolRegistry);
     const chunk = await runCodemodeChunk(core, { getToolDefs: async () => [] });
     if (!chunk) throw new Error("codemode chunk missing");
@@ -393,7 +393,7 @@ describe("codemode system-prompt chunk", () => {
   });
 
   it("names the shadow inventory: policy set minus keep-direct, pinned and codemode (shadowed != declared)", async () => {
-    const { core } = await bootCodemode();
+    const { core } = await bootCodemode({ codeMode: { enabled: true } });
     shadowFixtureRegistry(core.toolRegistry);
     // The double's "wire set": everything registered is DECLARED to it today
     // -- the inventory must be the shadow posture's set, not an echo of the
@@ -417,7 +417,7 @@ describe("codemode system-prompt chunk", () => {
   });
 
   it("supersession: shell-descriptor doors get their own line, out of the shadow claim", async () => {
-    const { core } = await bootCodemode({ userGate: { shellTools: { "ov__*": { shape: "argv" } } } });
+    const { core } = await bootCodemode({ codeMode: { enabled: true }, userGate: { shellTools: { "ov__*": { shape: "argv" } } } });
     shadowFixtureRegistry(core.toolRegistry);
     core.toolRegistry.register("textdoor", makeFixtureTool("textdoor", {
       sideEffects: true,
@@ -438,7 +438,7 @@ describe("codemode system-prompt chunk", () => {
   });
 
   it("falls back to the bare rule when the agent double exposes no getToolDefs", async () => {
-    const { core } = await bootCodemode();
+    const { core } = await bootCodemode({ codeMode: { enabled: true } });
     const chunk = await runCodemodeChunk(core, {});
     if (!chunk) throw new Error("codemode chunk missing");
     expect(chunk.content).toContain("tools.<name>({...})");

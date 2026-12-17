@@ -242,7 +242,7 @@ describe("exec registration + two-door visibility", () => {
   });
 
   it("two doors, never both on the wire: shadow drops every shellCall-bearing def", async () => {
-    const core = await bootCodemode();
+    const core = await bootCodemode({ codeMode: { enabled: true } });
     const handler = createShadowHandler(core as unknown as CoreContext);
     const names = core.toolRegistry.getAll().map(([n]) => n);
     expect(names).toContain("bash");
@@ -307,7 +307,7 @@ describe("exec from a script (real bridge, real executor)", () => {
   mountCodemodeDataDir();
 
   it("argv stays data across the frames, the env gate answers as a rejection, and the host records every call", async () => {
-    const core = createTestCore();
+    const core = createTestCore({ config: { codeMode: { enabled: true } } });
     const loader = new ExtensionLoader(core);
     const inst = await loader.load("codemode", "@experimental/codemode/index.ts");
     expect(inst).not.toBeNull();

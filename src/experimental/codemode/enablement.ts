@@ -1,7 +1,7 @@
 // Effective enablement, per agent. The chain is:
 //
 //   sauce enabled  ->  codemode OFF for every agent (hard gate)
-//   else: profile `codeMode` bool  >  config `codeMode.enabled` (default true)
+//   else: profile `codeMode` bool  >  config `codeMode.enabled` (default false)
 //
 // codemode is DEPRECATED in favor of sauce (owner directive), so the gate
 // sits above the whole chain: while sauce is enabled codemode is off in
@@ -29,7 +29,7 @@
 //     (restart-bound), but the live "sauce off" statement still reads as off
 //     here and the chain below resumes.
 //
-// Sauce absent -> no tool -> the chain decides (pre-existing: default true).
+// Sauce absent -> no tool -> the chain decides (default false: opt-in tier).
 // Sauce loaded but killed -> the gate kept it out of the load set (or the
 // live edit says off) -> the chain decides.
 //
@@ -80,7 +80,7 @@ function sauceEnabled(core: CoreContext): boolean {
  *  sauce enabled, codemode is off for EVERY agent -- no profile bool or
  *  explicit `codeMode.enabled` re-enables it (no configuration may enable
  *  both). Otherwise the pre-existing chain: the profile's boolean override
- *  if present, else the global `codeMode.enabled` default (true). */
+ *  if present, else the global `codeMode.enabled` default (false). */
 export function codeModeEnabledFor(core: CoreContext, agent: unknown): boolean {
   if (sauceEnabled(core)) return false;
   const profileName = (agent as { profileName?: string } | undefined)?.profileName;
@@ -89,8 +89,6 @@ export function codeModeEnabledFor(core: CoreContext, agent: unknown): boolean {
     : null;
   const flag = (profile as { codeMode?: unknown } | null | undefined)?.codeMode;
   if (typeof flag === "boolean") return flag;
-  return (
-    getExtensionConfig<{ enabled?: boolean }>(core, CODEMODE_CONFIG_KEY).enabled !==
-    false
-  );
+  // Default false: the tier is opt-in, so an absent key reads as off.
+  return getExtensionConfig<{ enabled?: boolean }>(core, CODEMODE_CONFIG_KEY).enabled === true;
 }

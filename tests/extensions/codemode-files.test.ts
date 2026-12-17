@@ -417,7 +417,7 @@ describe("tail under the shadow layer (§3.9 + §3.7)", () => {
     process.env.HOTDOG_DATA_DIR = mkdtempSync(join(tmpdir(), "hotdog-codemode-shadowtail-"));
 
     try {
-      const core = createTestCore();
+      const core = createTestCore({ config: { codeMode: { enabled: true } } });
       const loader = new ExtensionLoader(core);
       const inst = await loader.load("codemode", "@experimental/codemode/index.ts");
       expect(inst).not.toBeNull();

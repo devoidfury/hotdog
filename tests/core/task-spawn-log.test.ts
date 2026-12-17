@@ -58,7 +58,7 @@ function managerWithSidecar(
   opts: { behavior?: "done" | "hang" | "throw"; pidAlive?: (pid: number) => boolean } = {},
 ) {
   const { agent, release } = agentOf(opts.behavior ?? "done");
-  const manager = new TaskManager({
+  const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
     buildAgent: async () => agent as never,
     modelRegistry: {},
     config: {},

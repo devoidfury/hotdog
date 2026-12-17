@@ -41,7 +41,7 @@ function makeManager(
   } = {},
 ) {
   const runs: Array<{ model: string; release: () => void }> = [];
-  const manager = new TaskManager({
+  const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
     buildAgent: async (cfg: Record<string, unknown>) => {
       let release!: () => void;
       runs.push({
@@ -175,7 +175,7 @@ describe("workflow node inherits the dispatching session's model", () => {
     const runDir = join(runsRoot, "inh-1");
 
     const built: string[] = [];
-    const tasks = new TaskManager({
+    const tasks = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async (config: Record<string, unknown>) => {
         built.push(String(config.model ?? ""));
         return {

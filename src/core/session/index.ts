@@ -13,6 +13,7 @@ import type { CommandRegistryLike, ParsedCommand } from "../commands.ts";
 import type { LlmClient } from "../llm-client/client.ts";
 import type { CommandResult } from "../extensions/registries.ts";
 import type { ProfileManager, SwitchProfile } from "../config/index.ts";
+import { getLayerDefault, CONFIG_SCHEMA } from "../config/schema-loader.ts";
 import type { Message, ImageAttachment, MessageSource } from "../context/message.ts";
 import type { AgentRunResult, ForkSessionFn, ForkSessionResult, NewSessionFn, OutputSink, ReasoningSource } from "../agent.ts";
 import type { ModelConfig, ProviderDef } from "../config/providers.ts";
@@ -237,7 +238,9 @@ export class SessionManager {
         spawnLogPath: options.taskConfig.spawnLogPath ?? null,
         defaultModel: options.taskConfig.defaultModel ?? null,
         healthIntervalSecs: options.taskConfig.healthIntervalSecs,
-        healthCheckTimeoutSecs: options.taskConfig.healthCheckTimeoutSecs,
+        healthCheckTimeoutSecs:
+          options.taskConfig.healthCheckTimeoutSecs ??
+          (getLayerDefault(CONFIG_SCHEMA.healthCheckTimeout) as number),
         healthContextLimit: options.taskConfig.healthContextLimit,
         profilesPath: options.taskConfig.profilesPath,
         profileManager: options.profileManager,
@@ -627,7 +630,11 @@ export class SessionManager {
   }
 }
 
-export function buildTaskConfigOptions(resolved: ResolvedConfig): SessionManagerOptions["taskConfig"] & Omit<TaskManagerRequiredOptions, "buildAgent"> {
+export function buildTaskConfigOptions(
+  resolved: ResolvedConfig,
+): SessionManagerOptions["taskConfig"] & Omit<TaskManagerRequiredOptions, "buildAgent"> & {
+  healthCheckTimeoutSecs: number;
+} {
   return {
     maxIterations: resolved.maxIterations,
     taskProfile: resolved.taskProfile || "task-default",
@@ -636,7 +643,8 @@ export function buildTaskConfigOptions(resolved: ResolvedConfig): SessionManager
     spawnLogPath: resolved.taskSpawnsPath,
     defaultModel: resolved.model ?? null,
     healthIntervalSecs: resolved.providerHealthCheckIntervalSecs,
-    healthCheckTimeoutSecs: resolved.healthCheckTimeout,
+    healthCheckTimeoutSecs:
+      resolved.healthCheckTimeout ?? (getLayerDefault(CONFIG_SCHEMA.healthCheckTimeout) as number),
     healthContextLimit: resolved.contextLimit,
     profilesPath: resolved.profilesPath,
   }

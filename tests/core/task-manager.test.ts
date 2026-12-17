@@ -61,7 +61,7 @@ describe("TaskHandle", () => {
 
 describe("TaskManager", () => {
   function createManager(options = {}) {
-    return new TaskManager({
+    return new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () => ({} as any),
       modelRegistry: {} as any,
       config: {} as any,
@@ -96,7 +96,7 @@ describe("TaskManager", () => {
     }
 
     function managerFor(agent: Record<string, unknown>) {
-      return new TaskManager({
+      return new TaskManager({ healthCheckTimeoutSecs: 5,
         buildAgent: async () => agent as any,
         modelRegistry: {} as any,
         config: {} as any,
@@ -183,7 +183,7 @@ describe("TaskManager", () => {
     }
 
     function managerFor(agent: Record<string, unknown>) {
-      return new TaskManager({
+      return new TaskManager({ healthCheckTimeoutSecs: 5,
         buildAgent: async () => agent as any,
         modelRegistry: {} as any,
         config: {} as any,
@@ -254,7 +254,7 @@ describe("TaskManager", () => {
       });
       const { agent, toolRegistry } = createFixture({ mockLLM, sink: null });
       toolRegistry.register("hold", hold);
-      manager = new TaskManager({
+      manager = new TaskManager({ healthCheckTimeoutSecs: 5,
         buildAgent: async () => agent as any,
         modelRegistry: {} as any,
         config: {} as any,
@@ -305,7 +305,7 @@ describe("TaskManager", () => {
         notifyCompletion: () => {},
       } as any);
 
-      const manager = new TaskManager({
+      const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
         buildAgent,
         modelRegistry: { default: "test-model" } as any,
         config: { profilesPath: "./config/profiles" } as any,
@@ -326,7 +326,7 @@ describe("TaskManager", () => {
         notifyCompletion: () => {},
       } as any);
 
-      const manager = new TaskManager({
+      const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
         buildAgent,
         modelRegistry: { default: "test-model" } as any,
         config: {} as any,
@@ -360,7 +360,7 @@ describe("TaskManager", () => {
         } as any;
       };
 
-      const manager = new TaskManager({
+      const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
         buildAgent,
         modelRegistry: { default: "test-model" } as any,
         config: {} as any,
@@ -398,7 +398,7 @@ describe("TaskManager", () => {
         } as any;
       };
 
-      const manager = new TaskManager({
+      const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
         buildAgent,
         modelRegistry: { default: "test-model" } as any,
         config: {} as any,
@@ -434,7 +434,7 @@ describe("TaskManager", () => {
         notifyCompletion: () => {},
       } as any);
 
-      const manager = new TaskManager({
+      const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
         buildAgent,
         modelRegistry: { default: "test-model" } as any,
         config: {} as any,
@@ -460,7 +460,7 @@ describe("TaskManager", () => {
         } as any;
       };
 
-      const manager = new TaskManager({
+      const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
         buildAgent,
         modelRegistry: { default: "default-model" } as any,
         config: { profilesPath: "./config/profiles" } as any,
@@ -482,7 +482,7 @@ describe("TaskManager", () => {
         return { context: [], run: async () => "result", notifyCompletion: () => {} } as any;
       };
 
-      const manager = new TaskManager({
+      const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
         buildAgent,
         modelRegistry: { default: "default-model" } as any,
         config: { profilesPath: "./config/profiles" } as any,
@@ -517,7 +517,7 @@ describe("TaskManager", () => {
         notifyCompletion: () => {},
       } as any);
 
-      const manager = new TaskManager({
+      const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
         buildAgent,
         modelRegistry: { default: "test-model" } as any,
         config: { profilesPath: "./config/profiles", customKey: "customValue" } as any,
@@ -572,7 +572,7 @@ describe("TaskManager", () => {
       let arrived = 0;
       let bothHere!: () => void;
       const gate = new Promise<void>((res) => (bothHere = res));
-      const manager = new TaskManager({
+      const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
         profileManager: { getProfile: () => null } as never,
         buildAgent: async () => ({
           run: async () => {
@@ -897,7 +897,7 @@ describe("TaskManager", () => {
         };
       };
 
-      const manager = new TaskManager({
+      const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
         buildAgent: buildAgent as any,
         modelRegistry: { default: "test-model" } as any,
         config: { profilesPath: "./config/profiles" } as any,
@@ -970,7 +970,7 @@ describe("TaskManager", () => {
         };
       };
 
-      const manager = new TaskManager({
+      const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
         buildAgent: buildAgent as any,
         modelRegistry: { default: "test-model" } as any,
         config: { profilesPath: "./config/profiles" } as any,
@@ -997,7 +997,7 @@ describe("TaskManager", () => {
 
 describe("task registry release", () => {
   function makeManager(buildAgent: (config: Record<string, unknown>) => Promise<any>) {
-    return new TaskManager({
+    return new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: buildAgent as any,
       modelRegistry: { default: "test-model" } as any,
       config: { profilesPath: "./config/profiles" } as any,
@@ -1132,7 +1132,7 @@ describe("provider lanes (capacity lite)", () => {
   ) {
     const runs: Array<{ model: string; release: () => void }> = [];
     let builds = 0;
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async (cfg) => {
         builds++;
         if (opts.failBuild?.()) throw new Error("boom");
@@ -1355,7 +1355,7 @@ describe("pinned spawn (resolver integration)", () => {
 
   function makeResolvedManager(over: Record<string, unknown> = {}) {
     const built: Array<Record<string, unknown>> = [];
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async (cfg) => {
         built.push(cfg);
         // Run hangs forever; tests interrupt tasks explicitly.
@@ -1466,7 +1466,7 @@ describe("pinned spawn (resolver integration)", () => {
 
   it("worker_model with no catalog at all stays an unvalidated passthrough (bare baseUrl setups)", async () => {
     const built: Array<Record<string, unknown>> = [];
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async (cfg) => {
         built.push(cfg);
         return { run: () => new Promise<void>(() => {}), notifyCompletion: () => {} } as never;
@@ -1537,7 +1537,7 @@ describe("parked tasks & completion promise (workflow engine seam)", () => {
   }
 
   it("done resolves with final status and result (non-parked)", async () => {
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () => makeTurnAgent([async () => ({ type: "completion", content: "all done" })]).agent as any,
       modelRegistry: {} as any,
       config: {} as any,
@@ -1549,7 +1549,7 @@ describe("parked tasks & completion promise (workflow engine seam)", () => {
   });
 
   it("interruptTask settles done for queued and running tasks", async () => {
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () => {
         const agent: any = { notifyCompletion: () => {} };
         agent.run = () =>
@@ -1576,7 +1576,7 @@ describe("parked tasks & completion promise (workflow engine seam)", () => {
   });
 
   it("build failure settles done as FAILED", async () => {
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () => {
         throw new Error("no profile");
       },
@@ -1593,7 +1593,7 @@ describe("parked tasks & completion promise (workflow engine seam)", () => {
 
   it("build failure fires onTurn failed for a parked task (engine gate cannot hang)", async () => {
     const gate = parkedOnTurn();
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () => {
         throw new Error("no profile");
       },
@@ -1612,7 +1612,7 @@ describe("parked tasks & completion promise (workflow engine seam)", () => {
     const gate = parkedOnTurn();
     let releaseT1!: () => void;
     let builds = 0;
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () => {
         builds++;
         if (builds === 1) {
@@ -1648,7 +1648,7 @@ describe("parked tasks & completion promise (workflow engine seam)", () => {
 
   it("interrupting a parked-idle task delivers exactly one synthesized cancelled onTurn", async () => {
     const gate = parkedOnTurn();
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () =>
         makeTurnAgent([async () => ({ type: "completion", content: "out" })]).agent as any,
       modelRegistry: {} as any,
@@ -1670,7 +1670,7 @@ describe("parked tasks & completion promise (workflow engine seam)", () => {
     const gate = parkedOnTurn();
     let releaseT2!: () => void;
     let builds = 0;
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () => {
         builds++;
         if (builds === 1) {
@@ -1728,7 +1728,7 @@ describe("parked tasks & completion promise (workflow engine seam)", () => {
       turnResults.push(`${id}:${(t as { result?: string }).result ?? "?"}`);
       gate.onTurn(t);
     };
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () => {
         builds++;
         if (builds <= 2) {
@@ -1809,7 +1809,7 @@ describe("parked tasks & completion promise (workflow engine seam)", () => {
       async () => ({ type: "completion", content: "v2" }),
     ]);
     const gate = parkedOnTurn();
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () => scripted.agent as any,
       modelRegistry: {} as any,
       config: {} as any,
@@ -1829,7 +1829,7 @@ describe("parked tasks & completion promise (workflow engine seam)", () => {
   it("interruptTask terminates a parked-idle task and settles done", async () => {
     const gate = parkedOnTurn();
     let builds = 0;
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () => {
         builds++;
         if (builds === 1) return makeTurnAgent([async () => ({ type: "completion", content: "out" })]).agent as any;
@@ -1864,7 +1864,7 @@ describe("parked tasks & completion promise (workflow engine seam)", () => {
   it("completeTask during an in-flight turn releases after the turn ends", async () => {
     let release!: () => void;
     const gate = parkedOnTurn();
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () =>
         ({
           run: () => new Promise((resolve) => { release = () => resolve({ type: "completion", content: "late" }); }),
@@ -1887,7 +1887,7 @@ describe("parked tasks & completion promise (workflow engine seam)", () => {
 
   it("a failing turn ends a parked task as FAILED and fires onTurn", async () => {
     const gate = parkedOnTurn();
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () =>
         ({
           run: async () => {
@@ -1908,7 +1908,7 @@ describe("parked tasks & completion promise (workflow engine seam)", () => {
 
   it("taskTurn throws for unparked, terminal or busy tasks", async () => {
     let release!: () => void;
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () =>
         ({
           run: () => new Promise((resolve) => { release = () => resolve({ type: "completion", content: "x" }); }),
@@ -1935,7 +1935,7 @@ describe("parked tasks & completion promise (workflow engine seam)", () => {
     const added: unknown[] = [];
     const sessionManager = { getAgent: () => ({ addMessage: (m: unknown) => added.push(m) }) as any };
     const mk = () =>
-      new TaskManager({
+      new TaskManager({ healthCheckTimeoutSecs: 5,
         // Mirrors the real Agent: notifyCompletion delegates to sink.onTaskComplete.
         buildAgent: async (cfg) => {
           const scripted = makeTurnAgent([async () => ({ type: "completion", content: "r" })]);
@@ -1967,7 +1967,7 @@ describe("parked tasks & completion promise (workflow engine seam)", () => {
     let release!: () => void;
     const steered: string[] = [];
     const gate = parkedOnTurn();
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () =>
         ({
           run: () => new Promise((resolve) => { release = () => resolve({ type: "completion", content: "x" }); }),
@@ -2016,7 +2016,7 @@ describe("placement fanout (cross-provider)", () => {
   // delegate twice with no model given, expect both nodes used.
   function makeFanoutManager(over: Record<string, unknown> = {}) {
     const built: Array<Record<string, unknown>> = [];
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async (cfg) => {
         built.push(cfg);
         const agent = {
@@ -2371,7 +2371,7 @@ describe("provider-health placement filtering", () => {
     over: { runError?: () => Error; runOk?: boolean; built?: Array<Record<string, unknown>> } = {},
   ) {
     const built = over.built ?? [];
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async (cfg) => {
         built.push(cfg);
         const agent = {
@@ -2487,7 +2487,7 @@ describe("provider-health placement filtering", () => {
     // connection-level chat failure, and filter the dead provider out of the
     // next placement.
     const built: Array<Record<string, unknown>> = [];
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async (cfg) => {
         built.push(cfg);
         const agent = {
@@ -2668,7 +2668,7 @@ describe("provider-health placement filtering", () => {
       onRecover: () => managerRef?.retryQueued(),
     });
     const mk = () => {
-      const manager = new TaskManager({
+      const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
         buildAgent: async () => {
           const agent = {
             abortSignal: null as AbortSignal | null,
@@ -2756,6 +2756,7 @@ describe("cross-process lane ledger (two TaskManagers, one lanesDir)", () => {
       config: {} as any,
       maxIterations: 10,
       taskProfile: "default",
+      healthCheckTimeoutSecs: 5,
       lanesPerProvider: 1,
       lanesDir,
       lanesRetryMs: 25,
@@ -2796,6 +2797,7 @@ describe("cross-process lane ledger (two TaskManagers, one lanesDir)", () => {
       config: {} as any,
       maxIterations: 10,
       taskProfile: "default",
+      healthCheckTimeoutSecs: 5,
       lanesPerProvider: 1,
       lanesDir,
       lanesRetryMs: 20,
@@ -2844,6 +2846,7 @@ describe("cross-process lane ledger (two TaskManagers, one lanesDir)", () => {
       config: {} as any,
       maxIterations: 10,
       taskProfile: "default",
+      healthCheckTimeoutSecs: 5,
       lanesPerProvider: 1,
       lanesDir,
       lanesRetryMs: 25,
@@ -2909,7 +2912,7 @@ describe("task questions (lane handoff + manager wake)", () => {
   }
 
   function makeManager(agent: Record<string, unknown>, opts: Record<string, unknown> = {}) {
-    return new TaskManager({
+    return new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () => agent as never,
       modelRegistry: { "n1/qwen": { name: "n1/qwen" }, default: "n1/qwen" } as never,
       config: {} as never,
@@ -3100,7 +3103,7 @@ describe("releaseQuestionsForManager + the questionPending badge (B2)", () => {
   }
 
   function makeManager(buildAgent: () => Promise<never>, extra: Record<string, unknown> = {}) {
-    return new TaskManager({
+    return new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () => buildAgent(),
       modelRegistry: { "n1/qwen": { name: "n1/qwen" }, default: "n1/qwen" } as never,
       config: {} as never,
@@ -3279,7 +3282,7 @@ describe("accumulated active-turn time (TaskInfo.activeMs)", () => {
     let releaseSlow!: () => void;
     let builds = 0;
     const gate = turnGate();
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () => {
         builds++;
         if (builds === 1) {
@@ -3345,7 +3348,7 @@ describe("accumulated active-turn time (TaskInfo.activeMs)", () => {
   });
 
   it("banks the partial turn when a running task is interrupted", async () => {
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () => {
         const agent: any = { notifyCompletion: () => {} };
         agent.run = () =>
@@ -3378,7 +3381,7 @@ describe("terminal-record eviction (improvement #6)", () => {
     ({ run: async () => ({ type: "completion", content: "done" }), notifyCompletion: () => {} }) as any;
 
   function managerWith(buildAgent: () => any) {
-    return new TaskManager({
+    return new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () => buildAgent(),
       modelRegistry: {} as any,
       config: {} as any,
@@ -3478,7 +3481,7 @@ describe("onWorkerSessionStarted (B1 worker-row birth seam)", () => {
       };
       return agentRef as never;
     };
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent,
       modelRegistry: {} as never,
       config: {} as never,
@@ -3517,7 +3520,7 @@ describe("onWorkerSessionStarted (B1 worker-row birth seam)", () => {
 
   it("reports a session-less (engine-style) spawn with managerSid null", async () => {
     const infos: WorkerSessionStartedInfo[] = [];
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () =>
         ({
           sessionId: "worker-seam-null",
@@ -3550,7 +3553,7 @@ describe("onWorkerSessionStarted (B1 worker-row birth seam)", () => {
     initializeLogger({ hooks, minLevel: "error", target: "none" });
     try {
       let seamCalls = 0;
-      const manager = new TaskManager({
+      const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
         buildAgent: async () =>
           ({
             sessionId: "worker-seam-boom",

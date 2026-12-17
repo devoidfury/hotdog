@@ -175,7 +175,7 @@ export class TaskManager {
               apiKey: options.config.apiKey,
             },
             intervalMs: (options.healthIntervalSecs ?? 0) * 1000,
-            timeoutMs: (options.healthCheckTimeoutSecs ?? 5) * 1000,
+            timeoutMs: options.healthCheckTimeoutSecs * 1000,
             modelRegistry,
             contextLimit: options.healthContextLimit,
             onRecover: () => this.#scheduler.retryQueued(),

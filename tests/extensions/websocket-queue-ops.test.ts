@@ -180,7 +180,7 @@ describe("queue ops on a worker session", () => {
         return true;
       },
     };
-    const tm = new TaskManager({
+    const tm = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () => agent as any,
       modelRegistry: {} as any,
       config: {} as any,

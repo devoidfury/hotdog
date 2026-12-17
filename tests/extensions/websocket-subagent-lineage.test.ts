@@ -179,7 +179,7 @@ describe("sendTaskSnapshot: rebuilt lineage on the live row", () => {
           .join("\n") + "\n",
       );
       // A fresh lifetime over the old sidecar (all recorded pids dead).
-      const tm = new TaskManager({
+      const tm = new TaskManager({ healthCheckTimeoutSecs: 5,
         buildAgent: async () => ({ sessionId: "w", run: async () => undefined, notifyCompletion: () => {} }) as never,
         modelRegistry: {},
         config: {},
@@ -232,7 +232,7 @@ describe("sendTaskSnapshot: rebuilt lineage on the live row", () => {
         run: () => new Promise<never>(() => {}), // hang until interrupted
         notifyCompletion: () => {},
       };
-      const tm = new TaskManager({
+      const tm = new TaskManager({ healthCheckTimeoutSecs: 5,
         buildAgent: async () => agent as never,
         modelRegistry: {},
         config: {},
@@ -284,7 +284,7 @@ describe("sendTaskSnapshot: rebuilt lineage on the live row", () => {
           .map((l) => JSON.stringify(l))
           .join("\n") + "\n",
       );
-      const tm = new TaskManager({
+      const tm = new TaskManager({ healthCheckTimeoutSecs: 5,
         buildAgent: async () => ({ sessionId: "w", run: async () => undefined, notifyCompletion: () => {} }) as never,
         modelRegistry: {},
         config: {},
@@ -383,7 +383,7 @@ describe("coldLogsPayload: cold-row lineage", () => {
   });
 
   function manager(): TaskManager {
-    return new TaskManager({
+    return new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () => ({ sessionId: "w", run: async () => undefined, notifyCompletion: () => {} }) as never,
       modelRegistry: {},
       config: {},
@@ -453,7 +453,7 @@ describe("coldLogsPayload: cold-row lineage", () => {
       writeFileSync(path, lines.join("\n") + "\n");
       const registry = new SessionRegistry({ buildAgent: async () => makeWsMockAgent({}) });
       registry.setTaskManager(
-        new TaskManager({
+        new TaskManager({ healthCheckTimeoutSecs: 5,
           buildAgent: async () => ({ sessionId: "w", run: async () => undefined, notifyCompletion: () => {} }) as never,
           modelRegistry: {},
           config: {},

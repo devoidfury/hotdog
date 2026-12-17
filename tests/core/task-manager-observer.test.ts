@@ -12,7 +12,7 @@ function makeManager(
   observer: (ev: TaskObserverEvent) => void,
   extra: { runImpl?: (sink: Sink) => Promise<unknown> } = {},
 ) {
-  const manager = new TaskManager({
+  const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
     buildAgent: async (cfg: Record<string, unknown>) => {
       const sink = cfg.sink as Sink;
       return {

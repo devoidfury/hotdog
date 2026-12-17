@@ -181,7 +181,7 @@ describe("TaskManager.lineageTasks", () => {
       run: async () => ({ type: "completion", content: "all done" }),
       notifyCompletion: () => {},
     };
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () => agent as never,
       modelRegistry: {},
       config: {},

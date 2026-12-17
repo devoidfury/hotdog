@@ -83,7 +83,7 @@ function spawnLine(over: Record<string, unknown>): Record<string, unknown> {
 }
 
 function manager(path: string | null): TaskManager {
-  return new TaskManager({
+  return new TaskManager({ healthCheckTimeoutSecs: 5,
     buildAgent: async () => ({ sessionId: "w", run: async () => undefined, notifyCompletion: () => {} }) as never,
     modelRegistry: {},
     config: {},
@@ -388,7 +388,7 @@ describe("coldLogsPayload: current-process spawn (the boot-cache gap)", () => {
     // ONE TaskManager for the whole lifetime (as on the real server): the
     // worker agent owns the log key vis2-worker (the agent-factory mints
     // it; the mock stands in with the same id).
-    const tm = new TaskManager({
+    const tm = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () =>
         ({
           sessionId: "vis2-worker",

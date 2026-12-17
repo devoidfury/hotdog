@@ -88,7 +88,7 @@ function makeFake(
   let builds = 0;
   let active = 0;
   let maxActive = 0;
-  const manager = new TaskManager({
+  const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
     // Sync profile resolution: without it every spawn awaits a real
     // `readFile` in #planForSpawn, and out-of-order fs completions can flip
     // the initial lane order (the "warm retry killed" test deadlocks if a

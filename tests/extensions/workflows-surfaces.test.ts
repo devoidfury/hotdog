@@ -73,7 +73,7 @@ async function settle(fn: () => boolean, what: string, timeoutMs = 3000): Promis
 
 function makeFakeAgents(opts: { slow?: boolean; slowMs?: number } = {}) {
   let builds = 0;
-  const tasks = new TaskManager({
+  const tasks = new TaskManager({ healthCheckTimeoutSecs: 5,
     buildAgent: async () => {
       builds++;
       return {
@@ -297,7 +297,7 @@ describe("cli: run", () => {
     writeFileSync(file, "version: 1\nname: Bad!\nnodes: []\n");
     const r = await runWorkflowCommand(["run", file], {
       runsRoot: root,
-      runHost: () => ({ tasks: new TaskManager({ buildAgent: async () => ({} as never), modelRegistry: {}, config: {}, maxIterations: 1, taskProfile: "default" }) }),
+      runHost: () => ({ tasks: new TaskManager({ healthCheckTimeoutSecs: 5, buildAgent: async () => ({} as never), modelRegistry: {}, config: {}, maxIterations: 1, taskProfile: "default" }) }),
     });
     expect(r.code).toBe(1);
     expect(r.err.join("\n")).toContain("invalid workflow");
@@ -311,7 +311,7 @@ describe("cli: run", () => {
     writeFileSync(file, WORKFLOW_TEXT);
     const r = await runWorkflowCommand(["run", file, "--id", "r-clash"], {
       runsRoot: root,
-      runHost: () => ({ tasks: new TaskManager({ buildAgent: async () => ({} as never), modelRegistry: {}, config: {}, maxIterations: 1, taskProfile: "default" }) }),
+      runHost: () => ({ tasks: new TaskManager({ healthCheckTimeoutSecs: 5, buildAgent: async () => ({} as never), modelRegistry: {}, config: {}, maxIterations: 1, taskProfile: "default" }) }),
     });
     expect(r.code).toBe(1);
     expect(r.err.join("\n")).toContain("run r-clash failed");
@@ -688,7 +688,7 @@ nodes:
       WORKFLOW_TEXT.replace("cli run smoke", "resume me"),
     );
     let bFails = true;
-    const tasks = new TaskManager({
+    const tasks = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () => ({
         run: async (input: string | Array<Record<string, unknown>>) => {
           const prompt = contentToText(input);

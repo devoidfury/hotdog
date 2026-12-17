@@ -120,7 +120,7 @@ function makeFixture(
   let runCalls = 0;
   const hooks: Record<string, Array<(d: unknown) => unknown>> = {};
   const added: Array<{ sid: string; msg: unknown }> = [];
-  const tm = new TaskManager({
+  const tm = new TaskManager({ healthCheckTimeoutSecs: 5,
     buildAgent: async () => ({ sessionId: "w", run: async () => undefined, notifyCompletion: () => {} }) as never,
     modelRegistry: {},
     config: {},

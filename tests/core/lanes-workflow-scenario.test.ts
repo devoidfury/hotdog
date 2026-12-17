@@ -69,7 +69,7 @@ describe("manager + workflow lane scenario (2 providers, cap 1)", () => {
     const turns = new Set<WorkerTurn>();
     const doneTurns: WorkerTurn[] = [];
 
-    const tasks = new TaskManager({
+    const tasks = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async (config: Record<string, unknown>) => {
         const model = String(config.model ?? "");
         const agent: any = {

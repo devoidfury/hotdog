@@ -134,7 +134,7 @@ const twoGraph = (): Workflow => {
 /** Scripted fake workers: write the node's output + pass verdict (engine prompts carry the run dir). */
 function makeFake(): { tasks: TaskManager; turns: Record<string, number> } {
   const turns: Record<string, number> = {};
-  const tasks = new TaskManager({
+  const tasks = new TaskManager({ healthCheckTimeoutSecs: 5,
     buildAgent: async () => {
       return {
         run: async (input: string | Array<Record<string, unknown>>) => {

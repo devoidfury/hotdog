@@ -92,7 +92,7 @@ function graph(): Workflow {
  */
 function makeTasks(runDir: string): TaskManager {
   const turns: Record<string, number> = {};
-  return new TaskManager({
+  return new TaskManager({ healthCheckTimeoutSecs: 5,
     buildAgent: async () => ({
       run: async (input: string | Array<Record<string, unknown>>) => {
         const prompt = contentToText(input);

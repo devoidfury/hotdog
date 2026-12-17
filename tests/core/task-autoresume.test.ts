@@ -139,7 +139,7 @@ function busDouble(): BusDouble {
 }
 
 function managerFor(seen: Array<unknown>, buses: Map<string, BusDouble>, gate?: Promise<void>) {
-  return new TaskManager({
+  return new TaskManager({ healthCheckTimeoutSecs: 5,
     buildAgent: async (config) => workerAgent(seen, gate)(config) as never,
     modelRegistry: {},
     config: {},
@@ -294,7 +294,7 @@ describe("resume delivery buffering", () => {
     // session has no bus is dropped -- never appended to some other agent's
     // context, and never buffered (only resumes buffer).
     const messages: unknown[] = [];
-    const manager = new TaskManager({
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async (config) => workerAgent([])(config) as never,
       modelRegistry: {},
       config: {},

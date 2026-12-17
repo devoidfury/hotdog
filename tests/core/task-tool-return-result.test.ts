@@ -56,7 +56,7 @@ function stoppingWorker(stopTool: MockTool, delivered: (r: string) => void) {
 }
 
 function managerFor(agent: Record<string, unknown>) {
-  return new TaskManager({
+  return new TaskManager({ healthCheckTimeoutSecs: 5,
     buildAgent: async () => agent as any,
     modelRegistry: {} as any,
     config: {} as any,

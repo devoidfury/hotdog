@@ -343,7 +343,7 @@ export interface TaskManagerOptions {
   /** Sweep interval in seconds (resolved providerHealthCheckIntervalSecs). */
   healthIntervalSecs?: number;
   /** Probe timeout in seconds (resolved healthCheckTimeout). */
-  healthCheckTimeoutSecs?: number;
+  healthCheckTimeoutSecs: number;
   /**
    * Resolved contextLimit (default 128000): the fallback for catalog-piggyback entries.
    * Must be the resolved value, not config.contextLimit; a sweep must give a context-less remote model the same limit the boot registry did.

@@ -394,7 +394,7 @@ nodes:
 `;
 
   function makeManager(captured: Array<Record<string, unknown>>, dir: string): TaskManager {
-    return new TaskManager({
+    return new TaskManager({ healthCheckTimeoutSecs: 5,
       profileManager: { getProfile: () => null } as never,
       buildAgent: async (config: Record<string, unknown>) => {
         captured.push(config);

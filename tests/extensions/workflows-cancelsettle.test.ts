@@ -66,7 +66,7 @@ type WorkerSpec = (ctx: WorkerCtx) => Promise<unknown> | unknown;
 function makeFake(dir: string, spec: Record<string, WorkerSpec>) {
   const turns: Record<string, number> = {};
   let builds = 0;
-  const manager = new TaskManager({
+  const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
     profileManager: { getProfile: () => null } as never,
     buildAgent: async () => {
       builds++;

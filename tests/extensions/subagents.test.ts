@@ -70,7 +70,7 @@ describe("DelegateTaskTool", () => {
   it("rejects an unknown worker_model at the tool boundary and creates no task", async () => {
     // Real TaskManager, catalog with one entry: a bogus pin must fail fast
     // at dispatch, not surface later as a gateway 404 from the worker.
-    const tm = new TaskManager({
+    const tm = new TaskManager({ healthCheckTimeoutSecs: 5,
       buildAgent: async () => {
         throw new Error("buildAgent must not run for a rejected delegation");
       },

@@ -808,22 +808,23 @@
 
 /* Shell: the command word is the structure you scan (green), operators are
    scaffolding, muted so they never compete with keywords. */
-.tok-command { color: var(--success); }
-.tok-operator, .tk-operator { color: var(--text-muted); }
+.tok-command { color: var(--syn-command); }
+.tok-operator, .tk-operator { color: var(--syn-operator); }
 
 /* YAML: one hue family per reading -- keys accent (the structure you scan),
-   strings warm, scalar literals (number/boolean/null) one cool family,
+   strings the lifted green (hotdog's amber sat on the accent's shoulder),
+   scalar literals (number/boolean/null) one cool family,
    comments muted italic, anchor/alias/tag the reference hue, doc markers
    loud (they divide the file). Shell keeps tok-command. */
-.tok-key { color: var(--accent); }
-.tok-string, .tk-string { color: var(--warning); }
-.tok-comment, .tk-comment { color: var(--text-muted); font-style: italic; }
+.tok-key { color: var(--syn-key); }
+.tok-string, .tk-string { color: var(--syn-string); }
+.tok-comment, .tk-comment { color: var(--syn-comment); font-style: italic; }
 .tok-number, .tok-boolean, .tok-null,
-.tk-number, .tk-boolean, .tk-null { color: var(--diff-info-ink); }
-.tok-anchor, .tk-anchor { color: var(--success); }
-.tok-alias, .tk-alias { color: var(--success); }
-.tok-tag, .tk-tag { color: var(--error); }
-.tok-marker, .tk-marker { color: var(--text-primary); font-weight: 600; }
+.tk-number, .tk-boolean, .tk-null { color: var(--syn-number); }
+.tok-anchor, .tk-anchor { color: var(--syn-anchor); }
+.tok-alias, .tk-alias { color: var(--syn-alias); }
+.tok-tag, .tk-tag { color: var(--syn-tag); }
+.tok-marker, .tk-marker { color: var(--syn-marker); font-weight: 600; }
 
 /* JSON shares the yaml families (same reading, same hues); operators are
    the structural scaffolding. */
@@ -831,20 +832,20 @@
 /* CSS: selectors and declarations' properties take the accent (the
    scannable structure, like yaml keys); values secondary; literals shared;
    custom properties the reference hue; at-rules loud (like doc markers). */
-.tok-selector { color: var(--accent); }
-.tok-property { color: var(--accent); }
-.tok-value, .tk-value { color: var(--text-secondary); }
-.tok-color, .tk-color { color: var(--success); }
-.tok-variable, .tk-variable { color: var(--success); }
-.tok-atrule, .tk-atrule { color: var(--text-primary); font-weight: 600; }
+.tok-selector { color: var(--syn-selector); }
+.tok-property { color: var(--syn-property); }
+.tok-value, .tk-value { color: var(--syn-value); }
+.tok-color, .tk-color { color: var(--syn-color); }
+.tok-variable, .tk-variable { color: var(--syn-variable); }
+.tok-atrule, .tk-atrule { color: var(--syn-atrule); font-weight: 600; }
 
 /* HTML: tag names ("name", not the yaml tag class) carry the accent as the
    structure; attributes secondary (present on almost every tag, one notch
    down); doctype loud; entities the reference hue. */
-.tok-name { color: var(--accent); }
-.tok-attribute, .tk-attribute { color: var(--text-secondary); }
-.tok-entity, .tk-entity { color: var(--success); }
-.tok-doctype, .tk-doctype { color: var(--text-primary); font-weight: 600; }
+.tok-name { color: var(--syn-name); }
+.tok-attribute, .tk-attribute { color: var(--syn-attribute); }
+.tok-entity, .tk-entity { color: var(--syn-entity); }
+.tok-doctype, .tk-doctype { color: var(--syn-doctype); font-weight: 600; }
 
 /* JavaScript/TypeScript (shared vocabulary AND scanner; jsx/tsx ride these).
    Keywords accent (control flow); types secondary, one notch down; call/
@@ -852,27 +853,27 @@
    warm family (string-shaped); decorators the reference hue, bolder.
    Strings, comments, numbers, bools/null and object keys reuse the shared
    families. */
-.tok-keyword { color: var(--accent); }
-.tok-type, .tk-type { color: var(--text-secondary); }
-.tok-fn, .tk-fn { color: var(--success); }
-.tok-template, .tk-template { color: var(--warning); }
-.tok-regexp, .tk-regexp { color: var(--warning); font-style: italic; }
-.tok-decorator, .tk-decorator { color: var(--success); font-weight: 600; }
+.tok-keyword { color: var(--syn-keyword); }
+.tok-type, .tk-type { color: var(--syn-type); }
+.tok-fn, .tk-fn { color: var(--syn-fn); }
+.tok-template, .tk-template { color: var(--syn-template); }
+.tok-regexp, .tk-regexp { color: var(--syn-regexp); font-style: italic; }
+.tok-decorator, .tk-decorator { color: var(--syn-decorator); font-weight: 600; }
 
 /* Markdown: delimiters -- fences AND frontmatter rules -- recede like the
    terminal's md_fence (frontmatter itself is the yaml class set). Headings
    accent bold, strong bold only, inline code warm, fenced lines the wash. */
-.tok-heading, .tk-heading { color: var(--accent); font-weight: 600; }
-.tok-fence, .tk-fence { color: var(--text-muted); }
-.tok-code_block, .tk-code_block { color: var(--text-secondary); }
+.tok-heading, .tk-heading { color: var(--syn-heading); font-weight: 600; }
+.tok-fence, .tk-fence { color: var(--syn-fence); }
+.tok-code_block, .tk-code_block { color: var(--syn-code_block); }
 .tok-strong, .tk-strong { font-weight: 600; }
-.tok-code, .tk-code { color: var(--warning); }
+.tok-code, .tk-code { color: var(--syn-code); }
 
 /* TOML/INI (one shared scanner, two dialects): section headers are the loud
    dividers (like yaml doc markers and css at-rules); the rest reuses the
    shared families -- dotted keys accent, strings warm, numbers/booleans
    scalar literals (TOML datetimes ride number), comments muted italic. */
-.tok-section, .tk-section { color: var(--text-primary); font-weight: 600; }
+.tok-section, .tk-section { color: var(--syn-section); font-weight: 600; }
 
 /* XML rides the HTML class set above (one scanner, two dialect configs);
    processing instructions ride doctype (loud, the file's declarations) and
@@ -886,7 +887,7 @@
    matching readings). One new class: preproc -- the line-leading #
    directives (#include, #define, #ifdef) are the file's loud declarations,
    the divider family again. */
-.tok-preproc, .tk-preproc { color: var(--text-primary); font-weight: 600; }
+.tok-preproc, .tk-preproc { color: var(--syn-preproc); font-weight: 600; }
 
 /* Dockerfile reuses the classes above: instruction words keyword, comments
    muted italic, quoted args warm, $VAR the variable hue; RUN shell bodies

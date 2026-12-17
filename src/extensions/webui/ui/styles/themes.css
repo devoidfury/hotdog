@@ -3,12 +3,14 @@
    1. one `:root[data-theme="<id>"]` block here defining the per-theme color
       set (--bg-canvas/surface-1..4/hover/active, --text-primary/secondary/
       muted, --accent + accent-ink + hover/active/soft/glow, --border/
-      --border-strong, --success/--warning/--error) and nothing else:
-      unlisted tokens fall back to the bare :root; the status -soft washes,
-      --border-focus/--shadow-glow follow their base var, never restate it;
+      --border-strong, --success/--warning/--error), plus the resolved
+      --syn-* syntax set (the highlighters read those, never the palette
+      tokens, so a palette can retune syntax on its own): unlisted tokens
+      fall back to the bare :root; the status -soft washes, --border-focus/
+      --shadow-glow follow their base var, never restate it;
    2. one {id, label, colors} entry in THEME_REGISTRY in ui/theme-pref.ts
       (first = default, rendered from the bare :root with NO attribute),
-      whose `colors` mirror the block's 17 editable tokens VERBATIM -- the
+      whose `colors` mirror the block's editable tokens VERBATIM -- the
       theme editor's swatches render from the mirror, and the CSS-sync test
       in webui-theme-pref.test.ts fails if the two drift.
    CUSTOM themes (saved in the theme editor) never touch this file: they
@@ -56,6 +58,44 @@
     --success: #34d399;
     --warning: #fbbf24;
     --error: #f87171;
+
+    /* Syntax layer -- this block's resolved token values (the recipe's
+       'nothing else' clause grows one section: the highlighters read these,
+       never --accent/--warning/... directly). */
+    --syn-command: #34d399;
+    --syn-operator: #a9a9a9;
+    --syn-key: #7c5cff;
+    --syn-keyword: #7c5cff;
+    --syn-name: #7c5cff;
+    --syn-selector: #7c5cff;
+    --syn-property: #7c5cff;
+    --syn-string: #fbbf24;
+    --syn-comment: #a9a9a9;
+    --syn-number: #8aa8cf;
+    --syn-boolean: #8aa8cf;
+    --syn-null: #8aa8cf;
+    --syn-anchor: #34d399;
+    --syn-alias: #34d399;
+    --syn-tag: #f87171;
+    --syn-marker: #e8e8ed;
+    --syn-value: #9a9ab0;
+    --syn-color: #34d399;
+    --syn-variable: #34d399;
+    --syn-atrule: #e8e8ed;
+    --syn-attribute: #9a9ab0;
+    --syn-entity: #34d399;
+    --syn-doctype: #e8e8ed;
+    --syn-type: #9a9ab0;
+    --syn-fn: #34d399;
+    --syn-template: #fbbf24;
+    --syn-regexp: #fbbf24;
+    --syn-decorator: #34d399;
+    --syn-heading: #7c5cff;
+    --syn-fence: #a9a9a9;
+    --syn-code_block: #9a9ab0;
+    --syn-code: #fbbf24;
+    --syn-section: #e8e8ed;
+    --syn-preproc: #e8e8ed;
 }
 
 :root[data-theme="solarized-dark"] {
@@ -101,6 +141,44 @@
     --warning: #b58900;
     --error: #dc322f;
     --error-soft: rgba(220, 50, 47, 0.12);
+
+    /* Syntax layer -- this block's resolved token values (the recipe's
+       'nothing else' clause grows one section: the highlighters read these,
+       never --accent/--warning/... directly). */
+    --syn-command: #859900;
+    --syn-operator: #7b8f91;
+    --syn-key: #268bd2;
+    --syn-keyword: #268bd2;
+    --syn-name: #268bd2;
+    --syn-selector: #268bd2;
+    --syn-property: #268bd2;
+    --syn-string: #b58900;
+    --syn-comment: #7b8f91;
+    --syn-number: #8aa8cf;
+    --syn-boolean: #8aa8cf;
+    --syn-null: #8aa8cf;
+    --syn-anchor: #859900;
+    --syn-alias: #859900;
+    --syn-tag: #dc322f;
+    --syn-marker: #93a1a1;
+    --syn-value: #8b9d9e;
+    --syn-color: #859900;
+    --syn-variable: #859900;
+    --syn-atrule: #93a1a1;
+    --syn-attribute: #8b9d9e;
+    --syn-entity: #859900;
+    --syn-doctype: #93a1a1;
+    --syn-type: #8b9d9e;
+    --syn-fn: #859900;
+    --syn-template: #b58900;
+    --syn-regexp: #b58900;
+    --syn-decorator: #859900;
+    --syn-heading: #268bd2;
+    --syn-fence: #7b8f91;
+    --syn-code_block: #8b9d9e;
+    --syn-code: #b58900;
+    --syn-section: #93a1a1;
+    --syn-preproc: #93a1a1;
 }
 
 :root[data-theme="solarized-light"] {
@@ -146,6 +224,44 @@
     --warning: #b58900;
     --error: #dc322f;
     --error-soft: rgba(220, 50, 47, 0.12);
+
+    /* Syntax layer -- this block's resolved token values (the recipe's
+       'nothing else' clause grows one section: the highlighters read these,
+       never --accent/--warning/... directly). */
+    --syn-command: #26a269;
+    --syn-operator: #52666d;
+    --syn-key: #cb4b16;
+    --syn-keyword: #cb4b16;
+    --syn-name: #cb4b16;
+    --syn-selector: #cb4b16;
+    --syn-property: #cb4b16;
+    --syn-string: #b58900;
+    --syn-comment: #52666d;
+    --syn-number: #8aa8cf;
+    --syn-boolean: #8aa8cf;
+    --syn-null: #8aa8cf;
+    --syn-anchor: #26a269;
+    --syn-alias: #26a269;
+    --syn-tag: #dc322f;
+    --syn-marker: #073642;
+    --syn-value: #445a61;
+    --syn-color: #26a269;
+    --syn-variable: #26a269;
+    --syn-atrule: #073642;
+    --syn-attribute: #445a61;
+    --syn-entity: #26a269;
+    --syn-doctype: #073642;
+    --syn-type: #445a61;
+    --syn-fn: #26a269;
+    --syn-template: #b58900;
+    --syn-regexp: #b58900;
+    --syn-decorator: #26a269;
+    --syn-heading: #cb4b16;
+    --syn-fence: #52666d;
+    --syn-code_block: #445a61;
+    --syn-code: #b58900;
+    --syn-section: #073642;
+    --syn-preproc: #073642;
 }
 
 html,

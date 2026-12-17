@@ -33,6 +33,81 @@ export interface ThemeTokenDef {
   group: string;
 }
 
+/** The syntax-layer vocabulary. The :root defaults are resolved literals
+ *  (hotdog's), independent of the palette above; a CUSTOM theme overrides
+ *  any of them by carrying the key in its stored colors. EVERY key has an
+ *  editor swatch (the Syntax sub-groups below) -- the list is DERIVED from
+ *  this vocabulary, so the pin that equates it to the CSS --syn-* set
+ *  (webui-syntax-tokens.test.ts) also pins the editable set. Inline
+ *  application writes and clears them all; a custom theme carrying none
+ *  keeps the :root hexes. */
+const SYN_TOKENS: readonly string[] = [
+  "--syn-command", "--syn-operator", "--syn-key", "--syn-keyword", "--syn-name",
+  "--syn-selector", "--syn-property", "--syn-string", "--syn-comment", "--syn-number",
+  "--syn-boolean", "--syn-null", "--syn-anchor", "--syn-alias", "--syn-tag",
+  "--syn-marker", "--syn-value", "--syn-color", "--syn-variable", "--syn-atrule",
+  "--syn-attribute", "--syn-entity", "--syn-doctype", "--syn-type", "--syn-fn",
+  "--syn-template", "--syn-regexp", "--syn-decorator", "--syn-heading", "--syn-fence",
+  "--syn-code_block", "--syn-code", "--syn-section", "--syn-preproc",
+];
+export { SYN_TOKENS };
+
+/** 34 swatches in one dialog section is too many, so the syntax group is
+ *  split into four sub-sections. A token the map lacks lands in the first
+ *  group: a new --syn-* key is always editable, never silently dropped. */
+const SYN_GROUPS = ["Syntax: Keys", "Syntax: Literals", "Syntax: Punctuation", "Syntax: Markup"] as const;
+const SYN_GROUP_OF: Record<string, string> = {
+  "--syn-command": "Syntax: Keys",
+  "--syn-key": "Syntax: Keys",
+  "--syn-keyword": "Syntax: Keys",
+  "--syn-name": "Syntax: Keys",
+  "--syn-selector": "Syntax: Keys",
+  "--syn-property": "Syntax: Keys",
+  "--syn-heading": "Syntax: Keys",
+  "--syn-fn": "Syntax: Keys",
+  "--syn-type": "Syntax: Keys",
+  "--syn-variable": "Syntax: Keys",
+  "--syn-string": "Syntax: Literals",
+  "--syn-number": "Syntax: Literals",
+  "--syn-boolean": "Syntax: Literals",
+  "--syn-null": "Syntax: Literals",
+  "--syn-color": "Syntax: Literals",
+  "--syn-template": "Syntax: Literals",
+  "--syn-regexp": "Syntax: Literals",
+  "--syn-value": "Syntax: Literals",
+  "--syn-code": "Syntax: Literals",
+  "--syn-code_block": "Syntax: Literals",
+  "--syn-operator": "Syntax: Punctuation",
+  "--syn-marker": "Syntax: Punctuation",
+  "--syn-comment": "Syntax: Punctuation",
+  "--syn-fence": "Syntax: Punctuation",
+  "--syn-preproc": "Syntax: Punctuation",
+  "--syn-tag": "Syntax: Markup",
+  "--syn-attribute": "Syntax: Markup",
+  "--syn-entity": "Syntax: Markup",
+  "--syn-doctype": "Syntax: Markup",
+  "--syn-anchor": "Syntax: Markup",
+  "--syn-alias": "Syntax: Markup",
+  "--syn-atrule": "Syntax: Markup",
+  "--syn-decorator": "Syntax: Markup",
+  "--syn-section": "Syntax: Markup",
+};
+
+/** "--syn-code_block" -> "Code block": the label IS the token name, so a
+ *  new vocabulary entry needs no second hand-written string. */
+function synLabel(name: string): string {
+  const suffix = name.slice("--syn-".length);
+  return suffix.charAt(0).toUpperCase() + suffix.slice(1).replaceAll("_", " ");
+}
+
+const SYNTAX_TOKEN_DEFS: readonly ThemeTokenDef[] = SYN_GROUPS.flatMap((group) =>
+  SYN_TOKENS.filter((name) => (SYN_GROUP_OF[name] ?? SYN_GROUPS[0]) === group).map((name) => ({
+    name,
+    label: synLabel(name),
+    group,
+  })),
+);
+
 export const EDITABLE_TOKENS: readonly ThemeTokenDef[] = [
   { name: "--bg-canvas", label: "Canvas", hint: "base background, editor", group: "Backgrounds" },
   { name: "--bg-surface-1", label: "Surface 1", hint: "chat, header, active file tab", group: "Backgrounds" },
@@ -49,16 +124,18 @@ export const EDITABLE_TOKENS: readonly ThemeTokenDef[] = [
   { name: "--border", label: "Border", group: "Accent & borders" },
   { name: "--border-strong", label: "Strong border", group: "Accent & borders" },
   // The meaning hues: every status cue (Stop button, error chips, recording
-  // border) and the .tk-/.tok- syntax highlighters ride these.
+  // border). Syntax rides its own --syn-* layer of independent literals;
+  // the full vocabulary below exposes a swatch per token.
   { name: "--success", label: "Success", group: "Status & syntax" },
   { name: "--warning", label: "Warning", group: "Status & syntax" },
   { name: "--error", label: "Error", group: "Status & syntax" },
+  ...SYNTAX_TOKEN_DEFS,
 ];
 
 /** Tokens the set grew after the first storage shape shipped: a saved
  *  palette without one decodes to the default palette's value (exactly
  *  what that theme used to render) instead of dying at validation. */
-const TOKEN_FALLBACKS: readonly string[] = ["--success", "--warning", "--error"];
+const TOKEN_FALLBACKS: readonly string[] = ["--success", "--warning", "--error", ...SYN_TOKENS];
 
 /** The accent slots every palette carries besides --accent itself: hover/
  *  active scale the base toward black (~0.86 / ~0.72, the CSS recipe's
@@ -120,6 +197,40 @@ export const THEME_REGISTRY: WebUITheme[] = [
       "--success": "#34d399",
       "--warning": "#fbbf24",
       "--error": "#f87171",
+      "--syn-key": "#e0a32e",
+      "--syn-string": "#6ee7b7",
+      "--syn-comment": "#a9a9a9",
+      "--syn-number": "#8aa8cf",
+      "--syn-tag": "#f87171",
+      "--syn-operator": "#a9a9a9",
+      "--syn-marker": "#edeae8",
+      "--syn-value": "#d4cec9",
+      "--syn-command": "#34d399",
+      "--syn-keyword": "#e0a32e",
+      "--syn-name": "#e0a32e",
+      "--syn-selector": "#e0a32e",
+      "--syn-property": "#e0a32e",
+      "--syn-boolean": "#8aa8cf",
+      "--syn-null": "#8aa8cf",
+      "--syn-anchor": "#34d399",
+      "--syn-alias": "#34d399",
+      "--syn-color": "#34d399",
+      "--syn-variable": "#34d399",
+      "--syn-atrule": "#edeae8",
+      "--syn-attribute": "#d4cec9",
+      "--syn-entity": "#34d399",
+      "--syn-doctype": "#edeae8",
+      "--syn-type": "#d4cec9",
+      "--syn-fn": "#34d399",
+      "--syn-template": "#6ee7b7",
+      "--syn-regexp": "#6ee7b7",
+      "--syn-decorator": "#34d399",
+      "--syn-heading": "#e0a32e",
+      "--syn-fence": "#a9a9a9",
+      "--syn-code_block": "#d4cec9",
+      "--syn-code": "#6ee7b7",
+      "--syn-section": "#edeae8",
+      "--syn-preproc": "#edeae8",
     },
   },
   {
@@ -144,6 +255,40 @@ export const THEME_REGISTRY: WebUITheme[] = [
       "--success": "#34d399",
       "--warning": "#fbbf24",
       "--error": "#f87171",
+      "--syn-key": "#7c5cff",
+      "--syn-string": "#fbbf24",
+      "--syn-comment": "#a9a9a9",
+      "--syn-number": "#8aa8cf",
+      "--syn-tag": "#f87171",
+      "--syn-operator": "#a9a9a9",
+      "--syn-marker": "#e8e8ed",
+      "--syn-value": "#9a9ab0",
+      "--syn-command": "#34d399",
+      "--syn-keyword": "#7c5cff",
+      "--syn-name": "#7c5cff",
+      "--syn-selector": "#7c5cff",
+      "--syn-property": "#7c5cff",
+      "--syn-boolean": "#8aa8cf",
+      "--syn-null": "#8aa8cf",
+      "--syn-anchor": "#34d399",
+      "--syn-alias": "#34d399",
+      "--syn-color": "#34d399",
+      "--syn-variable": "#34d399",
+      "--syn-atrule": "#e8e8ed",
+      "--syn-attribute": "#9a9ab0",
+      "--syn-entity": "#34d399",
+      "--syn-doctype": "#e8e8ed",
+      "--syn-type": "#9a9ab0",
+      "--syn-fn": "#34d399",
+      "--syn-template": "#fbbf24",
+      "--syn-regexp": "#fbbf24",
+      "--syn-decorator": "#34d399",
+      "--syn-heading": "#7c5cff",
+      "--syn-fence": "#a9a9a9",
+      "--syn-code_block": "#9a9ab0",
+      "--syn-code": "#fbbf24",
+      "--syn-section": "#e8e8ed",
+      "--syn-preproc": "#e8e8ed",
     },
   },
   {
@@ -168,6 +313,40 @@ export const THEME_REGISTRY: WebUITheme[] = [
       "--success": "#859900",
       "--warning": "#b58900",
       "--error": "#dc322f",
+      "--syn-key": "#268bd2",
+      "--syn-string": "#b58900",
+      "--syn-comment": "#7b8f91",
+      "--syn-number": "#8aa8cf",
+      "--syn-tag": "#dc322f",
+      "--syn-operator": "#7b8f91",
+      "--syn-marker": "#93a1a1",
+      "--syn-value": "#8b9d9e",
+      "--syn-command": "#859900",
+      "--syn-keyword": "#268bd2",
+      "--syn-name": "#268bd2",
+      "--syn-selector": "#268bd2",
+      "--syn-property": "#268bd2",
+      "--syn-boolean": "#8aa8cf",
+      "--syn-null": "#8aa8cf",
+      "--syn-anchor": "#859900",
+      "--syn-alias": "#859900",
+      "--syn-color": "#859900",
+      "--syn-variable": "#859900",
+      "--syn-atrule": "#93a1a1",
+      "--syn-attribute": "#8b9d9e",
+      "--syn-entity": "#859900",
+      "--syn-doctype": "#93a1a1",
+      "--syn-type": "#8b9d9e",
+      "--syn-fn": "#859900",
+      "--syn-template": "#b58900",
+      "--syn-regexp": "#b58900",
+      "--syn-decorator": "#859900",
+      "--syn-heading": "#268bd2",
+      "--syn-fence": "#7b8f91",
+      "--syn-code_block": "#8b9d9e",
+      "--syn-code": "#b58900",
+      "--syn-section": "#93a1a1",
+      "--syn-preproc": "#93a1a1",
     },
   },
   {
@@ -192,6 +371,40 @@ export const THEME_REGISTRY: WebUITheme[] = [
       "--success": "#26a269",
       "--warning": "#b58900",
       "--error": "#dc322f",
+      "--syn-key": "#cb4b16",
+      "--syn-string": "#b58900",
+      "--syn-comment": "#52666d",
+      "--syn-number": "#8aa8cf",
+      "--syn-tag": "#dc322f",
+      "--syn-operator": "#52666d",
+      "--syn-marker": "#073642",
+      "--syn-value": "#445a61",
+      "--syn-command": "#26a269",
+      "--syn-keyword": "#cb4b16",
+      "--syn-name": "#cb4b16",
+      "--syn-selector": "#cb4b16",
+      "--syn-property": "#cb4b16",
+      "--syn-boolean": "#8aa8cf",
+      "--syn-null": "#8aa8cf",
+      "--syn-anchor": "#26a269",
+      "--syn-alias": "#26a269",
+      "--syn-color": "#26a269",
+      "--syn-variable": "#26a269",
+      "--syn-atrule": "#073642",
+      "--syn-attribute": "#445a61",
+      "--syn-entity": "#26a269",
+      "--syn-doctype": "#073642",
+      "--syn-type": "#445a61",
+      "--syn-fn": "#26a269",
+      "--syn-template": "#b58900",
+      "--syn-regexp": "#b58900",
+      "--syn-decorator": "#26a269",
+      "--syn-heading": "#cb4b16",
+      "--syn-fence": "#52666d",
+      "--syn-code_block": "#445a61",
+      "--syn-code": "#b58900",
+      "--syn-section": "#073642",
+      "--syn-preproc": "#073642",
     },
   },
 ];
@@ -246,9 +459,10 @@ function decodeCustomTheme(raw: unknown, takenIds: Set<string>): WebUITheme | nu
   for (const token of EDITABLE_TOKENS) {
     const raw = colors[token.name];
     if (raw === undefined) {
-      // Tokens the set grew since (status hues) fall back to the default
-      // palette -- what those palettes always rendered. Any other gap
-      // stays the incomplete-entry death it always was.
+      // Tokens the set grew since (the status hues and the whole syntax
+      // vocabulary) fall back to the default palette -- what those palettes
+      // always rendered. Any other gap stays the incomplete-entry death it
+      // always was.
       if (!TOKEN_FALLBACKS.includes(token.name)) return null;
       decoded[token.name] = THEME_REGISTRY[0]!.colors[token.name]!;
       continue;

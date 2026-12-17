@@ -403,6 +403,52 @@ describe("applyThemeId / applyStoredTheme", () => {
     expect(root.attrs.has("data-theme")).toBe(false);
   });
 
+  it("a custom theme may carry --syn-* overrides, decoded and cleared like the rest", () => {
+    const root = new FakeRoot();
+    const colors = { ...customColors(), "--syn-key": "#ff00ff" };
+    writeInlineTheme(colors, root);
+    expect(root.props.get("--syn-key")).toBe("#ff00ff");
+    // The syntax swatches are EDITABLE_TOKENS now, so they are inside
+    // THEME_VARS -- no extra props beyond the palette itself.
+    expect(root.props.size).toBe(THEME_VARS.length);
+    clearInlineTheme(root);
+    expect(root.props.size).toBe(0);
+    const s = new FakeStorage();
+    saveCustomThemes([{ id: "synny", label: "Synny", colors, builtIn: false }], s);
+    expect(loadCustomThemes(s).find((t) => t.id === "synny")?.colors["--syn-key"]).toBe("#ff00ff");
+  });
+
+  it("a Syntax swatch edit round-trips through storage and lands in the inline props", () => {
+    // One token per sub-group (Keys, Literals, Punctuation, Markup): the
+    // derivation feeds every syntax token through the same storage path.
+    const picks: ThemeColors = {
+      "--syn-key": "#ff00ff",
+      "--syn-string": "#01cd4a",
+      "--syn-operator": "#00ffcc",
+      "--syn-tag": "#123456",
+    };
+    const colors = { ...customColors(), ...picks };
+    const s = new FakeStorage();
+    saveCustomThemes([{ id: "syned", label: "Syned", colors, builtIn: false }], s);
+    const back = loadCustomThemes(s).find((t) => t.id === "syned")!;
+    for (const [name, value] of Object.entries(picks)) {
+      expect(back.colors[name]).toBe(value);
+      const root = new FakeRoot();
+      writeInlineTheme(back.colors, root);
+      expect(root.props.get(name)).toBe(value);
+      clearInlineTheme(root);
+      expect(root.props.has(name)).toBe(false);
+    }
+  });
+
+  it("every built-in palette carries the full syntax vocabulary, so the groups render for all", () => {
+    const syn = EDITABLE_TOKENS.filter((t) => t.group.startsWith("Syntax")).map((t) => t.name);
+    expect(syn).toHaveLength(34);
+    for (const theme of THEME_REGISTRY) {
+      for (const name of syn) expect(theme.colors[name], theme.id).toMatch(/^#[0-9a-f]{6}$/);
+    }
+  });
+
   it("writeInlineTheme skips garbage tokens instead of writing them", () => {
     const root = new FakeRoot();
     writeInlineTheme({ "--bg-canvas": "red", "--accent": "#0000ff" } as ThemeColors, root);

@@ -131,19 +131,18 @@ describe("every registry token class has a CSS rule for both sinks", () => {
     }
   });
 
-  it("the hotdog accent/warning amber adjacency is broken by weight, and operators recede", () => {
-    // The hotdog palette keeps --accent (#e0a32e) and --warning (#fbbf24) as
-    // adjacent mustards, so the viewer's structural accent roles carry a
-    // bold stance (the same cue the heading/marker family uses), and the
-    // file view's operator rides --text-muted exactly like the tool block's
-    // tok-operator: an accent operator read as a keyword.
+  it("the structural accent roles keep the bold stance, and operators recede", () => {
+    // The viewer's structural accent roles carry a bold stance (the same cue
+    // the heading/marker family uses), and the file view's operator rides the
+    // same muted variable as the tool block's tok-operator: an accent
+    // operator read as a keyword.
     for (const cls of ["keyword", "key", "name", "selector", "property"]) {
       const body = ruleBody(`.tk-${cls}`);
-      expect(body).toContain("--accent");
+      expect(body).toContain(`--syn-${cls}`);
       expect(body).toContain("font-weight: 600");
     }
-    expect(ruleBody(".tk-operator")).toContain("--text-muted");
-    expect(ruleBody(".tk-string")).toContain("--warning");
+    expect(ruleBody(".tk-operator")).toContain("--syn-operator");
+    expect(ruleBody(".tk-string")).toContain("--syn-string");
   });
 });
 

@@ -29,8 +29,10 @@
     --accent-soft: rgba(224, 163, 46, 0.12);
     --accent-glow: rgba(224, 163, 46, 0.25);
 
-    /* Status -- what success/warning/error mean everywhere AND the syntax
-       hues (the .tk-/.tok- highlighters ride these). The -soft washes are
+    /* Status -- what success/warning/error mean everywhere. The syntax
+       layer below is a separate set of literals; retuning these moves the
+       status cues only. The
+       -soft washes are
        DERIVED: spelled out as literals here, recomputed from the base hex
        whenever a custom theme applies (0.12 washes, the accent idiom).
        --danger is not a palette slot, just a legacy alias for --error. */
@@ -40,6 +42,59 @@
     --error: #f87171;
     --error-soft: rgba(248, 113, 113, 0.12);
     --danger: var(--error);
+
+    /* ── Syntax layer (defaults = hotdog) ───────────────────────────────────
+       The .tk-/.tok- highlighters read ONLY these; the theme tokens above
+       feed them here and nowhere else. The two sets are INDEPENDENT: these
+       defaults are resolved literals (hotdog's effective values), never
+       var() refs, so retuning --accent/--success/... moves the status cues
+       and never a highlighted string. The trade that buys: a CUSTOM theme
+       -- which writes its palette as inline custom properties on <html> and
+       carries no block here -- gets THESE hotdog hexes for syntax unless its
+       stored palette carries --syn-* keys of its own (theme-pref accepts and
+       writes them inline). The built-in blocks in themes.css spell their
+       resolved hexes out too. One variable per token TYPE, never per sink;
+       the viewer's deltas live in editor-mode.css. */
+    --syn-command: #34d399;
+    --syn-operator: #a9a9a9;
+    --syn-key: #e0a32e;
+    --syn-keyword: #e0a32e;
+    --syn-name: #e0a32e;
+    --syn-selector: #e0a32e;
+    --syn-property: #e0a32e;
+    /* The warm literal family (string/template/regexp/code) is NOT the
+       warning hue here: hotdog wears accent #e0a32e and warning #fbbf24 as
+       adjacent mustards (dE 16), so keys and strings read as one colour.
+       Strings take the success hue lifted to #6ee7b7 -- 12.7:1 on the canvas,
+       above the amber's 11.6:1, and 12.5 dE off the deep green the reference
+       family keeps. */
+    --syn-string: #6ee7b7;
+    --syn-comment: #a9a9a9;
+    --syn-number: #8aa8cf;
+    --syn-boolean: #8aa8cf;
+    --syn-null: #8aa8cf;
+    --syn-anchor: #34d399;
+    --syn-alias: #34d399;
+    --syn-tag: #f87171;
+    --syn-marker: #edeae8;
+    --syn-value: #d4cec9;
+    --syn-color: #34d399;
+    --syn-variable: #34d399;
+    --syn-atrule: #edeae8;
+    --syn-attribute: #d4cec9;
+    --syn-entity: #34d399;
+    --syn-doctype: #edeae8;
+    --syn-type: #d4cec9;
+    --syn-fn: #34d399;
+    --syn-template: #6ee7b7;
+    --syn-regexp: #6ee7b7;
+    --syn-decorator: #34d399;
+    --syn-heading: #e0a32e;
+    --syn-fence: #a9a9a9;
+    --syn-code_block: #d4cec9;
+    --syn-code: #6ee7b7;
+    --syn-section: #edeae8;
+    --syn-preproc: #edeae8;
 
     /* ── Theme-invariant colors ─────────────────────────────────────────────
        Diff-ruler tokens stay shared across palettes: gutter continuity

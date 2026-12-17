@@ -145,9 +145,9 @@ describe("tab completion", () => {
     await tick();
   }
 
-  function replyCompletions(options: Array<{ value: string; display?: string }>): void {
+  function replyCompletions(options: Array<{ value: string; display?: string }>, prefix = "/mod"): void {
     const req = sent<{ requestId: number }>("complete")[0]!;
-    ws.fireMessage({ type: "completions", requestId: req.requestId, prefix: "/mod", options });
+    ws.fireMessage({ type: "completions", requestId: req.requestId, prefix, options });
   }
 
   it("Tab with no session is inert; with a session it asks the server", async () => {
@@ -205,6 +205,16 @@ describe("tab completion", () => {
     el("#chat-input").dispatchEvent(new Event("blur"));
     await tick();
     expect(document.querySelector("#completion-menu")).toBeNull();
+  });
+
+  it("a multi-segment path option renders and inserts every segment", async () => {
+    await requestCompletions("see src/");
+    replyCompletions([{ value: "src/core/completion.ts" }], "src/");
+    await tick();
+    expect(menuItems().map((n) => n.textContent)).toEqual(["src/core/completion.ts"]);
+    key(el("#chat-input"), "Enter");
+    await tick();
+    expect((el("#chat-input") as unknown as { value: string }).value).toBe("see src/core/completion.ts");
   });
 
   it("an empty option list closes the menu", async () => {

@@ -24,6 +24,11 @@ function isBarePath(word: string): boolean {
 }
 
 export function matcher(ctx: CompletionContext) {
+  // A LINE-INITIAL "/" is the command-name position: slash commands own it
+  // (core's registerSlashCommandNameCompletion), so this provider stands down
+  // rather than answering twice. A "/"-prefixed word anywhere ELSE in the line
+  // is still a path and still completes (see splitWord's absolute branch).
+  if (ctx.line.slice(0, ctx.cursorPos).trimStart().startsWith("/")) return false;
   const currentWordText = currentWord(ctx);
   return currentWordText.startsWith("@") || isBarePath(currentWordText);
 }
@@ -48,19 +53,24 @@ const NAMED_DIR_ROWS = 3;
 const SEARCH_BUDGET_MS = 150;
 
 /** Split the word into query text plus the spelling the insertion must
- *  replay (a configured root's absolute prefix, or "./"). The walk answers
- *  root-relative text; this is string surgery, never path resolution. */
-function splitWord(word: string, isAttachment: boolean, roots: string[]): { query: string; base: string } {
+ *  replay (a configured root's absolute prefix, "./", or "/" for a word that
+ *  is absolute on its own terms). The walk answers root-relative text; this is
+ *  string surgery, never path resolution. */
+function splitWord(word: string, isAttachment: boolean, roots: string[]): { query: string; base: string; absolute: boolean } {
   let raw = isAttachment ? word.slice(1) : word;
   for (const root of roots) {
-    if (raw === root) return { query: "", base: root + "/" };
+    if (raw === root) return { query: "", base: root + "/", absolute: false };
     if (raw.startsWith(root + "/")) {
-      return { query: raw.slice(root.length + 1), base: root + "/" };
+      return { query: raw.slice(root.length + 1), base: root + "/", absolute: false };
     }
   }
   const dots = raw.match(/^(\.\/)+/);
-  if (dots) return { query: raw.slice(dots[0].length), base: "./" };
-  return { query: raw.replace(/^\/+/, ""), base: "" };
+  if (dots) return { query: raw.slice(dots[0].length), base: "./", absolute: false };
+  // A word that starts with "/" is ABSOLUTE: it is searched from the
+  // filesystem root and answered with its own spelling, never re-rooted onto
+  // the workspace ("cd /ho" means /home, not hotdog/).
+  if (raw.startsWith("/")) return { query: raw.replace(/^\/+/, ""), base: "/", absolute: true };
+  return { query: raw, base: "", absolute: false };
 }
 
 /** One bounded walk. Hidden entries are excluded here rather than filtered
@@ -87,7 +97,8 @@ async function search(query: string, workspace: Workspace, respectIgnores: boole
  * rows the files leave, and a directory the word itself names rides in front
  * of them. The empty query (the "@" posture) is a BROWSE: it keeps walk order
  * and leads with the dirs. Values replay the word's spelling ("@", an absolute
- * root prefix, or "./").
+ * root prefix, "./", or "/" for an absolute word, which is walked from the
+ * filesystem root rather than re-rooted onto the workspace).
  *
  * Hidden entries are the walk's to exclude (skipHidden): "@hotdog" never
  * suggests ".hotdog", "@.hotdog" does. An explicit @ reference in submitted
@@ -102,10 +113,16 @@ export async function completion(ctx: CompletionContext) {
     (ctx.agent?.config?.workspaceRoots as string[] | undefined) ?? [cwd()];
   // null/undefined both mean "unconfigured" -- fall back to the defaults.
   const deny = ctx.agent?.config?.workspaceDeny as readonly string[] | null | undefined;
-  const workspace = deny != null ? new Workspace(roots, deny) : new Workspace(roots);
 
   try {
-    let { base, query } = splitWord(word, isAttachment, workspace.roots);
+    let { base, query, absolute } = splitWord(word, isAttachment, roots);
+    // An absolute word walks from the filesystem root, so its root IS "/" and
+    // its values replay that spelling; the configured roots never enter it.
+    const workspace = absolute
+      ? new Workspace(["/"], deny ?? undefined)
+      : deny != null
+        ? new Workspace(roots, deny)
+        : new Workspace(roots);
     const respectIgnores = ctx.respectIgnores !== false;
     const deadline = Date.now() + SEARCH_BUDGET_MS;
     let res = await search(query, workspace, respectIgnores, deadline);
@@ -114,10 +131,11 @@ export async function completion(ctx: CompletionContext) {
     // nothing at all -- the word names a directory that IS the root. Only when
     // the literal search came up empty: answer the remainder instead of an
     // empty popup, and only for a multi-segment word (a lone "@hotdog" would
-    // degenerate into the browse query).
+    // degenerate into the browse query). An absolute word is already answered
+    // from "/", so it has no root basename to shed.
     if (res.error === undefined && (res.matches?.length ?? 0) === 0) {
       const segs = query.split("/").filter((s) => s !== "");
-      if (segs.length > 1 && workspace.roots.some((r) => path.basename(r).toLowerCase() === segs[0]!.toLowerCase())) {
+      if (!absolute && segs.length > 1 && workspace.roots.some((r) => path.basename(r).toLowerCase() === segs[0]!.toLowerCase())) {
         query = segs.slice(1).join("/");
         res = await search(query, workspace, respectIgnores, deadline);
       }
@@ -143,7 +161,7 @@ export async function completion(ctx: CompletionContext) {
       // prefix -- a bare value for a foreign-root match is dead, and with a
       // same-path twin it silently attaches the wrong root's file.
       const bare = base === "" || base === "./";
-      const namesThisRoot = bare ? match.root === workspace.roots[0] : base === match.root + "/";
+      const namesThisRoot = absolute || (bare ? match.root === workspace.roots[0] : base === match.root + "/");
       const prefix = at + (namesThisRoot ? base : match.root + "/");
       for (let i = 1; i < comps.length; i++) {
         const dir = prefix + comps.slice(0, i).join("/") + "/";

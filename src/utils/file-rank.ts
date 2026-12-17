@@ -34,9 +34,13 @@ function subsequenceMatch(haystack: string[], needles: string[]): boolean {
  * TIER 0: the basename starts with the last segment AND the leading segments
  *   subsequence-match the dirs above it -- the whole query is spent on this
  *   file's own name and its place in the tree.
- * TIER 1: some query segment appears in the BASENAME.
- * TIER 2: only the path carries a query segment.
- * TIER 3: nothing matched -- a caller that pre-filtered never sees these; they
+ * TIER 1: the basename starts with the last segment but the dirs above it do
+ *   not confirm the earlier segments. Still a CLEAN PREFIX on the segment
+ *   being typed, so it outranks every hit that only matches somewhere inside
+ *   its name or somewhere in its path.
+ * TIER 2: some query segment appears in the BASENAME.
+ * TIER 3: only the path carries a query segment.
+ * TIER 4: nothing matched -- a caller that pre-filtered never sees these; they
  *   sort last rather than being dropped.
  * Ties: shallower first, then path order, so the result is a total order and
  * the walk's DFS grouping survives only as a tiebreak.
@@ -52,8 +56,9 @@ export function rankFiles<T extends { path: string }>(matches: T[], term: string
     const segs = m.path.toLowerCase().split(/[/\\]/);
     const base = segs[segs.length - 1] ?? "";
     if (base.startsWith(last) && subsequenceMatch(segs.slice(0, -1), q.slice(0, -1))) return 0;
-    if (q.some((s) => base.includes(s))) return 1;
-    return subsequenceMatch(segs, q) ? 2 : 3;
+    if (base.startsWith(last)) return 1;
+    if (q.some((s) => base.includes(s))) return 2;
+    return subsequenceMatch(segs, q) ? 3 : 4;
   };
   const depth = (m: T): number => m.path.split(/[/\\]/).length;
   return [...matches].sort(

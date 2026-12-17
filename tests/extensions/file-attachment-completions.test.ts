@@ -7,10 +7,10 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
-import { completion } from "@extensions/file-attachment/completions.ts";
+import { completion, matcher } from "@extensions/file-attachment/completions.ts";
 import { create } from "@extensions/file-attachment/index.ts";
 import { HOOKS } from "@core/hooks.ts";
-import { createCompletionService } from "@core/completion.ts";
+import { createCompletionService, registerSlashCommandNameCompletion } from "@core/completion.ts";
 import { TMP_PARENT } from "../mocks/io.ts";
 
 let tmpDir: string;
@@ -361,5 +361,54 @@ describe("@-completion: the reported defects", () => {
     const line = "Read @hotdog/A";
     const r = values(await completion({ line, cursorPos: line.length, agent } as any));
     expect(r).toContain("@AGENTS.md");
+  });
+});
+
+describe("a line-initial '/' is the command-name position", () => {
+  // The ambiguity is owned here: the file provider stands down rather than
+  // letting CompletionService's registration order decide who answers.
+  it("slash commands answer alone, over a workspace full of matching paths", async () => {
+    const service = createCompletionService();
+    service.register(matcher, completion, "file-attachment");
+    registerSlashCommandNameCompletion(service);
+    const agent = { commandRegistry: { names: () => ["src", "status"], get: () => ({}) } } as any;
+    const opts = await service.request({ line: "/sr", cursorPos: 3, agent } as any, 200);
+    expect(opts.map((o) => o.value)).toEqual(["/src"]);
+  });
+
+  it("a '/'-prefixed word anywhere ELSE in the line is still a path", () => {
+    expect(matcher(ctx("read @sr") as never)).toBe(true);
+    expect(matcher(ctx("cd ./sr") as never)).toBe(true);
+    expect(matcher(ctx("/sr") as never)).toBe(false);
+    expect(matcher(ctx("  /sr") as never)).toBe(false); // trimStart-ed: still command position
+  });
+});
+
+describe("an absolute word is answered from the filesystem root", () => {
+  // splitWord used to strip the leading slash and search root-relative, so
+  // "cd /ho" answered with hotdog/ and "/home/x/s" searched "home/x/s" under
+  // the workspace. The configured roots must not enter an absolute word.
+  function absCtx(line: string) {
+    const agent = { config: { workspaceRoots: [path.join(tmpDir, "unrelated")] } } as any;
+    return { line, cursorPos: line.length, agent } as any;
+  }
+
+  it("a mid-line '/ho' offers the filesystem's /home, not the workspace's hotdog", async () => {
+    fs.mkdirSync(path.join(tmpDir, "hotdog"), { recursive: true });
+    const r = values(await completion(absCtx("cd /ho")));
+    expect(r).toContain("/home/");
+    expect(r.some((v) => v.startsWith(tmpDir))).toBe(false); // not re-rooted onto the workspace
+  });
+
+  it("a deep absolute word answers from '/' and keeps its absolute spelling", async () => {
+    const root = path.join(tmpDir, "absroot");
+    fs.mkdirSync(path.join(root, "src"), { recursive: true });
+    fs.mkdirSync(path.join(root, "scripts"), { recursive: true });
+    fs.writeFileSync(path.join(root, "src", "a.ts"), "a");
+    fs.writeFileSync(path.join(root, "scripts", "b.sh"), "b");
+    const r = values(await completion(absCtx(`read ${root}/s`)));
+    expect(r).toContain(`${root}/src/`);
+    expect(r).toContain(`${root}/scripts/`);
+    expect(r.every((v) => v.startsWith("/"))).toBe(true);
   });
 });

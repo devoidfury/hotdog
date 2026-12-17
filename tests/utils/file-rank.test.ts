@@ -66,3 +66,21 @@ describe("rankFiles (pure)", () => {
     ]);
   });
 });
+describe("rankFiles: a clean prefix on the typed segment outranks a substring hit", () => {
+  it("prefix-on-last beats a shallower mid-name hit, whatever the old depth tiebreak said", () => {
+    const m = (path: string) => ({ root: "/r", path });
+    // "zz" only confirms the dir; "agent" is the segment being typed. The
+    // root-level file matches it mid-name and sorts shallower, so the depth
+    // tiebreak alone would have put it first.
+    expect(
+      rankFiles([m("bigagent.md"), m("docs/agent.md")], "zz/agent").map((x) => x.path),
+    ).toEqual(["docs/agent.md", "bigagent.md"]);
+  });
+
+  it("the dir-confirming prefix still leads both", () => {
+    const m = (path: string) => ({ root: "/r", path });
+    expect(
+      rankFiles([m("bigagent.md"), m("docs/agent.md"), m("zz/agent.md")], "zz/agent").map((x) => x.path),
+    ).toEqual(["zz/agent.md", "docs/agent.md", "bigagent.md"]);
+  });
+});

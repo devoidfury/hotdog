@@ -149,7 +149,8 @@ instead of silently accepting a payload the schema would reject.
 /help              Show available commands
 /quit, /exit       Exit
 /redraw            Purge scrollback and reprint the transcript (split renderer; ctrl-l also works)
-/clear             Clear conversation history
+/clear [profile]   Clear conversation history; with a profile name, switch to
+                   that profile first (unknown name errors)
 /undo              Undo the last turn (turn-based: user message + everything after it)
 /rewind [N]        Cut to absolute visible message #N (keep #N, drop everything
                    after); bare /rewind cuts exactly one back, same as /rewind -1

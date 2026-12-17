@@ -35,10 +35,23 @@ export type { CommandHandler } from "./extensions/registries.ts";
 
 export async function handleClear(
   agent: Agent,
-  _value?: string | null,
+  value?: string | null,
 ): Promise<CommandResult> {
+  const profile = value?.trim();
+  let switched = false;
+  if (profile) {
+    // The profile catalog lives with the /profile command, not with the agent:
+    // dispatch to it so the switch (and its unknown-name error) is the one the
+    // profile-switch machinery already produces.
+    const result = await agent.executeCommand({ type: "profile", value: `profile ${profile}` });
+    if (result?.action === ACTIONS.ERROR) return result;
+    switched = true;
+  }
   await agent.clearContext();
-  return { action: ACTIONS.DISPLAY, content: "Context cleared." };
+  return {
+    action: ACTIONS.DISPLAY,
+    content: switched ? `Switched to profile: ${profile}\nContext cleared.` : "Context cleared.",
+  };
 }
 
 /**

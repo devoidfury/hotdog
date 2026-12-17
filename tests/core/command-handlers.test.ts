@@ -17,6 +17,7 @@ import {
   CORE_COMMAND_HANDLERS,
 } from "@core/command-handlers.ts";
 import { createCommandRegistry } from "@core/extensions/registries.ts";
+import { HookSystem, HOOKS } from "@core/hooks.ts";
 import { ToolRegistry } from "@core/extensions/tool-registry.ts";
 
 type TokenUsage = {
@@ -114,6 +115,43 @@ describe("handleClear", () => {
     const result = await handleClear(agent as any, null);
     expect(result.content).toBe("Context cleared.");
     expect(agent.clearContext).toHaveBeenCalled();
+  });
+
+  // The real /profile machinery: the catalog and the unknown-name error both
+  // live there, so the handler's contract is tested against it, not a double.
+  async function profileBackedAgent() {
+    const registry = createCommandRegistry();
+    const hooks = new HookSystem();
+    const core = { resolved: { profileManager: { getProfilesForSwitch: () => PROFILES } } } as any;
+    await (await import("@extensions/profile-switch/index.ts")).create(core).hooks![HOOKS.COMMANDS_REGISTER]!({ registry } as any);
+    const agent = makeMockAgent({
+      profileName: "default",
+      applyProfile: mock(function (this: unknown, name: string) {
+        (this as { profileName: string }).profileName = name;
+      }),
+      executeCommand: (cmd: unknown) => registry.dispatch(cmd as any, agent as any, hooks),
+    });
+    return agent;
+  }
+
+  const PROFILES: Record<string, unknown> = {
+    auditor: { body: "audit body", model: null, whitelistTools: null, blacklistTools: [] },
+  };
+
+  it("/clear <profile> switches to it and clears", async () => {
+    const agent = await profileBackedAgent();
+    const result = await handleClear(agent as any, "auditor");
+    expect((agent as any).profileName).toBe("auditor");
+    expect((agent as any).clearContext).toHaveBeenCalled();
+    expect(result.content).toContain("Switched to profile: auditor");
+  });
+
+  it("/clear <unknown> errors with the profile switch's message and clears nothing", async () => {
+    const agent = await profileBackedAgent();
+    const result = await handleClear(agent as any, "nope");
+    expect(result.action).toBe(ACTIONS.ERROR);
+    expect(result.error).toBe('Profile "nope" not found. Use /profile to list profiles.');
+    expect((agent as any).clearContext).not.toHaveBeenCalled();
   });
 });
 

@@ -1629,7 +1629,6 @@ export function FileEditor(p: FileEditorProps): JsxChild {
           aria-valuemin="0"
           aria-valuemax={String(Math.round(mmMaxScroll))}
           aria-valuenow={String(Math.round(mmScrollNow))}
-          title="Minimap: click or drag to scroll"
           ref={minimapRefOf(v)}
           onMousedown={(e: MouseEvent) => {
             e.preventDefault();

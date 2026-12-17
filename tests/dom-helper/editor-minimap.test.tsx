@@ -206,7 +206,9 @@ describe("editor minimap rail: DOM structure + accessibility", () => {
     expect(rail.getAttribute("role")).toBe("scrollbar");
     expect(rail.getAttribute("aria-orientation")).toBe("vertical");
     expect((rail.getAttribute("aria-label") ?? "").toLowerCase()).toContain("minimap");
-    expect(rail.getAttribute("title")).toBe("Minimap: click or drag to scroll");
+    // The rail carries no title tooltip: the aria-label and the visible
+    // thumb are the whole affordance.
+    expect(rail.hasAttribute("title")).toBe(false);
     expect(rail.getAttribute("aria-valuemin")).toBe("0");
     expect(rail.getAttribute("aria-valuemax")).toBe("0");
     expect(rail.getAttribute("aria-valuenow")).toBe("0");

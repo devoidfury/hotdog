@@ -563,16 +563,22 @@ describe("startServe", () => {
     const workspace = tmp("hotdog-eval-serve-");
     const logDir = tmp("hotdog-eval-servelog-");
     try {
+      // Ephemeral port: reserve an OS-assigned one, release it, and hand the
+      // same port to the child and the ready URL (the bound port, threaded).
+      const probe = Bun.serve({ port: 0, fetch: () => new Response("") });
+      const port = probe.port;
+      probe.stop(true);
       writeFileSync(join(workspace, "srv.ts"), `
-        Bun.serve({ port: 8799, fetch() { return new Response("ok"); } });
+        Bun.serve({ port: ${String(port)}, fetch() { return new Response("ok"); } });
         `);
       const { startServe } = await import("../../evals/lib/serve.ts");
+      const readyUrl = `http://127.0.0.1:${String(port)}/`;
       const handle = await startServe(
-        { cmd: "bun srv.ts", ready_url: "http://127.0.0.1:8799/", ready_timeout_secs: 15 },
+        { cmd: "bun srv.ts", ready_url: readyUrl, ready_timeout_secs: 15 },
         workspace,
         logDir,
       );
-      const resp = await fetch("http://127.0.0.1:8799/");
+      const resp = await fetch(readyUrl);
       expect(await resp.text()).toBe("ok");
       handle.stop();
       // stop() escalates TERM->KILL synchronously, so the port should be dead
@@ -581,7 +587,7 @@ describe("startServe", () => {
       const stopDeadline = Date.now() + 3000;
       while (!dead && Date.now() < stopDeadline) {
         try {
-          await fetch("http://127.0.0.1:8799/", { signal: AbortSignal.timeout(1000) });
+          await fetch(readyUrl, { signal: AbortSignal.timeout(1000) });
         } catch {
           dead = true;
         }
@@ -599,7 +605,8 @@ describe("startServe", () => {
     try {
       const { startServe } = await import("../../evals/lib/serve.ts");
       expect((await startServe(
-        { cmd: "false", ready_url: "http://127.0.0.1:8798/", ready_timeout_secs: 2 },
+        // Nothing binds: port 0 is refused instantly, so this never becomes ready.
+        { cmd: "false", ready_url: "http://127.0.0.1:0/", ready_timeout_secs: 2 },
         workspace,
         logDir,
       ).then(() => null, (e: unknown) => (e as Error).message)) ?? "").toMatch(/never became ready/);

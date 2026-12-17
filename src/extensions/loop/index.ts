@@ -152,6 +152,13 @@ export function create(core: CoreContext): ExtensionInstance {
           return { action: "handled" };
         }
       },
+
+      // A dead session must not keep its loop state alive: in a long-lived
+      // host the map grows with every session, and a reused session id would
+      // inherit a dead loop. Same reclaim hook user-gate/loop-detect use.
+      [HOOKS.SESSION_END]: ({ sessionId }: { sessionId: string }) => {
+        loops.delete(sessionId);
+      },
     },
   };
 }

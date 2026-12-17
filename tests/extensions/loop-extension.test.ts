@@ -552,6 +552,31 @@ describe("Loop extension", () => {
       expect(agent.getEnqueued().filter((t: string) => t === "second")).toHaveLength(2);
       expect(agent.getEnqueued().filter((t: string) => t === "first")).toHaveLength(1);
     });
+
+    it("drops loop state on session end", async () => {
+      const core = createMockCore();
+      const ext = createLoopExtension(core);
+
+      const registry = createCommandRegistry();
+      const agentA = createMockAgent("session-a");
+      const agentB = createMockAgent("session-b");
+      await ext.hooks![HOOKS.COMMANDS_REGISTER]!({ registry, agent: agentA } as any);
+
+      const def = registry.get("loop")!;
+      await def.handler!(agentA as unknown as Agent, "loop prompt-a");
+      await def.handler!(agentB as unknown as Agent, "loop prompt-b");
+
+      ext.hooks![HOOKS.SESSION_END]!({ sessionId: "session-a" } as any);
+
+      // A's loop is gone: its turn end neither re-enqueues nor announces.
+      await ext.hooks![HOOKS.TURN_END]!(turnEndPayload({ stopped: true, agent: agentA as any }));
+      expect(agentA.getEnqueued()).toEqual(["prompt-a"]);
+      expect(agentA.getEmitted().find((e: any) => e.content?.includes("Loop ended"))).toBeUndefined();
+
+      // ...and B's loop survived A's teardown.
+      await ext.hooks![HOOKS.TURN_END]!(turnEndPayload({ stopped: true, agent: agentB as any }));
+      expect(agentB.getEnqueued().filter((t: string) => t === "prompt-b")).toHaveLength(2);
+    });
   });
 
   describe("TURN_END hook — turn claim takes priority", () => {

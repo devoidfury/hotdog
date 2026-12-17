@@ -556,6 +556,52 @@ describe("handoff-tool create() extension", () => {
     expect(emitCalls[0]!.data).toHaveProperty("content");
     expect((emitCalls[0]!.data as { content: string }).content).toContain("Handoff error");
   });
+
+  it("drops pending payloads on session end", async () => {
+    const ext = create({
+      config: { handoffTool: { autoIncludeFilesUnderBytes: 24576 } },
+    } as unknown as CoreContext);
+    const hooks = ext.hooks! as Record<string, unknown>;
+
+    const registered: Array<[string, unknown]> = [];
+    const registry = {
+      register: (name: string, tool: unknown) => registered.push([name, tool]),
+      getAll: () => [],
+    };
+    await (hooks[HOOKS.TOOLS_REGISTER] as Function)(registry);
+    const handoffTool = registered[0]![1] as HandoffTool;
+
+    const ctxA = new ToolContext();
+    ctxA.set("agent", { sessionId: "session-a" });
+    const ctxB = new ToolContext();
+    ctxB.set("agent", { sessionId: "session-b" });
+    await handoffTool.execute(JSON.stringify({ content: "Plan A" }), ctxA);
+    await handoffTool.execute(JSON.stringify({ content: "Plan B" }), ctxB);
+
+    (hooks[HOOKS.SESSION_END] as Function)({ sessionId: "session-a" });
+
+    const makeAgent = (sessionId: string) => ({
+      sessionId,
+      clearContext: vi.fn().mockResolvedValue(undefined),
+      ensureSystemPrompt: vi.fn().mockResolvedValue(undefined),
+      enqueue: vi.fn(),
+      emitOutput: vi.fn(),
+    });
+    const agentA = makeAgent("session-a");
+    const agentB = makeAgent("session-b");
+    const turnEnd = hooks[HOOKS.TURN_END] as Function;
+    const toolResults = [{ toolName: "handoff", input: "{}", result: "ok" }];
+
+    // A's payload was dropped: its turn end consumes nothing.
+    await turnEnd({ stopped: true, cancelled: false, agent: agentA, toolResults });
+    expect(agentA.clearContext).not.toHaveBeenCalled();
+    expect(agentA.enqueue).not.toHaveBeenCalled();
+
+    // ...and B's own payload survived A's teardown.
+    await turnEnd({ stopped: true, cancelled: false, agent: agentB, toolResults });
+    expect(agentB.clearContext).toHaveBeenCalledTimes(1);
+    expect(agentB.enqueue).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("handoff auto-inline files", () => {

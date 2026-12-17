@@ -326,6 +326,14 @@ export function create(core: CoreContext): ExtensionInstance {
           });
         }
       },
+
+      // A dead session must not keep its pending handoff alive: in a
+      // long-lived host the map grows with every session, and a reused
+      // session id would inherit a stale plan. Same reclaim hook user-gate
+      // uses.
+      [HOOKS.SESSION_END]: ({ sessionId }: { sessionId: string }) => {
+        pending.delete(sessionId);
+      },
     },
 
     // Expose for external use / testing

@@ -1,7 +1,8 @@
 import { resolveRetryDelayMs, parseRetryAfterMs, shouldRetryLlmError, hasQuotaSignal } from "./retry.ts";
 import { sleep } from "@utils/promise.ts";
+import { logger } from "@utils/logger.ts";
 import { MarkerMangler } from "../marker-mangler.ts";
-import type { Message } from "../context/message.ts";
+import { type Message, contentToText } from "../context/message.ts";
 import { LlmError, formatError } from "../error.ts";
 import { ToolDef } from "../extensions/tool-registry.ts";
 import { createWireFormatRegistry, resolveWireFormatId, WireFormat, type WireFormatRegistry } from "../extensions/wire-format.ts";
@@ -129,6 +130,22 @@ function createDefaultProtocolRegistry(): LlmProtocolRegistry {
   reg.register(openaiProtocol);
   return reg;
 }
+
+/** djb2 over a string, hex-encoded. Prefix-cache observability only -- see #observePrefix. */
+function djb2(s: string): string {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+  return h.toString(16);
+}
+
+type PrefixHashes = { prompt: string; tools: string; markers: string };
+
+// sessionId -> last-seen prefix hashes. Same shape as the per-session maps in
+// the extension files (e.g. tool-call-repair's repairsUsed). This file has no
+// SESSION_END hook, so entries are not reclaimed here.
+const lastPrefixHashes = new Map<string, PrefixHashes>();
+
+const PREFIX_COMPONENTS = ["prompt", "tools", "markers"] as const;
 
 export class LlmClient {
   baseUrl: string | null;
@@ -340,6 +357,34 @@ export class LlmClient {
     return this.#buildRequest(messages, modelConfig, tools || null, stream, this.sessionId).body;
   }
 
+  /**
+   * Prefix-cache observability: hash the three prefix components (system
+   * prompt text, serialized tool defs, the mangler's protected marker set --
+   * final after ensureManglerCovers) and log one info line per component that
+   * moved since this session's last request. Measurement only: nothing is
+   * retried, invalidated, or gated on it.
+   */
+  #observePrefix(messages: Message[], tools: Array<ToolDef> | null, sessionId: string): void {
+    const systemMsg = messages.find((m) => m.role === "system");
+    const next: PrefixHashes = {
+      prompt: djb2(systemMsg ? contentToText(systemMsg.content) : ""),
+      tools: djb2(JSON.stringify(tools ?? [])),
+      markers: djb2(this.#mangler?.protectedPrefixes?.().slice().sort().join(",") ?? ""),
+    };
+    const prev = lastPrefixHashes.get(sessionId);
+    if (prev) {
+      for (const component of PREFIX_COMPONENTS) {
+        if (prev[component] !== next[component]) {
+          logger.info(
+            `[prefix-cache] session ${sessionId}: ${component} moved ${prev[component]} -> ${next[component]}`,
+            { sessionId, component, oldHash: prev[component], newHash: next[component] },
+          );
+        }
+      }
+    }
+    lastPrefixHashes.set(sessionId, next);
+  }
+
   /** Build the protocol request (path + body) for a model. */
   #buildRequest(
     messages: Message[],
@@ -349,6 +394,7 @@ export class LlmClient {
     sessionId: string,
   ): { path: string; body: Record<string, unknown> } {
     this.ensureManglerCovers(modelConfig);
+    this.#observePrefix(messages, tools, sessionId);
     const protocol = this.protocolFor(modelConfig);
     const ctx = this.#buildProtocolContext(modelConfig);
     const { path, body } = protocol.buildRequest(messages, modelConfig, tools, stream, ctx);

@@ -1063,6 +1063,11 @@ export class Agent implements AgentLike {
 
   async #performLlmCall(params: LlmRequestParams): Promise<StreamResult> {
     const { messages, modelConfig, toolDefs } = params;
+    // A cancel or abort can land in the awaits of #prepareIteration after its
+    // pre-call check; never issue the request for a stopped run.
+    if (this.shouldStop()) {
+      throw LlmError.Cancelled(this.cancelled ? "Agent cancelled" : "Agent aborted");
+    }
     const runController = new AbortController();
     this.runAbortController = runController;
 
@@ -1072,13 +1077,9 @@ export class Agent implements AgentLike {
     const signal = this.abortSignal;
     let removeAbortForwarder: (() => void) | null = null;
     if (signal?.aborted) {
-      this.cancelled = true;
       runController.abort();
     } else if (signal) {
-      const onAbort = () => {
-        this.cancelled = true;
-        runController.abort();
-      };
+      const onAbort = () => runController.abort();
       signal.addEventListener("abort", onAbort, { once: true });
       removeAbortForwarder = () => signal.removeEventListener("abort", onAbort);
     }
@@ -1416,14 +1417,17 @@ export class Agent implements AgentLike {
   }
 
   /**
-   * Run-lifetime stop predicate, signal-based: true when the current run must halt.
-   * Either a user cancel (cancel() aborts #runAbort) or the host's abortSignal fired (forwarded into #runAbort at run start).
-   * `cancelled` stays the cancel()-owned REPORTING flag and is deliberately not consulted here:
-   * during a run it is implied by #runAbort.signal so the predicate answers from the signals alone.
+   * Run-lifetime stop predicate: true when the current run must halt.
+   * Either a user cancel (cancel() sets `cancelled` and aborts #runAbort) or the host's abortSignal fired (forwarded into #runAbort at run start).
+   * `cancelled` is read because a cancel can land after resetCancel() but before run() wires #runAbort.
    * Call sites that need the reporting reason read `cancelled` beside this predicate (see #prepareIteration).
    */
   shouldStop(): boolean {
-    return (this.#runAbort?.signal.aborted ?? false) || (this.abortSignal?.aborted ?? false);
+    return (
+      this.cancelled ||
+      (this.#runAbort?.signal.aborted ?? false) ||
+      (this.abortSignal?.aborted ?? false)
+    );
   }
 
   /** Tool defs filtered by sandboxMode, maxToolDifficulty, and whitelist/blacklist. */

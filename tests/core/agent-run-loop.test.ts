@@ -167,6 +167,21 @@ describe("Agent run-loop driver", () => {
     expect(agent.cancelled).toBe(true);
   });
 
+  it("a cancel landing in the provider:request hook never issues a request", async () => {
+    const mockLLM = new MockLLMClient({
+      responseSequences: [
+        buildStreamResponse({ content: "must not be produced", usage: { total_tokens: 5 } }),
+      ],
+    });
+    const { agent } = createFixture({ mockLLM });
+    agent.hooks.on(HOOKS.PROVIDER_REQUEST, () => {
+      agent.cancel();
+    });
+
+    await expect(agent.run("hi")).rejects.toThrow(/cancelled/i);
+    expect(mockLLM.callCount).toBe(0);
+  });
+
   // ── turnEnded latch (one turn-end per exit, honest reason) ────────────────
 
   it("cancel mid-run still emits exactly one turn_end with reason cancelled", async () => {
@@ -193,6 +208,49 @@ describe("Agent run-loop driver", () => {
     await expect(runPromise).rejects.toThrow(/cancelled/i);
     expect(turnEnds).toHaveLength(1); // the latch fires once, never twice
     expect(turnEnds[0]!.reason).toBe("cancelled");
+  });
+
+  it("a host abort mid-call is not reported as a user cancel", async () => {
+    const ac = new AbortController();
+    let callStarted: () => void = () => {};
+    const started = new Promise<void>((r) => { callStarted = r; });
+    const client = {
+      markerMangler: null,
+      chatStreamCancellable(
+        _messages: unknown[],
+        _modelConfig: unknown,
+        _toolDefs: unknown[],
+        cancelSignal: AbortSignal | null | undefined,
+      ): AsyncGenerator<Record<string, unknown>> {
+        return (async function* () {
+          callStarted();
+          await new Promise<void>((resolve) => {
+            if (cancelSignal?.aborted) resolve();
+            else cancelSignal?.addEventListener("abort", () => resolve(), { once: true });
+          });
+          throw new Error("Aborted");
+        })();
+      },
+    };
+    const { agent, hooks } = createFixture({
+      mockLLM: client as unknown as MockLLMClient,
+      abortSignal: ac.signal,
+    });
+
+    const turnEnds: Array<{ reason?: string; cancelled?: boolean }> = [];
+    hooks.on(HOOKS.TURN_END, (p: { reason?: string; cancelled?: boolean }) => {
+      turnEnds.push({ reason: p.reason, cancelled: p.cancelled });
+    });
+
+    const runPromise = agent.run("Abort me");
+    await started;
+    ac.abort();
+
+    await expect(runPromise).rejects.toThrow(/abort|cancel/i);
+    expect(turnEnds).toHaveLength(1);
+    expect(turnEnds[0]!.reason).toBe("error");
+    expect(turnEnds[0]!.cancelled).toBe(false);
+    expect(agent.cancelled).toBe(false);
   });
 
   it("a pre-loop failure emits one honest turn_end with reason error", async () => {

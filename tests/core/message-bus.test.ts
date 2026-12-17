@@ -731,6 +731,30 @@ describe("MessageBus — processing behavior", () => {
     expect(resetCalled).toBe(true);
   });
 
+  it("a cancel landing between resetCancel and run start stops before any LLM call", async () => {
+    const mockLLM = new MockLLMClient({
+      responseSequences: [
+        buildStreamResponse({ content: "must not be produced", usage: { total_tokens: 5 } }),
+      ],
+    });
+    const sink = createMockSink();
+    const { agent, hooks } = createFixture({ mockLLM, sink });
+    // The window: resetCancel() ran, then the bus awaits the INPUT pipeline.
+    // Cancelling here must stop the turn, not send the request.
+    hooks.on(HOOKS.INPUT, () => {
+      agent.cancel();
+    });
+    const bus = new MessageBus({
+      sessionManager: createMockSessionManager(() => agent),
+      sink,
+    });
+
+    await bus._processMessage("hello");
+
+    expect(mockLLM.callCount).toBe(0);
+    expect(agent.cancelled).toBe(true);
+  });
+
   it("passes harness provenance from queue items to agent.run", async () => {
     const runArgs: Array<unknown> = [];
     const agent = createMockAgent({

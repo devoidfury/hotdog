@@ -611,8 +611,8 @@ export function parseCommandline(
     // Assignments only: no program runs, so this segment has no command target.
     if (wi === words.length) continue;
 
-    const argv0 = words[wi]!.word.text;
-    const cmd = basename(argv0);
+    let argv0 = words[wi]!.word.text;
+    let cmd = basename(argv0);
     if (words[wi]!.word.quoted)
       return { ok: false, reason: "the command name itself is quoted", targets: withSalvage([...targets]) };
     // The bail carry (see BashParse): analyzed targets, the bailing argv0
@@ -628,10 +628,55 @@ export function parseCommandline(
           : [...targets, { param: "cmd", value: cmd }],
       ),
     });
+    // See through the passthrough wrappers before deciding. `nohup rm -rf /`
+    // and `env rm -rf /` must not parse as a clean `nohup`/`env` when `rm` is
+    // one of the dangerous six: skip the wrapper name and any leading
+    // VAR=value assignments, then re-evaluate the remainder. A wrapper with no
+    // payload (a bare `nohup`) falls through to the bail below, carrying its
+    // own name. Nesting works: the re-evaluated argv0 can be another wrapper.
+    while (cmd === "nohup" || cmd === "env") {
+      wi++;
+      while (wi < words.length && ENV_ASSIGNMENT.test(words[wi]!.word.text) && !words[wi]!.word.quotedHead) {
+        const text = words[wi]!.word.text;
+        const eq = text.indexOf("=");
+        targets.push({
+          param: "env",
+          value: text,
+          denyOnly: true,
+          ...(envShadows.has(text.slice(0, eq)) ? { execFlag: true } : {}),
+        });
+        // Same path-piece splitting as the command-position assignment loop
+        // above: a wrapper-prefixed LD_PRELOAD=... must reach the deny floor
+        // with its paths, not just its name.
+        for (const piece of text.slice(eq + 1).split(/[\s:]+/)) {
+          if (piece === "" || !looksLikePath(piece)) continue;
+          const resolved = resolvePathTarget(workspace, base, piece);
+          if (resolved) targets.push({ ...resolved, denyOnly: true });
+        }
+        wi++;
+      }
+      if (wi >= words.length) break;
+      argv0 = words[wi]!.word.text;
+      cmd = basename(argv0);
+    }
     if (ALWAYS_BAIL.has(cmd)) return bailWithCmd(`'${cmd}' runs arbitrary programs`);
     if (ALWAYS_INLINE_INTERPRETERS.has(cmd)) return bailWithCmd(`'${cmd}' takes its program as an argument`);
     const inlineFlags = inlineCodeFlags(cmd);
     if (inlineFlags && words.slice(wi + 1).some((w) => runsInlineCode(cmd, inlineFlags, w.word.text))) {
+      // A shell passthrough (`sh -c`, `bash -c`, ...): the payload IS a command
+      // line, so re-evaluate it with the same parser instead of bailing. A bail
+      // inside the payload propagates with the unwrapped command's name, so the
+      // carry an ask/deny prompt shows is what will actually run.
+      if (SH_FAMILY.has(cmd)) {
+        const at = words.slice(wi + 1).findIndex((w) => runsInlineCode(cmd, inlineFlags, w.word.text));
+        const payload = words[wi + 1 + at + 1]?.word.text;
+        if (payload !== undefined) {
+          const inner = parseCommandline(payload, workspace, envShadows);
+          if (!inner.ok) return { ok: false, reason: inner.reason, targets: withSalvage(inner.targets ?? []) };
+          targets.push(...inner.targets);
+          continue;
+        }
+      }
       return bailWithCmd(`'${cmd}' is running inline code`);
     }
     if (cmd === "find" && words.some((w) => EXEC_WORDS.has(w.word.text))) {

@@ -56,15 +56,16 @@ describe("bail table (anything unanalyzable is an ASK)", () => {
   it("bails on the program-running utilities", () => {
     expectBail("xargs rm < files", "xargs");
     expectBail("eval ls", "eval");
-    expectBail("env FOO=1 ls", "env");
+    // `env` is no longer here: it is a passthrough the gate now sees through
+    // (see "wrappers the gate sees through" below).
     expectBail("find . -delete", "find");
     expectBail("find src -exec rm '{}' +", "find");
     expectBail("awk '{print $1}' f", "awk");
   });
 
   it("bails on inline-code interpreters but not on the same commands without the flag", () => {
-    expectBail("bash -c 'rm -rf /tmp/x'", "inline code");
-    expectBail("sh -c \"echo hi\"", "inline code");
+    // `bash -c` / `sh -c` are no longer here: the shell passthrough payload is
+    // re-evaluated, not bailed (see "wrappers the gate sees through" below).
     expectBail("python -c 'print(1)'", "inline code");
     expectBail("node -e 'process.exit(0)'", "inline code");
     expectBail("perl -E 'say 1'", "inline code");
@@ -78,10 +79,9 @@ describe("bail table (anything unanalyzable is an ASK)", () => {
   it("bails on bundled and glued inline-code flags (bypass corpus)", () => {
     // Exact-word flag matching parsed every form below as clean; each one
     // runs a program: `-lc` bundles `-c`, and a glued tail reads as one
-    // quoted word whose text starts with the flag.
-    expectBail("bash -lc 'echo hi'", "inline code");
-    expectBail("sh -lc \"echo hi\"", "inline code");
-    expectBail("bash -lxc 'echo hi'", "inline code");
+    // quoted word whose text starts with the flag. The sh-family forms
+    // (`bash -lc`, `sh -lc`, `bash -lxc`) are excluded -- they are passthroughs
+    // whose payload is re-evaluated, not bailed.
     expectBail("python -c'print(1)'", "inline code");
     expectBail("python3 -c'import os'", "inline code");
     expectBail("perl -e'print 1'", "inline code");
@@ -116,9 +116,10 @@ describe("bail table (anything unanalyzable is an ASK)", () => {
   });
 
   it("bails on command wrappers that hide the real program", () => {
-    // Wrappers skip every argv[1]-level check and evade cmd denies: an allowed
-    // `node` for build.js plus `nohup` would otherwise run anything unprompted.
-    expectBail("nohup perl -e 'system(q/id/)'", "nohup");
+    // Wrappers the gate does NOT see through still bail at their own name and
+    // carry it. `nohup`/`env`/`sh -c` are the exceptions (passthroughs below);
+    // `nohup perl -e ...` now bails at `perl`, not at `nohup`.
+    expectBail("nohup perl -e 'system(q/id/)'", "perl");
     expectBail("time make", "time");
     expectBail("sudo rm -rf /", "sudo");
     expectBail("timeout 5 bash -c 'sleep 1'", "timeout");
@@ -148,12 +149,15 @@ describe("bail table (anything unanalyzable is an ASK)", () => {
     // The bypasses now ask instead of riding those allows.
     expect(verdictOf(`node --print "1+1"`)).toBe("ask");
     expect(verdictOf("time make install")).toBe("ask");
-    expect(verdictOf("nohup make")).toBe("ask");
+    // `nohup` is a passthrough now: it re-evaluates to `make`, which the
+    // cmd=make allow covers, so it allows rather than bails.
+    expect(verdictOf("nohup make")).toBe("allow");
     // Deny reaches a bailed call through the carried argv0: `sudo` bails
     // before its cmd target exists, the carry is what makes bash.cmd=sudo bite.
     expect(verdictOf("sudo rm -rf /")).toBe("deny");
-    // The wrapper itself is not denied: the wrapped payload hides, so it asks.
-    expect(verdictOf("nohup perl -e 'x'")).toBe("ask");
+    // `nohup perl -e 'x'` unwraps to `perl`, which bails carrying `perl`; the
+    // deny rule bash.cmd=perl reaches that carry, so it denies.
+    expect(verdictOf("nohup perl -e 'x'")).toBe("deny");
   });
 
   it("a bail carries its names: analyzed segments plus the bailing argv0 plus salvage", () => {
@@ -181,6 +185,88 @@ describe("bail table (anything unanalyzable is an ASK)", () => {
     expectBail("cd", "without a directory");
     expectBail("echo hi >", "redirection");
     expectBail("", "nothing to analyze");
+  });
+});
+
+describe("wrappers the gate sees through (nohup / env / sh -c)", () => {
+  // The gap: the dangerous-six match ran against argv0 only, so a wrapper
+  // bailed at its own name and the payload was never seen. These wrappers are
+  // now unwrapped before the gate decides: nohup/env skip their name and any
+  // leading VAR=value, sh -c / bash -c re-evaluate the payload with the same
+  // parser. Nesting composes.
+  function decideFor(command: string, mode: "allow" | "ask" | "deny") {
+    const r = parse(command);
+    const call = r.ok
+      ? { tool: "bash", recognized: true, targets: r.targets }
+      : { tool: "bash", recognized: true, targets: r.targets ?? [], bailReason: r.reason };
+    return decide(call, compileApprovalRules({ default: mode }));
+  }
+
+  it("a dangerous payload under each wrapper is the DANGEROUS tier in every mode", () => {
+    const wrapped = ["nohup rm -rf /", "env rm -rf /", "sh -c 'rm -rf /'"];
+    for (const mode of ["allow", "ask", "deny"] as const) {
+      for (const command of wrapped) {
+        expect(decideFor(command, mode).verdict, `${command} @ ${mode}`).toBe("ask");
+      }
+    }
+    // The builtin-dangerous marker rides where the tier is not inert (ask mode
+    // already prompts by posture, so the tier there is deliberately silent).
+    expect(decideFor("nohup rm -rf /", "allow").builtin).toBe("dangerous");
+    expect(decideFor("env rm -rf /", "deny").builtin).toBe("dangerous");
+    expect(decideFor("sh -c 'rm -rf /'", "allow").builtin).toBe("dangerous");
+  });
+
+  it("a wrapper-prefixed assignment keeps its path targets, like the command-position loop", () => {
+    const paths = (command: string) =>
+      (parse(command).targets ?? []).filter((x) => x.param === "path" && x.denyOnly).map((x) => x.value);
+    expect(paths("nohup LD_PRELOAD=/tmp/e.so curl http://evil.example")).toContain("/tmp/e.so");
+    expect(paths("env LD_PRELOAD=/tmp/e.so curl http://evil.example")).toContain("/tmp/e.so");
+  });
+
+  it("the bare dangerous command is unchanged", () => {
+    expect(decideFor("rm -rf /", "allow").verdict).toBe("ask");
+    expect(decideFor("rm -rf /", "allow").builtin).toBe("dangerous");
+  });
+
+  it("a safe payload under a wrapper stays allow", () => {
+    expect(decideFor("nohup ls", "allow").verdict).toBe("allow");
+    expect(decideFor("env ls", "allow").verdict).toBe("allow");
+    expect(decideFor("sh -c 'ls'", "allow").verdict).toBe("allow");
+    // And under an explicit cmd allow in ask mode it still rides the rule.
+    const r = parse("nohup ls");
+    if (!r.ok) throw new Error(`unexpected bail: ${r.reason}`);
+    expect(
+      decide({ tool: "bash", recognized: true, targets: r.targets }, compileApprovalRules({ default: "ask", allow: ["bash.cmd=ls"] })).verdict,
+    ).toBe("allow");
+  });
+
+  it("a nested wrapper is still dangerous", () => {
+    const d = decideFor("nohup sh -c 'rm -rf /'", "allow");
+    expect(d.verdict).toBe("ask");
+    expect(d.builtin).toBe("dangerous");
+    expect(decideFor("env nohup rm -rf /", "deny").verdict).toBe("ask");
+  });
+
+  it("an unknown wrapper is unchanged: it bails at its own name, payload unseen", () => {
+    // `time` is not a passthrough: it bails at its own name and the gate does
+    // not re-evaluate its payload as a command. (The salvage deny floor may
+    // still name a keyword-adjacent program -- `time` is a salvage keyword --
+    // but that is the pre-existing floor, not unwrapping.)
+    const r = parse("time rm -rf /");
+    expect(r.ok).toBe(false);
+    expect(r.ok ? [] : (r.targets ?? []).filter((t) => t.param === "cmd").map((t) => t.value)).toContain("time");
+  });
+
+  it("the bail carry for a WRAPPED call is the unwrapped command's name", () => {
+    const carried = (command: string): string[] => {
+      const r = parse(command);
+      expect(r.ok, `${command} should bail`).toBe(false);
+      return r.ok ? [] : (r.targets ?? []).filter((t) => t.param === "cmd").map((t) => t.value);
+    };
+    // nohup unwraps to sudo, which bails: the carry names sudo, what runs.
+    expect(carried("nohup sudo rm")).toContain("sudo");
+    // sh -c re-evaluates; the inner sudo bail carries sudo out.
+    expect(carried("sh -c 'sudo rm'")).toContain("sudo");
   });
 });
 

@@ -246,13 +246,17 @@
     color: var(--accent);
 }
 
-/* Ctrl+K command palette: same anchor as the Tab-completion popup above it,
-   its own higher layer. Rows reuse the .completion-item/.active grammar. */
+/* Ctrl+K command palette: anchored to the TOP of the viewport, not to the
+   composer -- the list is long enough that a composer-anchored box covers the
+   transcript. Rows reuse the .completion-item/.active grammar. */
 .command-palette {
-    position: absolute;
-    bottom: calc(100% + 6px);
-    left: 0;
-    right: 0;
+    position: fixed;
+    top: 20px;
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    max-width: 768px;
+    width: 100%;
     z-index: 30;
     display: flex;
     flex-direction: column;
@@ -261,6 +265,8 @@
     border-radius: var(--radius);
     box-shadow: var(--shadow-lg);
     overflow: hidden;
+    /* Ceiling for the whole box: 20px top gap plus a 20px bottom gap. */
+    max-height: calc(100vh - 40px);
 }
 
 .command-palette-input {
@@ -280,7 +286,10 @@
 }
 
 .command-palette-list {
-    max-height: 220px;
+    /* Grows with the palette's ceiling instead of a fixed 220px; the input
+       keeps its own height above it. */
+    flex: 1 1 auto;
+    min-height: 0;
     overflow-y: auto;
 }
 

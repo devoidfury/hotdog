@@ -640,6 +640,9 @@ export async function createWebuiServer(
       message(ws, data) {
         wsServer.onMessage(ws, data);
       },
+      pong(ws) {
+        wsServer.onPong(ws);
+      },
       close(ws) {
         wsServer.onClose(ws);
       },

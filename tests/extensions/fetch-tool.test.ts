@@ -4,6 +4,7 @@ import {
   FetchTool,
   isPrivateAddress,
   assertPublicHost,
+  resolvePublicHost,
   create as createFetchExtension,
   fetchWithSafeRedirects,
 } from "@extensions/fetch-tool/index.ts";
@@ -892,7 +893,7 @@ describe("FetchTool integration", () => {
   });
 
   describe("redirect SSRF protection", () => {
-    const allowAll = async () => null;
+    const allowAll = async () => ({ error: null, address: null });
 
     function args(
       overrides: { method?: string; body?: string | null; headers?: Record<string, string> } = {},
@@ -907,7 +908,7 @@ describe("FetchTool integration", () => {
       };
     }
 
-    const opts = (checkHost: (host: string) => Promise<string | null>) => ({
+    const opts = (checkHost: (host: string) => Promise<{ error: string | null; address: string | null }>) => ({
       allowedSchemes: ["http", "https"],
       checkHost,
     });
@@ -929,7 +930,7 @@ describe("FetchTool integration", () => {
           `${BASE_URL}/redirect/private`,
           args(),
           5000,
-          opts(assertPublicHost),
+          opts(async (h) => ({ error: await assertPublicHost(h), address: null })),
         ),
       ).rejects.toThrow(/private or reserved/);
     });
@@ -1056,6 +1057,79 @@ describe("FetchTool integration", () => {
       });
       expect(openTool.toToolDef().function.description).not.toContain("redirect targets");
     });
+  });
+});
+
+// ── DNS rebinding: the connection is pinned to the validated address ──
+
+describe("fetch-tool DNS rebinding pinning", () => {
+  const pinArgs = (url: string) => ({
+    url,
+    method: "GET" as const,
+    headers: {},
+    body: null,
+    showOriginal: false,
+    host: null,
+  });
+
+  it("pins the hop to the validated address so a hostile resolver cannot answer private at connect time", async () => {
+    const seen: Array<{ url: string; host: string | null }> = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push({ url: String(input), host: new Headers(init?.headers as HeadersInit).get("host") });
+      return new Response("ok");
+    }) as typeof fetch;
+    try {
+      // First resolution is public; a hostile resolver would answer
+      // 169.254.169.254 at connect time. Pinned, the connection never
+      // re-resolves, so that answer is unreachable.
+      const resolver = async () => [{ address: "93.184.216.34" }];
+      const check = await resolvePublicHost("rebind.example", resolver);
+      expect(check.error).toBeNull();
+      const resp = await fetchWithSafeRedirects(
+        "http://rebind.example/x",
+        pinArgs("http://rebind.example/x"),
+        5000,
+        { allowedSchemes: ["http", "https"], checkHost: (h) => resolvePublicHost(h, resolver), pinnedAddress: check.address },
+      );
+      expect(resp.status).toBe(200);
+      expect(seen[0]!.url).toContain("93.184.216.34");
+      expect(seen[0]!.url).not.toContain("rebind.example");
+      expect(seen[0]!.host).toBe("rebind.example");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("re-pins each redirect hop to that hop's validated address", async () => {
+    const seen: string[] = [];
+    const realFetch = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      seen.push(String(input));
+      calls++;
+      return calls === 1
+        ? new Response(null, { status: 302, headers: { location: "http://second.example/y" } })
+        : new Response("ok");
+    }) as typeof fetch;
+    try {
+      const resp = await fetchWithSafeRedirects(
+        "http://first.example/x",
+        pinArgs("http://first.example/x"),
+        5000,
+        {
+          allowedSchemes: ["http", "https"],
+          checkHost: async (h) => (h === "second.example" ? { error: null, address: "93.184.216.35" } : { error: null, address: null }),
+          pinnedAddress: "93.184.216.33",
+        },
+      );
+      expect(resp.status).toBe(200);
+      expect(seen[0]).toContain("93.184.216.33");
+      expect(seen[1]!).toContain("93.184.216.35");
+      expect(seen[1]!).not.toContain("second.example");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 });
 

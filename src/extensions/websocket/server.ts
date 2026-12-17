@@ -42,6 +42,7 @@ import {
   resumedHeldQuestions,
 } from "./resume.ts";
 import { routeMessage } from "./message-routing.ts";
+import { SocketKeepalive } from "./keepalive.ts";
 import {
   WORKSPACE_STATUS_SERVICE,
   createWorkspaceStatusRelay,
@@ -161,6 +162,9 @@ export interface CreateWsServerOptions {
   questionStrategy?: string;
   auth?: AuthMiddleware;
   profiles?: Record<string, SwitchProfile>;
+  /** Injectable keepalive timer for deterministic tests (the streamBatchTimer
+   *  precedent). Omitted = real setInterval. */
+  keepaliveTimer?: (cb: () => void, ms: number) => () => void;
 }
 
 export interface WsServer {
@@ -176,6 +180,8 @@ export interface WsServer {
   ) => void;
   onMessage: (ws: HotdogServerSocket<unknown>, raw: string | Buffer) => void;
   onClose: (ws: HotdogServerSocket<unknown>) => void;
+  /** The transport's `pong` hook: resets this socket's keepalive miss count. */
+  onPong: (ws: HotdogServerSocket<unknown>) => void;
   startCleanupLoop: () => void;
   stopCleanupLoop: () => void;
   /** SIGTERM commit-point drain: wait (bounded) for in-flight turns to
@@ -196,6 +202,7 @@ export function createWsServer(
     questionStrategy = "wait",
     auth,
     profiles,
+    keepaliveTimer,
   } = options;
 
   const sharedLlmClient = core.createLlmClient();
@@ -770,10 +777,22 @@ export function createWsServer(
     );
   }
 
+  // One keepalive per live socket, keyed by the socket itself; onClose is the
+  // only path that removes a socket from the hub, so it is the only place an
+  // entry is dropped.
+  const keepalives = new Map<HotdogServerSocket<unknown>, SocketKeepalive>();
+
   function onUpgrade(
     req: { url: string; headers?: Record<string, string> },
     ws: HotdogServerSocket<unknown>,
   ): void {
+    // Keepalive first: a socket waiting on AUTH is pinged too (its reaper is
+    // a separate bound), and every exit below -- bad token, pending auth,
+    // attach -- ends in onClose, which stops the interval.
+    const keepalive = new SocketKeepalive({ ws, setTimer: keepaliveTimer });
+    keepalives.set(ws, keepalive);
+    keepalive.start();
+
     const url = new URL(req.url, `http://${req.headers?.host || "localhost"}`);
     const token = url.searchParams.get("token");
 
@@ -891,6 +910,9 @@ export function createWsServer(
   }
 
   function onClose(ws: HotdogServerSocket<unknown>): void {
+    // No timer outlives its socket.
+    keepalives.get(ws)?.stop();
+    keepalives.delete(ws);
     if (ws.activeSessionId && ws.activeChannel) {
       registry.removeChannel(ws.activeSessionId, ws.activeChannel);
       ws.activeChannel.close();
@@ -905,6 +927,7 @@ export function createWsServer(
     onUpgrade,
     onMessage,
     onClose,
+    onPong: (ws) => keepalives.get(ws)?.onPong(),
     startCleanupLoop: () => registry.startCleanupLoop(sessionTimeoutMin),
     stopCleanupLoop: () => registry.stopCleanupLoop(),
     drainSessions: (timeoutMs?: number) => registry.drainSessions(timeoutMs),

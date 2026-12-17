@@ -18,6 +18,19 @@ export const MAX_SUBAGENT_LINEAGE_ROWS = 200;
 // message after open), short enough that anonymous sockets do not pile up.
 export const PENDING_AUTH_TIMEOUT_MS = 30_000;
 
+// Keepalive ping cadence. A client that stops reading (suspended tab, slept
+// laptop, black-holed network) keeps readyState OPEN forever -- TCP notices
+// nothing -- so outbound frames queue in this process unboundedly. One ping
+// per 30s is far below any middlebox idle timeout and costs one frame per
+// socket per half-minute.
+export const WS_PING_INTERVAL_MS = 30_000;
+
+// Consecutive intervals with no pong before the socket is closed. One miss
+// can be a lost pong on a busy link; two in a row (60s of silence) means the
+// peer is gone, and a graceful close lets the client's own 3s reconnect plus
+// cursor re-attach recover it.
+export const WS_PONG_MISSES_BEFORE_CLOSE = 2;
+
 // Idle-cleanup grace: this many recently-active, client-free sessions stay
 // hot past the idle timeout ("what was I doing" window); the rest go cold.
 export const MAX_HOT_IDLE_SESSIONS = 3;

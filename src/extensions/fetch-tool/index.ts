@@ -217,11 +217,13 @@ export class FetchTool {
     const { url, method, showOriginal, host } = args;
     const fetchArgs = { ...args, headers: withDefaultAccept(args.headers, showOriginal) };
 
+    let pinnedAddress: string | null = null;
     if (!allowPrivateHosts && host) {
-      const hostError = await assertPublicHost(host);
-      if (hostError) {
-        return ToolResult.err(hostError);
+      const check = await resolvePublicHost(host);
+      if (check.error) {
+        return ToolResult.err(check.error);
       }
+      pinnedAddress = check.address;
     }
 
     try {
@@ -232,7 +234,8 @@ export class FetchTool {
         ? await hotdogFetch(url, fetchArgs, timeoutMs)
         : await fetchWithSafeRedirects(url, fetchArgs, timeoutMs, {
             allowedSchemes,
-            checkHost: assertPublicHost,
+            checkHost: resolvePublicHost,
+            pinnedAddress,
           });
       const contentType = resp.headers.get("content-type") || "";
       const isJson = contentType.includes("application/json");
@@ -315,9 +318,11 @@ export class FetchTool {
 
 export interface SafeRedirectOptions {
   allowedSchemes: string[];
-  /** Returns a refusal message for a host that must not be fetched, or null when allowed. */
-  checkHost: (host: string) => Promise<string | null>;
+  /** Public-host gate per hop: refusal message (or null when allowed) plus the resolved address to pin the hop's connection to. */
+  checkHost: (host: string) => Promise<HostCheck>;
   maxRedirects?: number;
+  /** Resolved address for the FIRST hop (from the caller's pre-check); pinned like redirect hops. */
+  pinnedAddress?: string | null;
 }
 
 /**
@@ -326,14 +331,17 @@ export interface SafeRedirectOptions {
  *
  * fetch() follows redirects by default, so a public host that 302s to a
  * private one (cloud metadata, localhost services) would bypass the
- * private-host check. Each hop is re-validated before following.
+ * private-host check. Each hop is re-validated before following, and each
+ * hop's connection is pinned to the address the gate validated (see
+ * pinHop), so a hostile resolver cannot answer a different address at
+ * connect time.
  * @internal Exported for testing.
  */
 export async function fetchWithSafeRedirects(
   url: string,
   args: FetchArgs,
   timeoutMs: number,
-  { allowedSchemes, checkHost, maxRedirects = MAX_REDIRECTS }: SafeRedirectOptions,
+  { allowedSchemes, checkHost, maxRedirects = MAX_REDIRECTS, pinnedAddress }: SafeRedirectOptions,
 ): Promise<Response> {
   let current = url;
   let method = args.method;
@@ -346,6 +354,9 @@ export async function fetchWithSafeRedirects(
   // strip authorization cross-host). Origin of the previous hop; null until
   // the first hop runs.
   let prevOrigin: string | null = null;
+  // Hop 0's connection is pinned to the address the caller's pre-check
+  // validated; redirect hops re-pin from their own checkHost result below.
+  let pinned = pinnedAddress ? pinHop(url, pinnedAddress) : null;
 
   for (let hop = 0; ; hop++) {
     let headers = args.headers;
@@ -357,12 +368,12 @@ export async function fetchWithSafeRedirects(
 
     // The shared deadline owns the timeout; a per-hop timeoutMs here would
     // multiply it across the chain.
-    const resp = await hotdogFetch(current, {
+    const resp = await hotdogFetch(pinned ? pinned.url : current, {
       ...args,
       method,
       body,
       redirect: "manual",
-      headers,
+      headers: pinned ? { ...headers, host: pinned.host } : headers,
       signal: deadline,
     });
 
@@ -391,10 +402,11 @@ export async function fetchWithSafeRedirects(
 
     const nextHost = next.hostname.replace(/^\[|\]$/g, "");
     if (nextHost) {
-      const hostError = await checkHost(nextHost);
-      if (hostError) {
-        throw new Error(`Redirect refused: ${hostError}`);
+      const check = await checkHost(nextHost);
+      if (check.error) {
+        throw new Error(`Redirect refused: ${check.error}`);
       }
+      pinned = check.address ? pinHop(next.href, check.address) : null;
     }
 
     // Per the fetch spec, 303 always becomes a GET, and 301/302 downgrade
@@ -558,30 +570,66 @@ function parseArgs(input: string | Record<string, unknown> | null, allowedScheme
  * Redirect targets are NOT checked here: callers must follow redirects
  * manually and re-validate each hop (see fetchWithSafeRedirects), because
  * fetch() follows redirects blindly by default.
- *
- * Known ceiling: DNS rebinding -- fetch() re-resolves the name when it
- * connects, so a hostile resolver could return a public address here and a
- * private one at connect time. Closing that gap would require pinning the
- * connection to the resolved IP, which breaks SNI/virtual hosting.
  * @internal Exported for testing.
  */
 export async function assertPublicHost(host: string): Promise<string | null> {
+  return (await resolvePublicHost(host)).error;
+}
+
+/** Result of the public-host gate: a refusal message (or null when allowed) plus the resolved address. */
+export interface HostCheck {
+  error: string | null;
+  /** First resolved address; null for refused hosts and IP literals (already pinned by definition). */
+  address: string | null;
+}
+
+/**
+ * The gate engine behind assertPublicHost. Also returns the resolved address
+ * so callers can PIN the connection to it: fetch() re-resolves the hostname
+ * at connect time, so a hostile resolver could answer public here and a
+ * private one (169.254.169.254, any RFC1918 range) at connect -- the DNS
+ * rebinding gap. Pinning the request to the validated address closes it.
+ * `resolver` is a test seam; production uses node:dns lookup.
+ */
+export async function resolvePublicHost(
+  host: string,
+  resolver: (host: string, opts: { all: true }) => Promise<Array<{ address: string }>> = lookup,
+): Promise<HostCheck> {
   if (isIP(host) !== 0) {
-    return isPrivateAddress(host) ? privateHostError(host, host) : null;
+    return isPrivateAddress(host)
+      ? { error: privateHostError(host, host), address: null }
+      : { error: null, address: host };
   }
 
   let addresses: Array<{ address: string }>;
   try {
-    addresses = await lookup(host, { all: true });
+    addresses = await resolver(host, { all: true });
   } catch (e) {
-    return `Could not resolve host '${host}': ${(e as Error).message}. Refusing to fetch unresolved hosts.`;
+    return { error: `Could not resolve host '${host}': ${(e as Error).message}. Refusing to fetch unresolved hosts.`, address: null };
   }
   for (const { address } of addresses) {
     if (isPrivateAddress(address)) {
-      return privateHostError(host, address);
+      return { error: privateHostError(host, address), address: null };
     }
   }
-  return null;
+  return { error: null, address: addresses[0]?.address ?? null };
+}
+
+/**
+ * Pin a hop's fetch to the validated address: the URL's host becomes the IP
+ * (bracketed for v6) so the connection cannot re-resolve, and a Host header
+ * carries the original host[:port] for virtual hosting. Strategy note: Bun's
+ * fetch exposes neither the connected socket nor a custom lookup, so the
+ * post-connect re-check alternative is not achievable; pinning is. Cost:
+ * for https the SNI is the IP literal (Bun omits/derives SNI from the URL
+ * host), which SNI-routed vhosts do not see -- Host-header routing still
+ * works, and the gate's correctness no longer depends on the resolver.
+ */
+function pinHop(url: string, address: string): { url: string; host: string } {
+  const u = new URL(url);
+  const host = u.host;
+  u.hostname = isIP(address) === 6 ? `[${address}]` : address;
+  return { url: u.href, host };
 }
 
 function privateHostError(host: string, resolved: string): string {

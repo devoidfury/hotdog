@@ -14,6 +14,7 @@ import { toolContentMeta, toolContentMetaAll, toolContentText, wrapperContentTex
 import { ctxByIndex, deriveCallDurationsByIndex, parseEntryTs, turnFinalDurationsByIndex, type CtxUsage } from "@utils/session-turns.ts";
 import { ToolBlockController, type ToolDisplayWire } from "./tool-block.tsx";
 import { createRowMounts, type RowHandle, type RowMounts } from "./row-mount.ts";
+import { createJumpButton } from "./jump-button.ts";
 import { BubbleNotice, ErrorRow } from "./rows/bubble-row.tsx";
 import { SystemRow } from "./rows/system-row.tsx";
 import { AttachFallbackRow } from "./rows/attach-fallback-row.tsx";
@@ -580,9 +581,7 @@ export function createMessageList(
   /** Feed buffered text bytes through the streaming engine into the live row. */
   function applyTextBytes(text: string): void {
     const row = ensureAssistantRow();
-    // The engine's exclusive target: the childless md host captured by the
-    // row's once-per-row ref (HEAD read it per frame through
-    // `el.querySelector(".content")` -- same node, one lookup saved).
+    // The engine's exclusive target: the row's childless md host.
     const contentDiv = row.mdHost;
     if (!streamingParser) {
       streamingParser = createStreamingParser();
@@ -672,12 +671,9 @@ export function createMessageList(
       lastTurnCallMs = undefined;
       usageAwaitingBar = false;
       lastBar = null;
-      // Per-model-call tell. Only a transition THIS view watched (it saw the
-      // turn idle, now it runs) opens a call with nothing streamed: a fresh
-      // view attaching mid-turn re-derives the tell from what IT holds
-      // uncommitted (inFlightContent) -- the burst's committed rows are
-      // EARLIER calls of the turn, no evidence about the call running now.
-      // Same doctrine as the turn clock's workingBaseline flag above.
+      // Per-model-call tell: only a transition THIS view watched opens a call
+      // with nothing streamed; a mid-turn attach re-derives via inFlightContent
+      // (same doctrine as workingBaseline above).
       requestPending = true;
       if (workingSeen && !workingValue) {
         streamedVisible = false;
@@ -703,11 +699,8 @@ export function createMessageList(
     turnStartMs = null;
     finalizeAssistant({ ts: Date.now(), durationMs, ctx: lastTurnCtx, callMs: lastTurnCallMs });
     // The turn closed on a tool/reasoning round: the final response's bar
-    // landed at the tool boundary with no duration (the turn was still
-    // open). The wall-clock total is known now -- attach it there, so the
-    // stopped row carries "Worked for X" like any completed final row. The
-    // attach is the bar's own (idempotent) re-render: a bar that already
-    // carries a total -- or died with the transcript -- claims nothing.
+    // landed at the tool boundary with no duration; attach the now-known
+    // total so the stopped row carries "Worked for X" like any completed row.
     if (durationMs !== undefined) lastBar?.setWorked(durationMs);
     lastTurnCtx = undefined;
     lastTurnCallMs = undefined;
@@ -724,11 +717,6 @@ export function createMessageList(
     refreshRetryAffordance();
   }
 
-  /**
-   * The optimistic request edge (composer send / Stop). The row follows the
-   * click, not the round trip; the wire's working edges land afterwards and
-   * re-attest the same posture through noteWorking.
-   */
   function setRequestPending(pending: boolean): void {
     if (pending) {
       // Only a FRESH request re-opens the tell: a mid-run steer must not
@@ -755,10 +743,8 @@ export function createMessageList(
     flushStreamingFrames();
     // The preview bubble is the visible activity now: the row retires.
     noteVisibleOutput(true);
-    // Preview bytes by posture (self-describing frame, see
-    // s2cStreamingToolCall): a `delta` APPENDS to the slot's buffer, an
-    // `args` frame REPLACES it (legacy cumulative). A merged-window delta
-    // frame is just a bigger append.
+    // Preview bytes by posture: `delta` appends, `args` replaces (see
+    // StreamingToolCallMessage). A merged-window delta frame is just a bigger append.
     let previewText: string;
     if (typeof delta === "string") {
       previewText = `${inflightToolArgs.get(index) ?? ""}${delta}`;
@@ -769,10 +755,8 @@ export function createMessageList(
     } else {
       previewText = inflightToolArgs.get(index) ?? "";
     }
-    // The bubble is the registry row for this slot (kind PREVIEW_ROW, key
-    // the wire index). Per-frame updates re-render the mount: the diff
-    // patches the header-name and preview TEXT nodes in place (DomText.data),
-    // not the textContent setter's detach-and-reappend.
+    // The bubble is the registry row for this slot (kind PREVIEW_ROW, key the
+    // wire index); per-frame re-renders patch TEXT nodes in place (DomText.data).
     const key = String(index);
     const row = rowMounts.lookup(PREVIEW_ROW, key);
     if (!row) {
@@ -830,13 +814,10 @@ export function createMessageList(
    * Creation-time honoring in `ensureThinkingEl` is unchanged: blocks that
    * arrive after a flip are born with the right class.
    *
-   * Both flips RE-DERIVE the Thinking row (symmetric with
-   * the attach-time driving): the row covers the reasoning phase while
-   * reasoning is hidden, so the SET-HIDE path must re-evaluate a decision
-   * that already fired while the reasoning was visible -- a call in flight
-   * with no plain content streamed yet takes the row back; content already
-   * streaming keeps it down. The SET-SHOW path retires the row once reasoning
-   * blocks actually appear.
+   * Both flips RE-DERIVE the Thinking row (see streamedPlain above): the row
+   * covers the reasoning phase while reasoning is hidden, so SET-HIDE takes
+   * the row back unless plain content already streamed; SET-SHOW retires it
+   * once reasoning blocks appear.
    */
   function setHideThinking(v: boolean): void {
     // The re-derive below reads the thinking block's content: land buffered
@@ -965,10 +946,7 @@ export function createMessageList(
     *  clear()/destroy() tear trees down through unmountAllRows and external
     *  cuts (settleEdit) go through removeRow. */
   const rowMounts = createRowMounts(appendRow);
-  // Register the container -> registry pairing so a lazy-history page
-   // rendered by a MIRROR manager (same factory, own registry, own scratch
-   // container) can hand its registrations to this one at splice time
-   // (renderOlderEntries; the registryByContainer WeakMap).
+  // Register the container -> registry pairing (see registryByContainer above).
   registryByContainer.set(container, rowMounts);
 
   /** The nearest prompt row ABOVE `from` that carries an id (the text a failed
@@ -1090,9 +1068,7 @@ export function createMessageList(
     // re-creates the row (the old selector's behavior) instead of rendering
     // into a removed host; rows spliced in from a lazy-history page are
     // THIS registry's rows and tear down the same way (reachable once
-    // replay stamps clientMessageId; pinned at the registry level). Queued
-    // bookkeeping rides the same sweep: a cut row's settle slot is spent
-    // with it (an echo drops on echoedIds anyway -- hygiene, not behavior).
+    // replay stamps clientMessageId; pinned at the registry level).
     for (const el of dropped) {
       const cutId = el.dataset.clientMessageId;
       if (cutId !== undefined) queuedRows.delete(cutId);
@@ -1139,15 +1115,12 @@ export function createMessageList(
     // the append; the tree owns everything inside. A settle echo NEVER
     // mounts here for a live id: queued ids settle above, echoed ids drop
     // on echoedIds -- the keyed-collision backstop in row-mount.ts has
-    // nothing to reconcile through this path (settle-in-place is the
-    // design; "last wins" is the index hygiene behind it).
+    // nothing to reconcile through this path.
     const row = mountUserPromptRow(
       rowMounts,
       { content, images, files, clientMessageId, queued, droppedAttachments },
       { onFetchImage, onEditResend, editAffordances },
     );
-    // Host -> controller routing registers itself inside mountUserPromptRow
-    // (rows/user-prompt.tsx module table): nothing manager-side to forget.
     if (clientMessageId && queued) queuedRows.set(clientMessageId, row);
     if (clientMessageId) {
       echoedIds.add(clientMessageId);
@@ -1162,10 +1135,8 @@ export function createMessageList(
     noteVisibleOutput(true);
     finalizeAssistant();
     if (!content?.trim()) {
-      // A response with no text (tool calls and/or reasoning only). Replay
-      // paths still send this frame with the entry's footer meta, so the
-      // bar lands under the response's blocks -- no bubble, no copy button
-      // (nothing to copy), and no bar at all without a trustworthy ts.
+      // Text-less response: replay still sends the frame, so the bar lands
+      // under the blocks -- no copy button, no bar without a trustworthy ts.
       appendFooterRow("", { ts, durationMs, ctx, callMs, callDerived });
       return;
     }
@@ -1204,8 +1175,7 @@ export function createMessageList(
       // ctx segment IS attested here when the provider emits usage at all:
       // agent.ts records the producing call's usage (and emits TOKEN_USAGE)
       // before dispatching its tool calls, so the held numbers belong to
-      // this very message. If no usage arrived yet this turn, nothing was
-      // attested and the segment stays off.
+      // this very message.
       finalizeAssistant({ ts: Date.now(), ctx: lastTurnCtx, callMs: lastTurnCallMs });
       hasToolCallsSinceLastAssistant = false;
     }
@@ -1219,9 +1189,7 @@ export function createMessageList(
   }
 
   function handleStreamingReasoningChunk({ content }: StreamingChunk): void {
-    // Visible reasoning IS visible activity, so the row retires for it. Under
-    // the per-browser hideThinking preference the block renders nothing, so
-    // the row stays up: hidden bytes are not activity the user can see.
+    // Hidden reasoning renders nothing, so the row stays up (see streamedVisible).
     if (!hideThinkingValue) noteVisibleOutput(false);
     if (DEBUG) dbg("handleStreamingReasoningChunk", { chunkLen: content.length, chunkPreview: content.slice(0, 60).replace(/\n/g, "\\n"), prevBlockCount: thinkingBlockCount });
     pendingReasoning += content;
@@ -1275,12 +1243,9 @@ export function createMessageList(
   }
 
   /**
-   * A PROVIDER_RESPONSE handler rewrote the streamed assistant text after
-   * the last chunk (the notes-store expansion lever): the streamed body is stale,
-   * the corrected fullText is the row's truth. Replace the OPEN streaming
-   * row's body through the engine's own route (handleAssistantMessage's
-   * shape: parse -> render -> resetFullPaint -> kickFences) and re-point the
-   * copy source, so the user sees -- and copies -- what the log will replay.
+   * A PROVIDER_RESPONSE handler rewrote the streamed assistant text after the
+   * last chunk: replace the OPEN streaming row's body through the engine's own
+   * route (handleAssistantMessage's shape) and re-point the copy source.
    *
    * Buffered bytes land in the row FIRST: a correction can outrun the rAF
    * flush (the hook fires right after the last chunk), and the flush is what
@@ -1369,12 +1334,9 @@ export function createMessageList(
   }
 
   function handleToolResult({ name, output, error, images, toolCallId, startLine, meta }: ToolResultMessage): void {
-    // The response behind the preceding usage record is fully closed here.
     // Log-order replay puts the usage frame BEFORE the next entry's tool
-    // frames, so a held flag must not survive into a later response's bar.
+    // frames; a held flag must not survive into a later response's bar.
     usageAwaitingBar = false;
-    // Pair by tool-call id first; without one (old logs), fall back to the
-    // oldest unresolved call of the same name.
     let block = toolCallId ? toolBlocksById.get(toolCallId) : undefined;
     if (block && toolCallId) {
       toolBlocksById.delete(toolCallId);
@@ -1477,15 +1439,10 @@ export function createMessageList(
   }
 
   function handleQuestionAnswered({ answers }: QuestionAnsweredMessage): void {
-    // Resolve pending forms in this session's list (multi-tab case). HEAD
-    // swept `querySelectorAll(".question-card:not(.answered)")`; the card
-    // lives in a mount tree now, so the sweep is a ROUTE: scan row hosts,
-    // ask each controller through the module table (rows/question-form.tsx
-    // -- what keeps lazily-spliced mirror cards reachable across
-    // managers), and let the row patch its own answered state (class,
-    // disabled props, summary slot). Read-only hosts answer undefined:
-    // HEAD's selector never matched them and they have no submit posture
-    // to lock.
+    // The sweep is a ROUTE: scan row hosts, ask each controller through the
+    // module table (rows/question-form.tsx -- keeps spliced mirror cards
+    // reachable across managers), and let the row patch its own answered
+    // state. Read-only hosts answer undefined (no submit posture to lock).
     for (const el of rows()) {
       if (!el.classList.contains("question")) continue;
       questionRowFor(el)?.markAnswered(answers);
@@ -1540,11 +1497,7 @@ export function createMessageList(
     completionTokens,
     durationMs,
   }: TokenUsageMessage): void {
-    // The frame itself is the per-response marker: an LLM call completed
-    // (even one whose provider kept the numbers private). Every completed
-    // commit consumes it; TOOL_RESULT clears it so a replayed usage record
-    // (which lands BEFORE the next entry's tool frames in log order) can
-    // never stamp a later response's bar.
+    // The frame is the per-response marker (see usageAwaitingBar above).
     usageAwaitingBar = true;
     if (typeof durationMs === "number" && Number.isFinite(durationMs) && durationMs >= 0) {
       lastTurnCallMs = durationMs;
@@ -1632,8 +1585,7 @@ export function createMessageList(
     let rowCommitted = false;
     if (currentAssistantRow) {
       // Drop empty assistant rows (e.g. tool-only turns) -- as a mount, so
-      // nothing stays registered behind a removed host. The emptiness test
-      // reads the engine's host directly (HEAD: querySelector(".content")).
+      // nothing stays registered behind a removed host.
       const hasContent = (currentAssistantRow.mdHost.textContent ?? "").trim().length > 0;
       if (!hasContent) {
         currentAssistantRow.unmount();
@@ -1649,19 +1601,14 @@ export function createMessageList(
         const mdHost = currentAssistantRow.mdHost;
         const streamedTree = mdTrees.get(mdHost);
         if (streamedTree !== undefined) mdTailFor(mdHost).flushToEngine(mdHost, streamedTree);
-        // A completed commit (turn end / tool boundary): footer row with the
-        // client-clock finish time; the duration segment only when known.
         appendFooterRow(currentAssistantRaw, end ?? {});
         rowCommitted = true;
       }
       currentAssistantRow = null;
     }
     if (!rowCommitted && end && usageAwaitingBar) {
-      // Text-less completed response (tool calls and/or reasoning, no text
-      // streamed): the usage frame attests the response and this completed
-      // commit is its boundary. One bar per response -- the bar lands here
-      // (no copy button: there is no raw markdown), so every response shows
-      // its own ts + ctx gauge update, not just the ones with prose.
+      // Text-less completed response: the bar lands here (no copy button),
+      // so every response shows its own ts + ctx gauge update.
       appendFooterRow("", end);
     }
     usageAwaitingBar = false;
@@ -1686,94 +1633,10 @@ export function createMessageList(
     currentAssistantRaw = "";
   }
 
-  // Auto-scroll follow state: the view stays pinned to the bottom unless the
-  // user has scrolled up (within 150px of the bottom counts as "at bottom").
-  // Checking distance after append would block follow whenever a single
-  // message is taller than the threshold — e.g. a long history replay on
-  // load, which would otherwise leave the view stuck at the top.
-  let followBottom = true;
-  // Lazy history scroll-up trigger: the TOP mirror of the 150px bottom rule.
-  // Edging INTO the top zone (scrollTop <= 150px, with older history to load
-  // and a scrollable list) fires onNearTop exactly once per entry; leaving
-  // the zone re-arms it. hasOlder is the chat layer's attestation (the
-  // server's window flag), never a client guess; clear() resets both.
-  const TOP_TRIGGER_PX = 150;
-  let hasOlderValue = false;
-  // Starts "inside" so a fresh/opened list never fires on its own way to the
-  // bottom; the first real entry-edge is what triggers.
-  let nearTopInside = true;
-  // The scrollTop our prepend restore just wrote (see renderOlderEntries).
-  // A scroll event landing exactly on this value is OUR programmatic write,
-  // not the user scrolling: it never re-evaluates follow state (numeric
-  // restore keeps distFromBottom invariant anyway) and never edges a fresh
-  // trigger. The first event at any other value is the user's; the mark dies.
-  let restoreTarget: number | null = null;
-  function syncNearTop(): void {
-    const scrollable = container.scrollHeight - container.clientHeight > 0;
-    const inside = scrollable && container.scrollTop <= TOP_TRIGGER_PX;
-    if (inside && !nearTopInside && hasOlderValue) onNearTop?.();
-    nearTopInside = inside;
-  }
-  const onScroll = () => {
-    if (restoreTarget !== null) {
-      const ours = container.scrollTop === restoreTarget;
-      restoreTarget = null;
-      if (ours) {
-        // Programmatic restore: keep follow as-is, only re-sync the trigger
-        // zone so the next real scroll-up edges honestly.
-        syncNearTop();
-        return;
-      }
-    }
-    const distFromBottom =
-      container.scrollHeight - container.scrollTop - container.clientHeight;
-    followBottom = distFromBottom <= 150;
-    syncJumpButton();
-    syncNearTop();
-  };
-  // Passive: a scroll listener cannot cancel its event, and the hint tells
-  // the browser it never has to wait for this handler before continuing.
-  container.addEventListener("scroll", onScroll, { passive: true });
-
-  // ── Jump-to-bottom button ────────────────────────────────────────────────
-  // The un-pinned view's affordance: a round chevron docked on the composer
-  // seam (jumpHost = the app's #input-area), visible exactly when the
-  // transcript is NOT following the bottom. followBottom is the single
-  // source of truth -- syncJumpButton rides the user scroll path, clear(),
-  // and the click; the guarded restore never touches it (follow survives the
-  // restore, so the button is already right -- and syncing there could flash
-  // it mid-anchoring). The click pins INSTANTLY, no smooth scroll: a native
-  // animation emits intermediate scroll events whose distFromBottom > 150
-  // would flip followBottom off mid-flight, killing the very follow it seeks.
-  // Same glyph and size as the sidebar header chevron (#logs-toggle).
-  const ICON_CHEVRON_DOWN =
-    '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" tabindex="-1">' +
-    '<path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-  let jumpButton: HTMLButtonElement | null = null;
-  function syncJumpButton(): void {
-    if (jumpButton) jumpButton.hidden = followBottom;
-  }
-  function onJumpClick(): void {
-    followBottom = true;
-    container.scrollTop = container.scrollHeight;
-    syncJumpButton();
-  }
-  if (jumpHost) {
-    jumpButton = document.createElement("button");
-    jumpButton.type = "button";
-    jumpButton.className = "jump-to-bottom";
-    jumpButton.setAttribute("aria-label", "Jump to end");
-    jumpButton.hidden = true; // followBottom starts true; hide from frame one
-    jumpButton.innerHTML = "Jump to end" + ICON_CHEVRON_DOWN;
-    jumpButton.addEventListener("click", onJumpClick);
-    jumpHost.appendChild(jumpButton);
-  }
-
-  function scrollBottom(): void {
-    if (followBottom) {
-      container.scrollTop = container.scrollHeight;
-    }
-  }
+  // The jump-to-bottom button, its scroll/visibility logic and the near-top
+  // signalling live in jump-button.ts; this is the only seam they need.
+  const jump = createJumpButton({ container, jumpHost, onNearTop });
+  const scrollBottom = jump.scrollBottom;
 
   /** Tear down every live tool-block mount (the DOM is dropped by the caller). */
   function destroyToolBlocks(): void {
@@ -1809,13 +1672,9 @@ export function createMessageList(
     // never blocks a replacement. (unmountAllRows above took its mount down
     // -- the wipe alone never did.)
     attachFallback = null;
-    followBottom = true;
-    syncJumpButton();
     // The lazy-history trigger is per-view: the chat layer re-attests
     // hasOlder after rendering the new view (LOG_VIEWED / attach burst).
-    hasOlderValue = false;
-    nearTopInside = true;
-    restoreTarget = null;
+    jump.resetScroll();
     // The live assistant row died as a mount with the rest (unmountAllRows);
     // forget the handle -- the next chunk builds a fresh row.
     currentAssistantRow = null;
@@ -1843,25 +1702,16 @@ export function createMessageList(
     requestPending = false;
     streamedVisible = false;
     streamedPlain = false;
-    // The turn-observation flags are per-view too: a fresh manager (or a
-    // switched-to session) watched no idle->working edge, so its first
-    // working:true is read as a mid-turn attach and re-derives the tell
-    // from the burst's UNCOMMITTED lanes (inFlightContent).
+    // The turn-observation flags are per-view too (see workingSeen above).
     workingSeen = false;
     workingValue = false;
     thinkingRow = null;
-    // Preview bubbles need no host bookkeeping here: unmountAllRows took
-    // every bubble mount (host, tree, keyed index together). The reset set
-    // stays HEAD's -- pairing order + count (args buffers were never
-    // cleared on this path; clearInflightToolCalls drops them per turn).
+    // unmountAllRows took every bubble mount; the reset set stays pairing
+    // order + count (args buffers die per turn in clearInflightToolCalls).
     inflightSlots = [];
     pendingToolResults = 0;
   }
 
-  /**
-   * Render a batch of session log entries into the message list.
-   * Used for viewing cold session logs in read-only mode.
-   */
   function renderLogEntries(entries: LogEntry[], entryBase?: number): void {
     // Footer data for the replay path: each entry's own ts is its completion
     // time, the v2 turn markers give the turn's wall-clock total to the
@@ -1941,12 +1791,8 @@ export function createMessageList(
               });
             }
           }
-          // Every llm entry gets its footer, text or not: the per-call
-          // duration is the usage record's own durationMs (ctx.callMs)
-          // first; otherwise the strict-adjacency log gap, flagged derived
-          // so the tooltip says so. Neither attested -> segment omitted. A
-          // text-less entry (tool calls and/or reasoning only) renders no
-          // bubble -- just the bar, without a copy button.
+          // Every llm entry gets its footer, text or not (see the
+          // footer-data note at the top of renderLogEntries).
           const recordedCall = ctxs[i]?.callMs;
           const derivedCall = recordedCall === undefined ? derivedCalls[i] : undefined;
           handleAssistantMessage({
@@ -1989,9 +1835,7 @@ export function createMessageList(
 
   /**
    * Prepend an older history page (loadOlderResult) without the viewport
-   * jumping: capture geometry, render the page through the SAME pipeline in
-   * a detached mirror list, splice the finished nodes above the current
-   * first child, then restore `scrollTop += heightDelta`. Pages lead at a
+   * jumping (see MessageListManager.renderOlderEntries). Pages lead at a
    * countable message, so a result's calling llm entry is on the page with
    * it and tool-call/result pairing resolves inside the mirror; a page that
    * ends right after an llm entry leaves its blocks in the ordinary pending
@@ -2042,12 +1886,12 @@ export function createMessageList(
     const delta = container.scrollHeight - prevScrollHeight;
     if (delta > 0) {
       container.scrollTop = prevScrollTop + delta;
-      restoreTarget = prevScrollTop + delta;
+      jump.markRestore(prevScrollTop + delta);
     }
     // Re-sync the trigger zone by hand: the restore moved scrollTop down past
     // the page height, so the next genuine scroll-up INTO the zone edges --
     // the restore itself never counts (see the restoreTarget guard).
-    nearTopInside = container.scrollTop > TOP_TRIGGER_PX ? false : nearTopInside;
+    jump.resyncNearTop();
   }
 
   /** The anchor write's shared tail: scroll the row into view, flash it, and
@@ -2060,9 +1904,7 @@ export function createMessageList(
    *  re-evaluates; syncJumpButton offers the way back immediately. */
   function landOnAnchor(row: HTMLElement): void {
     row.scrollIntoView({ block: "center" });
-    followBottom = false;
-    restoreTarget = container.scrollTop;
-    syncJumpButton();
+    jump.disarmForAnchor();
     row.classList.add("search-flash");
     // Transient: the flash marks WHERE the hit landed, then lets the row
     // read like the rest of the transcript again.
@@ -2135,10 +1977,7 @@ export function createMessageList(
   }
 
   function setHasOlder(hasOlder: boolean): void {
-    hasOlderValue = hasOlder;
-    // Re-arm WITHOUT firing: the view just opened; the next top-zone ENTRY
-    // (a real scroll) is the trigger.
-    nearTopInside = true;
+    jump.setHasOlder(hasOlder);
   }
 
   /** Append a system notice bubble (used for profile-switch confirmations). */
@@ -2171,12 +2010,7 @@ export function createMessageList(
    *  retained controllers must not outlive the manager that bound them. A
    *  deliberate posture change from HEAD, not a side effect. */
   function destroy(): void {
-    container.removeEventListener("scroll", onScroll);
-    if (jumpButton) {
-      jumpButton.removeEventListener("click", onJumpClick);
-      jumpButton.remove();
-      jumpButton = null;
-    }
+    jump.destroy();
     // The manager is dropped after this: no tool block may outlive it with
     // a live mount still waiting for a result, and no row tree may keep its
     // listeners bound through the detached host (unmountAllRows also prunes

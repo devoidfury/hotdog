@@ -164,6 +164,19 @@ describe("transcript commit", () => {
     expect(frameRows.some((r) => r.includes("first answer"))).toBe(false);
   });
 
+  it("fires onCommit once per committed batch, not per row", () => {
+    const { bridge, clock } = makeBridge();
+    bridge.mount();
+    let fires = 0;
+    bridge.onCommit = () => fires++;
+    bridge.commitText("a\nb\n");
+    clock.runAll();
+    expect(fires).toBe(1);
+    bridge.commitText("c\n");
+    clock.runAll();
+    expect(fires).toBe(2);
+  });
+
   it("a submitted line commits as prompt + text and resets the frame", () => {
     const { bridge, term, clock } = makeBridge();
     bridge.mount();

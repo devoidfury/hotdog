@@ -7,6 +7,7 @@ import {
   resolvePublicHost,
   create as createFetchExtension,
   fetchWithSafeRedirects,
+  classifyFetchFailure,
 } from "@extensions/fetch-tool/index.ts";
 import { buildUnifiedSchema, resolveKey } from "@core/config/schema-loader.ts";
 import { TransientError } from "@core/error.ts";
@@ -892,6 +893,43 @@ describe("FetchTool integration", () => {
     });
   });
 
+  describe("error classification", () => {
+    it("prefers Bun's code over the message", () => {
+      // No "connect"/"network"/"timeout" substring anywhere in the message.
+      expect(classifyFetchFailure(Object.assign(new TypeError("boom"), { code: "ECONNREFUSED" }))).toBe("network");
+      expect(classifyFetchFailure(Object.assign(new Error("boom"), { code: "ETIMEDOUT" }))).toBe("timeout");
+      expect(classifyFetchFailure(Object.assign(new Error("boom"), { code: "ENOTFOUND" }))).toBe("network");
+    });
+
+    it("prefers the name when there is no usable code", () => {
+      expect(classifyFetchFailure(new DOMException("x", "TimeoutError"))).toBe("timeout");
+      expect(classifyFetchFailure(new DOMException("x", "AbortError"))).toBe("abort");
+    });
+
+    it("falls back to message substrings when the error carries no code", () => {
+      expect(classifyFetchFailure(new Error("socket hang up on connect"))).toBe("network");
+      expect(classifyFetchFailure(new Error("request timed out"))).toBe("timeout");
+      expect(classifyFetchFailure(new Error("the operation was aborted"))).toBe("abort");
+      expect(classifyFetchFailure(new Error("HTTP 418"))).toBeNull();
+    });
+
+    it("falls back to substrings for an unrecognised code", () => {
+      expect(classifyFetchFailure(Object.assign(new Error("connect reset"), { code: "ERR_WEIRD" }))).toBe("network");
+    });
+
+    it("routes a coded transport failure to the retry path", async () => {
+      const tool = new FetchTool({ timeoutMs: 30000, maxBodyLength: 8000, maxImageSize: 10485760, allowedSchemes: ["http", "https"], allowPrivateHosts: true });
+      await withMockFetch(
+        () => Promise.reject(Object.assign(new TypeError("boom"), { code: "ECONNREFUSED" })),
+        async () => {
+          await expect(
+            tool.execute(JSON.stringify({ url: "http://example.com/" })),
+          ).rejects.toBeInstanceOf(TransientError);
+        },
+      );
+    });
+  });
+
   describe("redirect SSRF protection", () => {
     const allowAll = async () => ({ error: null, address: null });
 
@@ -1127,6 +1165,75 @@ describe("fetch-tool DNS rebinding pinning", () => {
       expect(seen[0]).toContain("93.184.216.33");
       expect(seen[1]!).toContain("93.184.216.35");
       expect(seen[1]!).not.toContain("second.example");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("carries the pre-pin hostname as tls.serverName so SNI survives the pin", async () => {
+    const sni: Array<string | undefined> = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      sni.push((init as { tls?: { serverName?: string } } | undefined)?.tls?.serverName);
+      return new Response("ok");
+    }) as typeof fetch;
+    try {
+      await fetchWithSafeRedirects(
+        "https://tls.example/x",
+        pinArgs("https://tls.example/x"),
+        5000,
+        { allowedSchemes: ["http", "https"], checkHost: async () => ({ error: null, address: "93.184.216.34" }), pinnedAddress: "93.184.216.34" },
+      );
+      expect(sni).toEqual(["tls.example"]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("re-pins the SNI name per redirect hop", async () => {
+    const sni: Array<string | undefined> = [];
+    const realFetch = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      sni.push((init as { tls?: { serverName?: string } } | undefined)?.tls?.serverName);
+      calls++;
+      return calls === 1
+        ? new Response(null, { status: 302, headers: { location: "https://second.example/y" } })
+        : new Response("ok");
+    }) as typeof fetch;
+    try {
+      await fetchWithSafeRedirects(
+        "https://first.example/x",
+        pinArgs("https://first.example/x"),
+        5000,
+        {
+          allowedSchemes: ["http", "https"],
+          checkHost: async (h) => (h === "second.example" ? { error: null, address: "93.184.216.35" } : { error: null, address: null }),
+          pinnedAddress: "93.184.216.33",
+        },
+      );
+      expect(sni).toEqual(["first.example", "second.example"]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("passes no serverName for an IP-literal hop", async () => {
+    const sni: Array<string | undefined | "absent"> = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const tls = (init as { tls?: { serverName?: string } } | undefined)?.tls;
+      sni.push(tls === undefined ? "absent" : tls.serverName);
+      return new Response("ok");
+    }) as typeof fetch;
+    try {
+      await fetchWithSafeRedirects(
+        "https://93.184.216.34/x",
+        pinArgs("https://93.184.216.34/x"),
+        5000,
+        { allowedSchemes: ["http", "https"], checkHost: async () => ({ error: null, address: "93.184.216.34" }), pinnedAddress: "93.184.216.34" },
+      );
+      expect(sni).toEqual(["absent"]);
     } finally {
       globalThis.fetch = realFetch;
     }

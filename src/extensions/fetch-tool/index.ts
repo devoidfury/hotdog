@@ -302,18 +302,64 @@ export class FetchTool {
         if (retryable) throw new TransientError(message);
         return ToolResult.err(message);
       };
-      if (err.name === "TimeoutError" || msg.includes("timed out") || msg.includes("timeout")) {
-        return fail(`Request to ${url} timed out after ${timeoutMs}ms`);
+      switch (classifyFetchFailure(e)) {
+        case "timeout":
+          return fail(`Request to ${url} timed out after ${timeoutMs}ms`);
+        case "abort":
+          return fail(`Request to ${url} was aborted`);
+        case "network":
+          return fail(`Connection failed for ${url}: ${msg}`);
+        default:
+          return ToolResult.err(`Error: ${msg}`);
       }
-      if (err.name === "AbortError" || msg.includes("aborted")) {
-        return fail(`Request to ${url} was aborted`);
-      }
-      if (msg.includes("connect") || msg.includes("network")) {
-        return fail(`Connection failed for ${url}: ${msg}`);
-      }
-      return ToolResult.err(`Error: ${msg}`);
     }
   }
+}
+
+/** Bun tags transport failures with a machine-readable code; the message
+ *  substrings are the fallback for errors that carry none. */
+const TIMEOUT_CODES = new Set([
+  "ETIMEDOUT",
+  "ESOCKETTIMEDOUT",
+  "CONNECT_TIMEOUT",
+  "HEADERS_TIMEOUT",
+  "BODY_TIMEOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+]);
+const NETWORK_CODES = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ECONNABORTED",
+  "EPIPE",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ENETDOWN",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EADDRNOTAVAIL",
+  "EPROTO",
+  "UND_ERR_SOCKET",
+]);
+
+/**
+ * Which failure a fetch threw: timeout, abort, transport, or none of those.
+ * Bun's name and code decide while they say something; the message substrings
+ * only run for errors carrying neither, or a code outside both sets.
+ * @internal Exported for testing.
+ */
+export function classifyFetchFailure(err: unknown): "timeout" | "abort" | "network" | null {
+  const e = err as { name?: string; code?: unknown; message?: string } | null;
+  const code = typeof e?.code === "string" ? e.code : "";
+  if (e?.name === "TimeoutError" || TIMEOUT_CODES.has(code)) return "timeout";
+  if (e?.name === "AbortError") return "abort";
+  if (NETWORK_CODES.has(code)) return "network";
+  const msg = e?.message ?? "";
+  if (msg.includes("timed out") || msg.includes("timeout")) return "timeout";
+  if (msg.includes("aborted")) return "abort";
+  if (msg.includes("connect") || msg.includes("network")) return "network";
+  return null;
 }
 
 export interface SafeRedirectOptions {
@@ -374,6 +420,9 @@ export async function fetchWithSafeRedirects(
       body,
       redirect: "manual",
       headers: pinned ? { ...headers, host: pinned.host } : headers,
+      // The URL host is the pinned IP, so SNI would be the IP and the cert's
+      // altname check would fail; hand Bun the pre-pin name to validate.
+      ...(pinned?.serverName ? { tls: { serverName: pinned.serverName } } : null),
       signal: deadline,
     });
 
@@ -620,16 +669,20 @@ export async function resolvePublicHost(
  * (bracketed for v6) so the connection cannot re-resolve, and a Host header
  * carries the original host[:port] for virtual hosting. Strategy note: Bun's
  * fetch exposes neither the connected socket nor a custom lookup, so the
- * post-connect re-check alternative is not achievable; pinning is. Cost:
- * for https the SNI is the IP literal (Bun omits/derives SNI from the URL
- * host), which SNI-routed vhosts do not see -- Host-header routing still
- * works, and the gate's correctness no longer depends on the resolver.
+ * post-connect re-check alternative is not achievable; pinning is.
+ *
+ * The pin also moves SNI: Bun derives the server name from the URL host, so
+ * without `serverName` the handshake validates the certificate against the IP
+ * literal and every hostname HTTPS request dies on altname (EPROTO). The
+ * pre-pin hostname rides back as `serverName` (null for an IP-literal URL,
+ * which has no name to restore) for the caller to pass as tls.serverName.
  */
-function pinHop(url: string, address: string): { url: string; host: string } {
+function pinHop(url: string, address: string): { url: string; host: string; serverName: string | null } {
   const u = new URL(url);
   const host = u.host;
+  const name = u.hostname.replace(/^\[|\]$/g, "");
   u.hostname = isIP(address) === 6 ? `[${address}]` : address;
-  return { url: u.href, host };
+  return { url: u.href, host, serverName: isIP(name) ? null : name };
 }
 
 function privateHostError(host: string, resolved: string): string {

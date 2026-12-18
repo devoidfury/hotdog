@@ -502,6 +502,8 @@ export class OutputBridge {
   readonly capture: CaptureStream;
   /** Re-emittable transcript log for purge-and-reprint (day-1 requirement). */
   readonly transcriptLog: string[] = [];
+  /** Fired after every committed row batch (the terminal-title re-assert). */
+  onCommit: (() => void) | null = null;
 
   readonly #outChannel: LineChannel;
   readonly #errChannel: LineChannel;
@@ -1262,6 +1264,10 @@ export class OutputBridge {
   #commitLines(lines: string[]): void {
     this.transcriptLog.push(...lines);
     this.core.commit(lines);
+    // The title re-assert seam: a committed row is the next moment a
+    // prompt-redrawn or dropped window title can be corrected (see
+    // TerminalTitle.reassert). Null unless the session wired it.
+    this.onCommit?.();
   }
 
   /**

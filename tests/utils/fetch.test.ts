@@ -184,6 +184,40 @@ describe("readCappedBody", () => {
     expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text)).toBe(false);
   });
 
+  it("truncates a bodyless body far over the cap", async () => {
+    const resp = { text: async () => "x".repeat(5_000) } as unknown as Response;
+    const { text, truncated } = await readCappedBody(resp, 100);
+    expect(text.length).toBe(100);
+    expect(truncated).toBe(true);
+  });
+
+  // Doctrine: readCappedBody truncates rather than rejects, so an over-cap
+  // content-length skips the buffer and reports truncation with nothing read.
+  it("short-circuits a bodyless body whose content-length is over the cap", async () => {
+    let read = false;
+    const resp = {
+      headers: new Headers({ "content-length": "5000" }),
+      text: async () => {
+        read = true;
+        return "x".repeat(5_000);
+      },
+    } as unknown as Response;
+    const { text, truncated } = await readCappedBody(resp, 100);
+    expect(text).toBe("");
+    expect(truncated).toBe(true);
+    expect(read).toBe(false);
+  });
+
+  it("still reads a bodyless body whose content-length is under the cap", async () => {
+    const resp = {
+      headers: new Headers({ "content-length": "6" }),
+      text: async () => "abcdef",
+    } as unknown as Response;
+    const { text, truncated } = await readCappedBody(resp, 100);
+    expect(text).toBe("abcdef");
+    expect(truncated).toBe(false);
+  });
+
   it("survives a cancel() that rejects", async () => {
     const stream = new ReadableStream<Uint8Array>({
       pull(controller) {

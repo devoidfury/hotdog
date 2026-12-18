@@ -41,6 +41,7 @@ import { ClipboardPasteInterceptor } from "./clipboard-paste.ts";
 import { DictationInterceptor, DictationCore, type CaptureFactory } from "./dictation.ts";
 import { EditorPasteMarkers } from "./paste-markers.ts";
 import { mountSplitRenderer, type OutputBridge } from "./split-bridge.ts";
+import { TerminalTitle } from "./terminal-title.ts";
 import { createSessionBrowser, defaultSearch } from "./session-browser.ts";
 import { NestedRowsView, attachNestedRows, parentOf } from "./nested-rows.ts";
 import { StdinKeySource, SystemClock, LIST_PICKER_MAX_ROWS, type KeySource } from "@utils/cli/renderer/index.ts";
@@ -748,6 +749,31 @@ export async function runInteractiveSession(
   // session tests (constructor injection); omitting it keeps the real
   // mount decision untouched.
   const uiCli = (config.uiInteractiveCli as Record<string, unknown>) || {};
+  // Terminal title: the xterm window title tracks the run-state edges (the
+  // same set the webui chip reads). The seam is stdout's write BOUND HERE,
+  // before the split mount patches it -- the patched write commits
+  // transcript rows, and a title escape must never ride the line channel.
+  const title = new TerminalTitle({
+    write: process.stdout.write.bind(process.stdout),
+    enabled: uiCli.terminalTitle !== false,
+  });
+  // Teardown: a dead session leaves no stale title. Idempotent -- idle()
+  // only writes when a title is actually up.
+  process.on("exit", () => title.idle());
+  // tmux swallows both OSCs unless set-titles is on, and the knob defaults
+  // off -- silent by design, so only the diagnose knob says so, once.
+  if (uiCli.terminalTitleDiagnose === true && process.env.TMUX) {
+    const set = Bun.spawnSync(["tmux", "show-options", "-gv", "set-titles"], {
+      stdout: "pipe",
+      stderr: "ignore",
+    }).stdout.toString().trim();
+    if (set !== "on") {
+      sink.log(
+        "[title] tmux is set and set-titles is off: the window title stays hidden " +
+          "until `tmux set -g set-titles on`.",
+      );
+    }
+  }
   const bridge =
     options.bridge !== undefined
       ? options.bridge
@@ -760,6 +786,9 @@ export async function runInteractiveSession(
           statusPalette: palette,
         });
   uiBridge = bridge;
+  // A prompt redraw can leave the label stale between edges; every committed
+  // transcript row re-asserts it (a no-op while idle).
+  if (bridge) bridge.onCommit = () => title.reassert();
   // The nested inner-call view: tool_call/tool_result events carrying a
   // parentToolCallId (the nested dispatcher's attribution) render as indented
   // ↳ rows under the open parent row instead of top-level
@@ -1088,9 +1117,53 @@ export async function runInteractiveSession(
         (rl as { line: string; cursor: number }).cursor = 0;
       }
       resetPasteState();
+      // A stopped turn claims nothing: straight to the plain title.
+      title.idle();
       sink.log("\nInterrupted (/quit, /exit, or ctrl-d to exit)");
       rl?.prompt();
     });
+
+  // ── Terminal title edges ──────────────────────────────────────────────
+  // The title follows the CURRENT session on BOTH renderer paths: the split
+  // chrome row already taps this stream for its own row, legacy has no other
+  // tap. A swapped-away session's turn is dead: straight to idle, no claim.
+  let runErrorSeen = false;
+  const feedTitleEvent = (ev: OutputEvent): void => {
+    switch (ev.type) {
+      case OUTPUT_EVENT.SESSION_STATE:
+        if (ev.key !== "working") return;
+        if (ev.value === true) {
+          runErrorSeen = false;
+          title.start();
+        } else if (runErrorSeen) {
+          title.error();
+        } else {
+          title.done();
+        }
+        return;
+      case OUTPUT_EVENT.COMMAND_RESULT:
+        // The bus's turn-catch marker: the failed turn's error edge.
+        if (ev.isRunError === true) runErrorSeen = true;
+        return;
+      case OUTPUT_EVENT.TOOL_CALL:
+        title.toolCall();
+        return;
+      case OUTPUT_EVENT.TOOL_RESULT:
+        if (ev.error) title.stuck(ev.toolName, ev.toolCallId);
+        return;
+    }
+  };
+  let detachTitle: (() => void) | null = null;
+  const attachTitle = (sessionId: string): void => {
+    detachTitle?.();
+    detachTitle = sessionManager.onSessionEvents(sessionId, feedTitleEvent);
+    title.idle();
+  };
+  attachTitle(sessionManager.sessionId() ?? "");
+  core.hooks.on(HOOKS.SESSION_SWAP, () => {
+    const swapped = sessionManager.sessionId();
+    if (swapped) attachTitle(swapped);
+  });
 
   if (bridge) {
     // Editor input mount: submit/interrupt/quit replace readline's

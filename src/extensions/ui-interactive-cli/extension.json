@@ -33,6 +33,16 @@
           "type": "boolean",
           "default": true,
           "description": "Highlight markdown in streamed assistant prose on the split renderer (headings, **strong**, `code`, list markers, fenced blocks with shell/yaml/json/css/html sub-highlighting). Default on; set false for the flat final_response wash. Ignored on the legacy renderer and when colors are disabled."
+        },
+        "terminalTitle": {
+          "type": "boolean",
+          "default": true,
+          "description": "Write the xterm window title on the run-state edges the webui chip reads: working, stuck (naming the tool or call id), done, error; the plain title returns when idle. The escape goes out on stdout as OSC 0 and OSC 2 and is cleared on teardown, so a dead session leaves no stale title. Default on; set false to never write a title escape."
+        },
+        "terminalTitleDiagnose": {
+          "type": "boolean",
+          "default": false,
+          "description": "Print one startup line when TMUX is set and tmux's set-titles is off, the case where the window title never reaches the terminal no matter what the session writes. Off by default: the note is diagnostic, not news."
         }
       },
       "additionalProperties": false,

@@ -53,9 +53,16 @@ export async function readCappedBody(
 ): Promise<{ text: string; truncated: boolean }> {
   const body = resp.body;
   if (!body) {
+    // No stream to slice, so resp.text() buffers the whole body before the
+    // cap can bite. content-length is a byte count against a char cap, so an
+    // over-cap declaration only proves we would buffer more than maxChars;
+    // it skips that buffer and reports truncation with nothing read.
+    const declared = Number(resp.headers?.get("content-length"));
+    if (Number.isFinite(declared) && declared > maxChars) {
+      return { text: "", truncated: true };
+    }
     const text = await resp.text();
-    if (text.length <= maxChars) return { text, truncated: false };
-    return { text: text.slice(0, graphemeFloor(text, maxChars)), truncated: true };
+    return { text: text.slice(0, graphemeFloor(text, maxChars)), truncated: text.length > maxChars };
   }
   const reader = body.getReader();
   const decoder = new TextDecoder();

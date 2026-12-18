@@ -32,8 +32,11 @@ export function handleCreateSession(ctx: RouteContext): void {
       ws.activeChannel = channel;
 
       const sessionCreatedMsg = sessionCreatedPayload(registry, sessionId);
+      // Requester frame: attach semantics (its tab switches to the new
+      // session). The fanout to every OTHER tab is a notify, not an attach:
+      // the flag stops their sessionCreated handler from stealing the view.
       SessionRegistry.sendSafe(ws, sessionCreatedMsg);
-      registry.broadcast(sessionCreatedMsg);
+      registry.broadcast({ ...sessionCreatedMsg, notify: true });
       await registry.sendTaskSnapshot(ws);
     })
     .catch((err: unknown) => {

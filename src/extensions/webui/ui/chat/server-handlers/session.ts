@@ -14,6 +14,11 @@ export const sessionHandlers: {
   profileSwitched: ServerHandler<"profileSwitched">;
 } = {
   sessionCreated(ctx, data) {
+    // A notify-flagged frame is the createSession fanout to the OTHER tabs:
+    // a notice that a session exists, never an attach directive. Do not
+    // touch the view (no atom writes, no replay seam) -- the tab keeps
+    // whatever it was looking at.
+    if (data.notify === true) return;
     // The attach landed: the failed-attach window is over; later error
     // frames are real turn errors again.
     ctx.pendingSubagentAttach = null;

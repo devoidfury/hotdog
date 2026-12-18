@@ -269,6 +269,12 @@ export const C2S = {
 
 export const S2C = {
   // Session management
+  // Additive `notify: true` (createSession fanout only): the frame is a
+  // NOTICE that a session exists, not an attach directive. The requester's
+  // own reply carries no flag (attach semantics -- its tab switches to the
+  // new session); the broadcast to every other socket carries the flag and
+  // their clients must NOT switch the active view on it. Absent = attach
+  // (every other sessionCreated producer: attach/resume/fork paths).
   SESSION_CREATED: "sessionCreated",
   SESSION_DELETED: "sessionDeleted",
   SESSIONS: "sessions",

@@ -64,6 +64,10 @@ interface SessionCreatedMessage {
    *  from an interrupted run -- no manager lane answers its questions, the
    *  pane's human does (the card stays interactive instead of read-only). */
   adopted?: boolean;
+  /** Additive (createSession fanout only): a NOTICE that a session exists,
+   *  not an attach directive. The client must not switch the active view on
+   *  it; the requester's own reply carries no flag (attach semantics). */
+  notify?: boolean;
 }
 
 interface SessionDeletedMessage {

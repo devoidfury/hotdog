@@ -6,8 +6,10 @@
 // SAME fileViews entry the text tab holds for the path, so a reload re-renders
 // this body exactly when the text tab's would. The client JSX runtime ignores
 // dangerouslySetInnerHTML, so the html lands through a ref (the editor's
-// goto-input idiom: an inline ref re-fires per patch, so a changed read
-// repaints).
+// goto-input idiom: an inline ref re-fires per patch). The ref guards on the
+// html it last painted, so an unchanged parent re-render (atom tick,
+// streaming frame, tab-strip update) leaves the body -- and any live text
+// selection inside it -- untouched; only a content change repaints.
 
 import type { JsxChild } from "@utils/jsx";
 import { markdownToHtml } from "@utils/md-parser.ts";
@@ -26,7 +28,11 @@ export function MarkdownPreview({ path, view }: { path: string; view: FileViewEn
       className="md-content md-preview-body"
       data-path={path}
       ref={(el) => {
-        if (el) (el as unknown as HTMLElement).innerHTML = html;
+        if (!el) return;
+        const node = el as unknown as HTMLElement & { __mdPainted?: string };
+        if (node.__mdPainted === html) return;
+        node.__mdPainted = html;
+        node.innerHTML = html;
       }}
     />
   );

@@ -7,6 +7,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { workbenchStore } from "@extensions/webui/ui/files/workbench.tsx";
 import { loadStoredWorkbenchTabs, persistWorkbenchTabs } from "@extensions/webui/ui/files/workbench.tsx";
+import { onFileReload } from "@extensions/webui/ui/files/files.ts";
 import {
   app,
   attach,
@@ -16,6 +17,7 @@ import {
   prepare,
   restoreGlobals,
   sent,
+  SID,
   tick,
   ws,
 } from "./app-harness.ts";
@@ -49,10 +51,14 @@ describe("markdown preview (real app wiring)", () => {
     await tick();
     els("#workbench-tabs [role=tab]").at(-1)!.click();
     await tick();
-    const req = sent<{ requestId: number; path: string }>("readFile").pop()!;
-    expect(req.path).toBe(path);
-    ws.fireMessage({ type: "readFileResult", requestId: req.requestId, path, offset: 0, content, mtimeMs: 1000 });
-    await tick();
+    // A view already ready (an earlier test in this file read the path)
+    // sends no new read: the body paints from the cached bytes instead.
+    const req = sent<{ requestId: number; path: string }>("readFile").pop();
+    if (req) {
+      expect(req.path).toBe(path);
+      ws.fireMessage({ type: "readFileResult", requestId: req.requestId, path, offset: 0, content, mtimeMs: 1000 });
+      await tick();
+    }
   }
 
   const closeAllTabs = async (): Promise<void> => {
@@ -156,4 +162,35 @@ describe("markdown preview (real app wiring)", () => {
       "Rename", "Download", "Copy path", "Delete",
     ]);
   });
+  it("an unchanged parent re-render leaves the painted body and selection intact; a content change repaints", async () => {
+    await openFile(MD_PATH, MD_CONTENT);
+    el(".editor-bar .editor-preview-btn")!.click();
+    await tick();
+    const body = el(".md-preview-body")!;
+    const h1 = body.querySelector("h1")!;
+    expect(h1.textContent).toBe("Title");
+    // Select the rendered heading (the dom-helper's minimal selection).
+    const sel = window.getSelection!() as unknown as { setNodeContents(n: unknown): void; toString(): string };
+    sel.setNodeContents(h1);
+    // A parent re-render with unchanged content: a server push that touches
+    // neither fileViews nor this tab (the atom-tick/streaming-frame class of
+    // repaint trigger).
+    ws.fireMessage({ type: "sessionState", sessionId: SID, key: "toolExec", value: "worker" });
+    await tick();
+    // The body was NOT replaced: same element, same child, selection intact.
+    expect(el(".md-preview-body")).toBe(body);
+    expect(body.querySelector("h1")).toBe(h1);
+    expect(h1.parentNode).toBe(body);
+    expect(sel.toString()).toBe("Title");
+    // A content change repaints through the same ref.
+    onFileReload(MD_PATH);
+    await tick();
+    const req = sent<{ requestId: number; path: string }>("readFile").pop()!;
+    expect(req.path).toBe(MD_PATH);
+    ws.fireMessage({ type: "readFileResult", requestId: req.requestId, path: MD_PATH, offset: 0, content: "# Changed\n", mtimeMs: 2000 });
+    await tick();
+    expect(el(".md-preview-body h1")?.textContent).toBe("Changed");
+    expect(el(".md-preview-body h1")).not.toBe(h1);
+  });
+
 });

@@ -901,6 +901,36 @@ class FakeWebSocket {
   }
 }
 
+// ── Selection (minimal) ──────────────────────────────────────────────────────
+// The one selection surface the suites touch: a single anchored node set via
+// setNodeContents, reported through toString/anchorNode/focusNode. A real
+// browser collapses the selection when a node under it is replaced; the
+// app-level assertions instead pin that the replacement never happens.
+class DSelection {
+  private node: DNode | null = null;
+  setNodeContents(n: DNode | null): void {
+    this.node = n;
+  }
+  removeAllRanges(): void {
+    this.node = null;
+  }
+  get anchorNode(): DNode | null {
+    return this.node;
+  }
+  get focusNode(): DNode | null {
+    return this.node;
+  }
+  get rangeCount(): number {
+    return this.node ? 1 : 0;
+  }
+  get isCollapsed(): boolean {
+    return this.node === null;
+  }
+  toString(): string {
+    return this.node?.textContent ?? "";
+  }
+}
+
 const g = globalThis as Record<string, unknown>;
 
 if (g.document === undefined) {
@@ -911,11 +941,13 @@ if (g.document === undefined) {
 }
 
 if (g.window === undefined) {
+  const selection = new DSelection();
   const win: Record<string, unknown> = {
     location: { host: "localhost:0", search: "", pathname: "/", href: "http://localhost:0/" },
     addEventListener: () => {},
     removeEventListener: () => {},
     dispatchEvent: () => true,
+    getSelection: () => selection,
   };
   win.window = win;
   Object.defineProperty(g, "window", { value: win, writable: true, configurable: true });

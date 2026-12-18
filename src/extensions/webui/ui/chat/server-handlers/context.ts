@@ -84,6 +84,11 @@ export interface ServerHandlerContext {
   sessionCostAtom: Atom<string | null>;
   /** Per-session working state; kept across switches so the sidebar stays accurate. */
   sessionWorkingMap: Map<string, boolean>;
+  /** Whether THIS turn has delivered real content yet (the spinner-retire
+   *  flag: a busy tell must not outlive the first token of its unit). */
+  turnContentAtom: Atom<boolean>;
+  /** Per-session mirror of turnContentAtom (the sidebar's Stop tells per row). */
+  sessionContentMap: Map<string, boolean>;
 
   // ── correlation ledgers (the promise/ledger maps chat.ts owns) ───────────
   pendingTranscripts: Map<string, { resolve: (text: string) => void; reject: (err: Error) => void }>;

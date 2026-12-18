@@ -2569,6 +2569,16 @@ describe("live activity: the Thinking row", () => {
     expect(rows()).toHaveLength(1);
   });
 
+  it("the header spinner dies with the slot's first argument bytes", () => {
+    ml.handleStreamingToolCall({ index: 0, name: "bash" });
+    expect(container.querySelectorAll(".tool-call-streaming .spinner")).toHaveLength(1);
+    ml.handleStreamingToolCall({ index: 0, name: "bash", delta: '{"command"' });
+    expect(container.querySelectorAll(".tool-call-streaming .spinner")).toHaveLength(0);
+    // The committed upgrade keeps the posture retired either way.
+    ml.handleToolCall({ name: "bash", args: "{}", toolCallId: "c1" });
+    expect(container.querySelectorAll(".tool-call-streaming .spinner")).toHaveLength(0);
+  });
+
   it("Stop takes the row and every preview with it", () => {
     ml.setRequestPending(true);
     ml.handleStreamingToolCall({ index: 0, name: "bash", args: '{"command":"ls"' });
@@ -2644,9 +2654,10 @@ describe("live activity: the in-flight tool bubble", () => {
     ml.noteWorking(true);
   };
 
-  it("a delta opens one bubble per slot: spinner, name once known, args REPLACED per frame", () => {
+  it("a delta opens one bubble per slot: spinner until the first bytes, name once known, args REPLACED per frame", () => {
     startTurn();
-    ml.handleStreamingToolCall({ index: 0, name: "", args: '{"comm' });
+    // A name-only frame has no content yet: the header's spinner rides it.
+    ml.handleStreamingToolCall({ index: 0, name: "" });
     expect(bubbles()).toHaveLength(1);
     const host = bubbles()[0]!;
     // The bubble takes over from the row.
@@ -2654,6 +2665,10 @@ describe("live activity: the in-flight tool bubble", () => {
     // No toolName delta yet: the placeholder says a call is in flight.
     expect(host.querySelector(".tool-call-name")!.textContent).toBe("🛠 working…");
     expect(host.querySelector(".spinner")).not.toBeNull();
+
+    // The slot's first argument bytes retire the spinner for good.
+    ml.handleStreamingToolCall({ index: 0, name: "", args: '{"comm' });
+    expect(host.querySelector(".spinner")).toBeNull();
     expect(previews()[0]!.textContent).toBe('{"comm');
 
     ml.handleStreamingToolCall({ index: 0, name: "bash", args: '{"command":"ls"}' });

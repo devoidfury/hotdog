@@ -56,8 +56,13 @@ export function dismissCompletion(): void {
 type SttPhase = "idle" | "recording" | "transcribing";
 export const sttPhaseAtom = reactiveState<SttPhase>("idle");
 
+/** The fence toggle's two-step arm (the providers' Remove idiom): true while
+ *  the first click has armed the OFF proposal. The header paints the armed
+ *  state from it; the timeout in onFenceToggle disarms it. */
+export const fenceArmAtom = reactiveState<boolean>(false);
+
 /** Atoms the app's render effect must subscribe to. */
-export const composerAtoms = [completionAtom, attachmentsAtom, sttPhaseAtom, paletteAtom];
+export const composerAtoms = [completionAtom, attachmentsAtom, sttPhaseAtom, paletteAtom, fenceArmAtom];
 
 export let fileInputEl: HTMLInputElement | null = null;
 
@@ -669,24 +674,45 @@ export function onCancelSession(sessionId: string, armStopped: () => void): void
 /**
  * Header strip fence toggle: flips the ATTACHED session's exec-fence
  * policy. Worker-plane postures only ("fence:" in the display); inline,
- * degraded and log view stay inert. probe -> off confirms loudly (the
- * confirm says exactly what opens up), off -> probe applies without one.
- * The strip repaints ONLY from the server's push -- never optimistically
- * -- so a refusal cannot leave it lying.
+ * degraded and log view stay inert. probe -> off is a TWO-STEP ARM (the
+ * providers' Remove idiom): the first click arms it with a visible armed
+ * state and a timeout, the second within the window commits; off -> probe
+ * applies in one click. The strip repaints ONLY from the server's push --
+ * never optimistically -- so a refusal cannot leave it lying.
  */
+export const FENCE_ARM_MS = 4000;
+let fenceArmTimer: ReturnType<typeof setTimeout> | null = null;
+
+function disarmFence(): void {
+  if (fenceArmTimer !== null) {
+    clearTimeout(fenceArmTimer);
+    fenceArmTimer = null;
+  }
+  fenceArmAtom(false);
+}
+
 export function onFenceToggle(): void {
   if (inBrowseView()) return; // browse view: no live session to act on
   const sid = getChat()?.sessionIdAtom() ?? null;
   const posture = getChat()?.toolExecAtom() ?? "";
   if (!sid || !posture.includes("fence:")) return;
   if (posture.includes("fence: off)")) {
+    disarmFence();
     getChat()?.setExecFencePolicy("probe");
     return;
   }
-  if (
-    !confirm(`Turn the exec fence OFF? Tools will run UNFENCED starting from the next tool call (this session only). This scalates permissions and access for the agent, which may be used to work around issues (eg allowing for updating system packages and issuing restart commands). Recommended to leave the fence ON unless the task cannot be completed with the fence in place.`)
-  ) {
+  if (!fenceArmAtom()) {
+    // First click: arm the OFF proposal. The timeout disarms so a stale
+    // arm never rides into an unrelated later click.
+    fenceArmAtom(true);
+    if (fenceArmTimer !== null) clearTimeout(fenceArmTimer);
+    fenceArmTimer = setTimeout(() => {
+      fenceArmTimer = null;
+      fenceArmAtom(false);
+    }, FENCE_ARM_MS);
     return;
   }
+  // Second click inside the window: commit.
+  disarmFence();
   getChat()?.setExecFencePolicy("off");
 }

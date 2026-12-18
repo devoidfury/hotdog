@@ -94,8 +94,10 @@ describe("sidebar glue", () => {
     await tick();
     clearSent();
     app.confirmSeen = [];
-    el("#tool-exec-status").click();
-    expect(app.confirmSeen.join()).toContain("Turn the exec fence OFF");
+    el("#tool-exec-status").click(); // first click: arm
+    expect(sent("execFence")).toEqual([]);
+    el("#tool-exec-status").click(); // second click: commit
+    expect(app.confirmSeen).toEqual([]); // the arm replaced the dialog
     expect(sent("execFence")).toEqual([{ type: "execFence", sessionId: SID, policy: "off" }]);
 
     ws.fireMessage({ type: "sessionState", sessionId: SID, key: "toolExec", value: "worker (fence: off)" });

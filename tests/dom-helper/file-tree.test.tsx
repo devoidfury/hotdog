@@ -53,6 +53,7 @@ function renderTree(props: Partial<Parameters<typeof FileTree>[0]> = {}): HTMLEl
       onToggleDir={props.onToggleDir ?? noop}
       onOpenFile={props.onOpenFile ?? noop}
       onOpenFilePermanent={props.onOpenFilePermanent}
+      onPreviewMarkdown={props.onPreviewMarkdown}
       onRefresh={props.onRefresh ?? noop}
       onContextMenu={props.onContextMenu ?? noop}
     />,
@@ -813,5 +814,44 @@ describe("file tree treeitem roles and arrow keys", () => {
     key(host2.querySelector<HTMLButtonElement>(".ft-row-btn")!, "ArrowRight"); // collapsed: expand
     expect(toggled).toEqual(["/rootA", "/rootA"]);
     host.parentElement!.remove();
+  });
+});
+
+describe("the hover eye (markdown rows)", () => {
+  const listed = treeWith({
+    roots: { status: "ok", entries: [{ name: "rootA", path: "/rootA" }] },
+    expanded: { "/rootA": true },
+    dirs: {
+      "/rootA": {
+        status: "ok",
+        entries: [entry("notes.md"), entry("code.ts"), entry("sub", true)],
+      },
+    },
+  });
+
+  it("the eye rides .md file rows and NOT .ts rows or dirs", () => {
+    const root = renderTree({ tree: listed, onPreviewMarkdown: () => {} });
+    const md = root.querySelector('.ft-row[data-path="/rootA/notes.md"] .ft-preview-eye');
+    const ts = root.querySelector('.ft-row[data-path="/rootA/code.ts"] .ft-preview-eye');
+    const dir = root.querySelector('.ft-row[data-path="/rootA/sub"] .ft-preview-eye');
+    expect(md).toBeTruthy();
+    expect(ts).toBeNull();
+    expect(dir).toBeNull();
+    // The eye is a SIBLING of the row button, never nested inside it (the
+    // dom-helper nodes lack closest(); the parent check says the same).
+    expect(md!.parentElement!.classList.contains("ft-row")).toBe(true);
+    expect(md!.parentElement!.querySelector(".ft-row-btn")).toBeTruthy();
+  });
+
+  it("clicking the eye opens the path's preview through the wire", () => {
+    const seen: string[] = [];
+    const root = renderTree({ tree: listed, onPreviewMarkdown: (p) => seen.push(p) });
+    click(root.querySelector('.ft-row[data-path="/rootA/notes.md"] .ft-preview-eye'));
+    expect(seen).toEqual(["/rootA/notes.md"]);
+  });
+
+  it("no wire: no eye on any row (the shell stays byte-identical unwired)", () => {
+    const root = renderTree({ tree: listed });
+    expect(root.querySelector(".ft-preview-eye")).toBeNull();
   });
 });

@@ -451,6 +451,9 @@ export interface ChatController {
   workingAtom: Atom<boolean>;
   // Per-session working state for the sidebar indicators.
   sessionWorkingMap: Map<string, boolean>;
+  /** Spinner-retire truth for the attached session + per-session mirror. */
+  turnContentAtom: Atom<boolean>;
+  sessionContentMap: Map<string, boolean>;
   messageListAtom: () => MessageListManager | null;
   getCurrentProfile: () => string;
   // Subagent ticker (broadcast feed; not tied to the active session):
@@ -589,6 +592,12 @@ export function createChat({
 
   // Per-session working state; kept across switches so the sidebar stays accurate.
   const sessionWorkingMap = new Map<string, boolean>();
+  // Spinner-retire truth: whether the current turn has delivered real content
+  // yet. A busy tell (the Stop buttons' spinners) must die with the first
+  // token of its unit, not with the turn; reset on every working:true edge,
+  // set by the first content frame of the session on screen.
+  const turnContentAtom = reactiveState<boolean>(false);
+  const sessionContentMap = new Map<string, boolean>();
 
   // ── Reasoning visibility (per-browser view preference) ───────────────────
   // Whether reasoning shows is THIS browser's view setting (localStorage via thinking-pref.ts, survives reload), applied to
@@ -1057,6 +1066,8 @@ export function createChat({
     tasksAtom,
     sessionCostAtom,
     sessionWorkingMap,
+    turnContentAtom,
+    sessionContentMap,
     pendingTranscripts,
     pendingImageFetches,
     pendingEdits,
@@ -1266,6 +1277,7 @@ export function createChat({
       // The resend is a fresh prompt: the same optimistic posture a send
       // takes, until the wire's working edges re-attest it.
       workingAtom(true);
+      turnContentAtom(false);
       messageList?.setRequestPending(true);
       return;
     }
@@ -1541,6 +1553,9 @@ export function createChat({
     });
     if (wrote) {
       workingAtom(true);
+      // A fresh turn attests no content yet: the spinners ride the gap.
+      turnContentAtom(false);
+      sessionContentMap.set(sid, false);
       // The Thinking row answers the click, not the round trip (the wire's
       // working frame re-attests the same posture when it lands).
       messageList?.setRequestPending(true);
@@ -1654,6 +1669,7 @@ export function createChat({
     ingestQueue([]);
     messageList?.clear();
     workingAtom(sessionWorkingMap.get(sessionId) ?? false);
+    turnContentAtom(sessionContentMap.get(sessionId) ?? false);
     listSessions(); // Refresh sidebar highlight
   }
 
@@ -2162,6 +2178,8 @@ export function createChat({
     versionSkewAtom,
     workingAtom,
     sessionWorkingMap,
+    turnContentAtom,
+    sessionContentMap,
     messageListAtom: () => messageList,
     sttEnabledAtom,
     toolExecAtom,

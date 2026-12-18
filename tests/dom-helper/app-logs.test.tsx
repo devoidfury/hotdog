@@ -4,7 +4,9 @@
 // Boots its own app through ./app-harness.ts (the harness header carries the
 // seed and the isolated-process rule).
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+
+import { fenceArmAtom } from "@extensions/webui/ui/composer/composer.ts";
 
 import { HIDE_THINKING_STORAGE_KEY } from "@extensions/webui/ui/thinking-pref.ts";
 import {
@@ -505,6 +507,18 @@ describe("working state: spinnered composer Cancel (real app wiring)", () => {
     expect(ids[cancelAt + 1]).toBe("send-btn");
   });
 
+  it("the first streamed chunk retires the composer spinner", async () => {
+    ws.fireMessage({ type: "sessionState", sessionId: LV_SID, key: "working", value: true });
+    await tick();
+    
+    expect(el("#cancel-btn .spinner")).toBeTruthy();
+    ws.fireMessage({ type: "streamingChunk", content: "hi" });
+    await tick();
+    // The button stays (the turn is still live); only the lie retires.
+    expect(el("#cancel-btn")).toBeTruthy();
+    expect(el("#cancel-btn .spinner")).toBeNull();
+  });
+
   it("clicking Stop sends {type:cancel} and drops the button", async () => {
     ws.sent.length = 0;
     el("#cancel-btn").click();
@@ -530,6 +544,11 @@ describe("working state: spinnered composer Cancel (real app wiring)", () => {
 describe("header fence toggle (real app wiring)", () => {
   const prevConfirm = g.confirm;
   let fenceConfirmCalls = 0;
+
+  // The arm is module state: every fence test starts unarmed.
+  beforeEach(() => {
+    fenceArmAtom(false);
+  });
 
   afterAll(() => {
     if (prevConfirm === undefined) delete g.confirm;
@@ -589,30 +608,43 @@ describe("header fence toggle (real app wiring)", () => {
     expect(strip.getAttribute("title")).toContain("click to toggle this session's fence");
   });
 
-  it("probe -> off: confirm->true sends execFence for the ATTACHED session only", async () => {
+  it("probe -> off: the first click ARMS (no wire), the second commits for the ATTACHED session only", async () => {
     stubConfirm(true);
+    fenceArmAtom(false);
     ws.sent.length = 0;
     el("#tool-exec-status").click();
-    expect(fenceConfirmCalls).toBe(1);
-    expect(fenceMsgs()).toEqual([{ type: "execFence", sessionId: LV_SID, policy: "off" }]);
-  });
-
-  it("probe -> off: confirm->false sends NOTHING", async () => {
-    stubConfirm(false);
-    ws.sent.length = 0;
-    el("#tool-exec-status").click();
-    expect(fenceConfirmCalls).toBe(1);
+    // Armed: zero wire traffic, and confirm never called. The repaint rides
+    // render()'s microtask, so the class check lands after a tick.
+    expect(fenceConfirmCalls).toBe(0);
     expect(fenceMsgs()).toEqual([]);
+    await tick();
+    expect(el("#tool-exec-status").getAttribute("class")).toContain("fence-armed");
+    el("#tool-exec-status").click();
+    expect(fenceConfirmCalls).toBe(0);
+    expect(fenceMsgs()).toEqual([{ type: "execFence", sessionId: LV_SID, policy: "off" }]);
+    // The commit clears the arm: the strip never wears a stale armed state.
+    await tick();
+    expect(el("#tool-exec-status").getAttribute("class")).not.toContain("fence-armed");
   });
 
-  it("the confirm states plainly that this session runs UNFENCED", async () => {
-    let seen = "";
-    g.confirm = (msg?: unknown) => {
-      seen = String(msg ?? "");
-      return false;
-    };
+  it("probe -> off: a lone first click sends NOTHING (the arm is the whole first half)", async () => {
+    stubConfirm(true);
+    fenceArmAtom(false);
+    ws.sent.length = 0;
     el("#tool-exec-status").click();
-    expect(seen).toContain("Tools will run UNFENCED");
+    expect(fenceConfirmCalls).toBe(0);
+    expect(fenceMsgs()).toEqual([]);
+    await tick();
+    expect(el("#tool-exec-status").getAttribute("class")).toContain("fence-armed");
+  });
+
+  it("the armed chip states plainly that the next click runs UNFENCED", async () => {
+    stubConfirm(true);
+    fenceArmAtom(false);
+    el("#tool-exec-status").click();
+    await tick();
+    expect(el("#tool-exec-status").getAttribute("title")).toContain("UNFENCED");
+    expect(fenceConfirmCalls).toBe(0); // the wording rides the chip, not a dialog
   });
 
   it("server-pushed posture update repaints the strip; off -> probe flips back WITHOUT confirm", async () => {

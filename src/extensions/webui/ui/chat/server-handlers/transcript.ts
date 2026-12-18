@@ -5,8 +5,18 @@
 // the chosen sink: the browse-mode stand-in while a cold log is on screen,
 // else the live manager.
 
-import type { TranscriptHandler } from "./context.ts";
+import type { ServerHandlerContext, TranscriptHandler } from "./context.ts";
 import { questionHeld, questionAnswered } from "../../notify.ts";
+
+/** Real content landed for the session on screen: the busy tells retire.
+ *  Content frames are active-session-only (the dispatcher's filter), so the
+ *  per-session map only ever attests the session whose frames arrived. */
+function noteTurnContent(ctx: ServerHandlerContext): void {
+  const sid = ctx.sessionIdAtom();
+  if (sid) ctx.sessionContentMap.set(sid, true);
+  if (!ctx.turnContentAtom()) ctx.turnContentAtom(true);
+}
+import { toolCallStarted, toolStuck } from "../../run-state.ts";
 
 export const transcriptHandlers: {
   userMessage: TranscriptHandler<"userMessage">;
@@ -34,16 +44,25 @@ export const transcriptHandlers: {
     list.handleUserMessage(data);
   },
   assistantMessage(_ctx, list, data) {
+    noteTurnContent(_ctx);
     list.handleAssistantMessage(data);
   },
   thinking(_ctx, list, data) {
+    noteTurnContent(_ctx);
     list.handleThinking(data);
   },
   toolCall(_ctx, list, data) {
+    noteTurnContent(_ctx);
     list.handleToolCall(data);
+    // A new call out: demotes a stuck glyph back to working (run-state.ts).
+    toolCallStarted();
   },
-  toolResult(_ctx, list, data) {
+  toolResult(ctx, list, data) {
     list.handleToolResult(data);
+    // The harness reporting a blocked/timed-out call: stuck, naming it.
+    // Replays are silent like the question tier -- a cold log's error is
+    // history, not a live stuck.
+    if (data.error && !ctx.replayPending) toolStuck(data.name, data.toolCallId);
   },
   compacting(_ctx, list, data) {
     list.handleCompacting(data);
@@ -65,12 +84,15 @@ export const transcriptHandlers: {
     }
   },
   streamingChunk(_ctx, list, data) {
+    noteTurnContent(_ctx);
     list.handleStreamingChunk(data);
   },
   streamingReasoningChunk(_ctx, list, data) {
+    noteTurnContent(_ctx);
     list.handleStreamingReasoningChunk(data);
   },
   streamingToolCall(_ctx, list, data) {
+    noteTurnContent(_ctx);
     // Live in-flight tool preview: dropped by the browse-mode sink like
     // every other live-session transcript write.
     list.handleStreamingToolCall(data);
@@ -112,8 +134,12 @@ export const transcriptHandlers: {
       const sid = (data as { sessionId?: string }).sessionId;
       if (sid) {
         ctx.sessionWorkingMap.set(sid, Boolean(data.value));
+        // A working:true edge opens a fresh turn: nothing has streamed for
+        // it yet, so the spinners ride the gap until the first content frame.
+        if (data.value === true) ctx.sessionContentMap.set(sid, false);
         if (sid === ctx.sessionIdAtom()) {
           ctx.workingAtom(Boolean(data.value));
+          if (data.value === true) ctx.turnContentAtom(false);
           // Turn boundary for the message footer: false commits the
           // in-flight row with its timestamp/duration footer (message-list
           // owns the turn clock; other sessions' flips never touch it).

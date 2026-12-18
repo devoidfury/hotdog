@@ -442,6 +442,34 @@
 /* Reasoning chip + fence icon + settings + theme + workbench, grouped so
    the strip stays right-aligned as items come and go. 8px, not the 12px
    default: icon-only chips sit tighter beside their 28px boxes. */
+/* The run-state glyph: a signal, not chrome -- fixed tints (the notify.ts
+   idiom), 8px strip sibling. Idle renders an empty region (the aria-live
+   channel must exist before its first announcement). */
+.run-state-chip {
+    font-size: 12px;
+    line-height: 1;
+    min-width: 1em;
+    text-align: center;
+}
+
+.run-state-chip[data-state="working"] {
+    color: var(--accent);
+}
+
+.run-state-chip[data-state="stuck"] {
+    color: var(--warning);
+    font-weight: 600;
+}
+
+.run-state-chip[data-state="done"] {
+    color: #2aa198;
+}
+
+.run-state-chip[data-state="error"] {
+    color: var(--error);
+    font-weight: 600;
+}
+
 .header-status-group {
     display: flex;
     align-items: center;
@@ -473,5 +501,14 @@
 
 .tool-exec-status .fence-probe-failed {
     color: var(--warning);
+}
+
+/* The two-step arm's armed state (composer.ts onFenceToggle): the chip
+   wears warning ink in a soft box until the timeout disarms or the second
+   click commits. Paint only -- the click contract lives in the handler. */
+.tool-exec-status.fence-armed {
+    color: var(--warning);
+    background: var(--accent-soft);
+    border-radius: 4px;
 }
 

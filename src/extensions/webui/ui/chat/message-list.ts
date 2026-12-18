@@ -481,7 +481,7 @@ export function createMessageList(
   // from the first named frame. `shown`: sticky header label, updated only
   // by named frames (HEAD's rule). Do not consolidate the two ledgers into
   // the registry.
-  let inflightSlots: Array<{ index: number; name: string; shown: string }> = [];
+  let inflightSlots: Array<{ index: number; name: string; shown: string; hasContent: boolean }> = [];
   // Per-slot preview buffer (delta posture): `delta` frames append, `args`
   // frames replace (the legacy posture needs no buffer, but keeping one for
   // both makes the two postures coexist mid-stream -- a capability flip
@@ -755,6 +755,11 @@ export function createMessageList(
     } else {
       previewText = inflightToolArgs.get(index) ?? "";
     }
+    // The slot's first token: any argument bytes. The header's spinner rides
+    // the gap before them (a spinner that outlives the first token reads as
+    // a lie), so content settles the busy posture for this unit of work.
+    const hasContent =
+      (typeof delta === "string" && delta !== "") || (typeof args === "string" && args !== "");
     // The bubble is the registry row for this slot (kind PREVIEW_ROW, key the
     // wire index); per-frame re-renders patch TEXT nodes in place (DomText.data).
     const key = String(index);
@@ -762,11 +767,11 @@ export function createMessageList(
     if (!row) {
       rowMounts.mountRow({
         className: "tool-call-block tool-call-streaming status-pending",
-        node: ToolPreview({ name, preview: previewText }),
+        node: ToolPreview({ name, preview: previewText, busy: !hasContent }),
         kind: PREVIEW_ROW,
         key,
       });
-      inflightSlots.push({ index, name, shown: name });
+      inflightSlots.push({ index, name, shown: name, hasContent });
     } else {
       // The name lands in its own delta (some backends resend it): fill the
       // slot's record once, so the final-frame pairing can use it.
@@ -776,8 +781,11 @@ export function createMessageList(
         // Header label is sticky: HEAD wrote `🛠 {name}` only on non-empty
         // frames, so a nameless follow-up must not blank it.
         if (name !== "") slot.shown = name;
+        if (hasContent) slot.hasContent = true;
       }
-      row.render(ToolPreview({ name: slot ? slot.shown : name, preview: previewText }));
+      row.render(
+        ToolPreview({ name: slot ? slot.shown : name, preview: previewText, busy: !(slot ? slot.hasContent : hasContent) }),
+      );
     }
     // Text children all the way down: wire bytes never reach innerHTML.
     scrollBottom();

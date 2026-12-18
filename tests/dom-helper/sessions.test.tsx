@@ -51,12 +51,13 @@ const noop = (): void => {};
 // Search closed by default; individual search tests override `search`.
 const CLOSED_SEARCH = { open: false, query: "", pending: false, results: null } as const;
 
-function mountSidebar(container: Element, opts: { sessions?: SessionInfo[]; logs?: LogInfo[]; working?: Map<string, boolean>; pinned?: Set<string>; search?: SearchState; logsCollapsed?: boolean; tasks?: TaskInfoWire[]; catchupIds?: ReadonlySet<string>; subagentsCollapsed?: ReadonlySet<string>; now?: number; activeSessionId?: string | null; activeLogId?: string | null }): Mounted {
+function mountSidebar(container: Element, opts: { sessions?: SessionInfo[]; logs?: LogInfo[]; working?: Map<string, boolean>; content?: Map<string, boolean>; pinned?: Set<string>; search?: SearchState; logsCollapsed?: boolean; tasks?: TaskInfoWire[]; catchupIds?: ReadonlySet<string>; subagentsCollapsed?: ReadonlySet<string>; now?: number; activeSessionId?: string | null; activeLogId?: string | null }): Mounted {
   return mount(
     <Sidebar
       sessions={opts.sessions ?? []}
       activeSessionId={opts.activeSessionId ?? null}
       workingMap={opts.working ?? new Map()}
+      contentMap={opts.content ?? new Map()}
       logs={opts.logs ?? []}
       activeLogId={opts.activeLogId ?? null}
       pinnedIds={opts.pinned ?? new Set()}
@@ -164,6 +165,13 @@ describe("live row (owner fixture)", () => {
     const cancel = row.querySelector(".session-cancel-btn")!;
     expect(cancel.textContent).toBe("Stop");
     expect(cancel.querySelector(".spinner")).toBeTruthy();
+
+    // Spinner-retire: once this session's first content frame has landed,
+    // the row's busy tell is gone (the Stop button itself stays).
+    const retired = render({ sessions: [liveSession()], working: new Map([[FULL_ID, true]]), content: new Map([[FULL_ID, true]]) });
+    const retiredCancel = retired.querySelector(".session-cancel-btn")!;
+    expect(retiredCancel.textContent).toBe("Stop");
+    expect(retiredCancel.querySelector(".spinner")).toBeNull();
 
     // Line 1 grammar: profile dot-joined ahead of the model, then the action
     // pinning right -- it trails every other line-1 slot and no sep precedes
@@ -483,7 +491,7 @@ describe("formatDateTime", () => {
 
 function mountInteractive(
   container: Element,
-  opts: { sessions?: SessionInfo[]; logs?: LogInfo[]; working?: Map<string, boolean>; pinned?: Set<string>; search?: SearchState; activeSessionId?: string | null; activeLogId?: string | null; tasks?: TaskInfoWire[]; catchupIds?: ReadonlySet<string>; subagentsCollapsed?: ReadonlySet<string>; now?: number },
+  opts: { sessions?: SessionInfo[]; logs?: LogInfo[]; working?: Map<string, boolean>; content?: Map<string, boolean>; pinned?: Set<string>; search?: SearchState; activeSessionId?: string | null; activeLogId?: string | null; tasks?: TaskInfoWire[]; catchupIds?: ReadonlySet<string>; subagentsCollapsed?: ReadonlySet<string>; now?: number },
   calls: string[],
 ): Mounted {
   return mount(
@@ -491,6 +499,7 @@ function mountInteractive(
       sessions={opts.sessions ?? []}
       activeSessionId={opts.activeSessionId ?? null}
       workingMap={opts.working ?? new Map()}
+      contentMap={opts.content ?? new Map()}
       logs={opts.logs ?? []}
       activeLogId={opts.activeLogId ?? null}
       pinnedIds={opts.pinned ?? new Set()}

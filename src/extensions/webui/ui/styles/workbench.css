@@ -53,3 +53,35 @@
     border-right: 1px solid var(--border);
 }
 
+
+/* The preview-vs-pin gesture note (workbench.tsx): a quiet strip above the
+   tab strip while a preview tab is open and the note was never dismissed.
+   The dismiss button is the only control; the note itself is role=status. */
+.workbench-preview-hint {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    background: var(--bg-surface-3, var(--bg-surface-2));
+    border-bottom: 1px solid var(--border);
+}
+
+.workbench-preview-hint-dismiss {
+    margin-left: auto;
+    flex: none;
+    padding: 0 4px;
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    color: var(--text-muted);
+    font: inherit;
+    line-height: 1.4;
+    cursor: pointer;
+}
+
+.workbench-preview-hint-dismiss:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}

@@ -239,6 +239,7 @@ import {
   CONNECTION_LOST_EDGE,
   WORK_STOPPED_EDGE,
 } from "./notify.ts";
+import { runStarted, turnDone, turnFailed, turnSettled } from "./run-state.ts";
 
 type Screen = "login" | "main";
 
@@ -591,6 +592,7 @@ function startChat(): void {
   stopChatEffects = effect(render, [
     getChat()!.connectedAtom,
     getChat()!.workingAtom,
+    getChat()!.turnContentAtom,
     getChat()!.sessionIdAtom,
     getChat()!.modelsAtom,
     getChat()!.currentModelAtom,
@@ -647,22 +649,30 @@ function startChat(): void {
     if (w) {
       liveAnnounceAtom(WORKING_EDGE);
       announceBoundary(WORKING_EDGE);
+      // The header chip + title track the same edge (run-state.ts).
+      runStarted();
       return;
     }
     const stopped = liveStopped;
     const failed = liveFailed;
     liveStopped = false;
     liveFailed = false;
+    const connected = getChat()?.connectedAtom() ?? false;
     const edge = stopped
       ? WORK_STOPPED_EDGE
       : failed
         ? RUN_FAILED_EDGE
-        : (getChat()?.connectedAtom() ?? false)
+        : connected
           ? REPLY_COMPLETE_EDGE
           : CONNECTION_LOST_EDGE;
     liveAnnounceAtom(edge);
     // The hidden-tab sinks consume this exact string (notify.ts).
     announceBoundary(edge);
+    // A stopped or dropped turn claims no glyph; a commit says done, a
+    // failure says error (run-state.ts).
+    if (stopped || !connected) turnSettled();
+    else if (failed) turnFailed();
+    else turnDone();
   });
   const prevStop = stopChatEffects;
   stopChatEffects = () => {
@@ -765,6 +775,10 @@ function App() {
   // server never attested (deliberately not optimistic: taskInterrupt can be
   // refused, and a refused Stop must not leave a lying button).
   const working = getChat()?.workingAtom() ?? false;
+  // Spinner-retire truth: the Stop button's spinner dies with the turn's
+  // first content frame, not with the turn (a spinner that outlives the
+  // first token reads as a lie).
+  const turnHasContent = getChat()?.turnContentAtom() ?? false;
   // THE named session-view state (chat.ts): attached (live session, the
   // default), peeking (read-only look at another live session's history),
   // observing (durable-log read). Every read-only decision -- composer,
@@ -864,6 +878,7 @@ function App() {
           sessions={sessionsAtom()}
           activeSessionId={sessionId}
           workingMap={getChat()?.sessionWorkingMap ?? new Map()}
+          contentMap={getChat()?.sessionContentMap ?? new Map()}
           logs={logsAtom()}
           activeLogId={activeLogId}
           pinnedIds={pinnedIdsAtom()}
@@ -1240,7 +1255,7 @@ function App() {
                       getChat()?.cancel();
                     }}
                   >
-                    <span className="spinner"></span>
+                    {turnHasContent ? null : <span className="spinner"></span>}
                     Stop
                   </button>
                 ) : null}
@@ -1293,6 +1308,9 @@ function App() {
             // tab the clicks already opened -- a pure flag flip, no reopen.
             onOpenFile: (path: string) => onPreviewFilePath(path, ensureWorkbenchVisible),
             onOpenFilePermanent: (path: string) => workbenchStore.promote(path),
+            // The hover eye on markdown rows: the SAME rendered-preview tab
+            // the foot-bar eye and the row menu carry.
+            onPreviewMarkdown: (path: string) => onPreviewMarkdown(path, ensureWorkbenchVisible),
             onRefresh: onTreeRefresh,
             onContextMenu: (e: MouseEvent | KeyboardEvent, path: string, rowEl: HTMLElement, kind: Parameters<typeof onFilePathMenu>[3]) =>
               onFilePathMenu(e, path, rowEl, kind, ensureWorkbenchVisible),

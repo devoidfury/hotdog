@@ -30,8 +30,12 @@ export function ToolPreview(props: {
   /** The slot's preview buffer for this frame (delta posture appends, args
    *  posture replaces; the caller grows it, this just displays it). */
   preview: string;
+  /** Busy posture: true until the slot's first argument bytes land. The
+   *  header's spinner rides only this gap -- a spinner that outlives the
+   *  unit's first token reads as a lie. */
+  busy: boolean;
 }) {
-  const { name, preview } = props;
+  const { name, preview, busy } = props;
   return (
     <>
       <div className="tool-call-header">
@@ -39,7 +43,7 @@ export function ToolPreview(props: {
         <span className="tool-call-status status-pending">
           {/* House busy affordance (composer/sidebar .spinner): a
               currentColor ring, tinted by the pending header. */}
-          <span className="spinner" />
+          {busy ? <span className="spinner" /> : null}
         </span>
       </div>
       <pre className="tool-call-stream-preview">{preview}</pre>

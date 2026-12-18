@@ -22,6 +22,7 @@ import {
   type IoPatchHost,
 } from "@extensions/ui-interactive-cli/split-bridge.ts";
 import { ClipboardPasteInterceptor } from "@extensions/ui-interactive-cli/clipboard-paste.ts";
+import { TransientArbiter } from "@extensions/ui-interactive-cli/transient-arbiter.ts";
 import { CliOutputSink, STREAM_RETRY_MARKER } from "@utils/cli/cli.ts";
 import { applyFinalResponse, ColorPalette, dark_palette, light_palette, monochrome_palette } from "@utils/cli/colors.ts";
 import { OUTPUT_EVENT, type OutputEvent } from "@core/context/output.ts";
@@ -3505,5 +3506,51 @@ describe("editor /sessions: the wired session browser", () => {
   it("EditorCliInput declares itself interactive (the question tool's seam)", () => {
     const { bridge } = makeBridge();
     expect(new EditorCliInput(bridge).isInteractive()).toBe(true);
+  });
+});
+
+// ══ Transient-line arbitrator ═══════════════════════════════════════════
+// One layer owns "what is on the last line right now": two concurrent
+// transients resolve to ONE visible line (most recent wins), clearing
+// removes the entry, and the frame paints that single line.
+
+describe("transient arbitrator (one line, most recent wins)", () => {
+  it("two concurrent transients resolve to one visible line, the most recent", () => {
+    let paints = 0;
+    const arb = new TransientArbiter(() => void paints++);
+    arb.show("status", "working");
+    arb.show("chip", "↑ queued: make it purple");
+    expect(arb.visible()).toBe("↑ queued: make it purple");
+    // Same text again is a no-op: no repaint storm.
+    const before = paints;
+    arb.show("chip", "↑ queued: make it purple");
+    expect(paints).toBe(before);
+  });
+
+  it("clearing removes the entry; the line falls back to the older one or empties", () => {
+    const arb = new TransientArbiter(() => {});
+    arb.show("status", "working");
+    arb.show("chip", "↑ queued: x");
+    arb.clear("chip");
+    expect(arb.visible()).toBe("working");
+    arb.clear("status");
+    expect(arb.visible()).toBeNull();
+    // A late clear of an absent key is a no-op, never a stolen repaint.
+    arb.clear("status");
+    expect(arb.visible()).toBeNull();
+  });
+
+  it("the frame paints the arbitrator's line: chip wins over status, pending:0 falls back", async () => {
+    const rig = makeSessionRig();
+    await rig.done;
+    const transients = () =>
+      rig.screenRows().filter((r) => r.includes("↑ queued:") || r.includes("working ·"));
+    rig.emitEvent({ type: OUTPUT_EVENT.SESSION_STATE, key: "working", value: true });
+    expect(transients()).toEqual(["working · 00:00"]);
+    rig.emitEvent({ type: OUTPUT_EVENT.QUEUE_UPDATE, pending: 1, preview: "make it purple" });
+    // One line, the chip: the status activity does not stack under it.
+    expect(transients()).toEqual(["↑ queued: make it purple"]);
+    rig.emitEvent({ type: OUTPUT_EVENT.QUEUE_UPDATE, pending: 0, preview: "" });
+    expect(transients()).toEqual(["working · 00:00"]);
   });
 });

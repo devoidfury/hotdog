@@ -29,7 +29,7 @@ import type { DirEntryWire, FileRootWire, ListDirResultWire } from "@extensions/
 import { openPaletteFiles } from "../composer/palette.tsx";
 import { bumpStatusRefresh, statusJoinAtom, statusLookup } from "./status.ts";
 import { guessLangForBase } from "@utils/syntax/index.ts";
-import { IconReload, IconTreeDock } from "../icons.tsx";
+import { IconEye, IconReload, IconTreeDock } from "../icons.tsx";
 import type { WorkbenchTab } from "./workbench-state.ts";
 
 /** The tree tab's stable id (openTab reuses it; the tab keys the root list). */
@@ -492,6 +492,11 @@ export interface FileTreeProps {
    *  (items built from the row KIND, see fileTreeMenuActions; focus-return
    *  lives with the app's menu machinery). */
   onContextMenu: (e: MouseEvent | KeyboardEvent, path: string, rowEl: HTMLElement, kind: FileTreeRowKind) => void;
+  /** Hover eye on a markdown FILE row: opens the SAME rendered-preview tab
+   *  the foot-bar eye and the row menu's Preview carry (files.ts
+   *  onPreviewMarkdown; the gate is the registry's own markdown guess, the
+   *  same fact fileTreeMenuPlan uses). Optional wire: without it, no eye. */
+  onPreviewMarkdown?: (path: string) => void;
   /** Dock pin (the workbench wires it): a disclosure button riding to the
    *  right of Refresh that pins the tree as a fixed sidebar beside the
    *  workbench tabs, or releases it back to a plain tab (the panel owns the
@@ -574,7 +579,7 @@ function treeArrowNav(e: KeyboardEvent): void {
   }
 }
 
-function DirChildren({ tree, path, depth, onToggleDir, onOpenFile, onOpenFilePermanent, onContextMenu }: {
+function DirChildren({ tree, path, depth, onToggleDir, onOpenFile, onOpenFilePermanent, onContextMenu, onPreviewMarkdown }: {
   tree: FileTreeState;
   path: string;
   depth: number;
@@ -582,6 +587,7 @@ function DirChildren({ tree, path, depth, onToggleDir, onOpenFile, onOpenFilePer
   onOpenFile: (p: string) => void;
   onOpenFilePermanent?: (p: string) => void;
   onContextMenu: FileTreeProps["onContextMenu"];
+  onPreviewMarkdown?: (p: string) => void;
 }) {
   const state = tree.dirs[path];
   if (!state || state.status === "loading") {
@@ -605,6 +611,7 @@ function DirChildren({ tree, path, depth, onToggleDir, onOpenFile, onOpenFilePer
           onOpenFile={onOpenFile}
           onOpenFilePermanent={onOpenFilePermanent}
           onContextMenu={onContextMenu}
+          onPreviewMarkdown={onPreviewMarkdown}
         />
       ))}
       {state.truncated ? (
@@ -623,7 +630,7 @@ function DirChildren({ tree, path, depth, onToggleDir, onOpenFile, onOpenFilePer
   );
 }
 
-function TreeRow({ tree, entry, depth, index, count, onToggleDir, onOpenFile, onOpenFilePermanent, onContextMenu }: {
+function TreeRow({ tree, entry, depth, index, count, onToggleDir, onOpenFile, onOpenFilePermanent, onContextMenu, onPreviewMarkdown }: {
   tree: FileTreeState;
   entry: DirEntryWire;
   depth: number;
@@ -633,6 +640,7 @@ function TreeRow({ tree, entry, depth, index, count, onToggleDir, onOpenFile, on
   onOpenFile: (p: string) => void;
   onOpenFilePermanent?: (p: string) => void;
   onContextMenu: FileTreeProps["onContextMenu"];
+  onPreviewMarkdown?: (p: string) => void;
 }) {
   const expanded = entry.isDir === true && tree.expanded[entry.path] === true;
   const selected = tree.selected === entry.path;
@@ -693,6 +701,25 @@ function TreeRow({ tree, entry, depth, index, count, onToggleDir, onOpenFile, on
         <span className={status ? `ft-name ws-tone-${status.t}` : "ft-name"}>{entry.name}</span>
         {glyphs}
       </button>
+      {/* The hover eye (markdown file rows only): the SAME rendered-preview
+          tab the foot bar's eye and this row's context menu carry. Sibling
+          of the row button (never nested in it), revealed by the row's
+          hover/focus-within (see editor-mode.css). Spread, never a null
+          branch: a null child would stamp a comment placeholder and change
+          the byte-identical DOM the status badges' goldens pin. */}
+      {!(entry.isDir || onPreviewMarkdown === undefined || guessLangForBase(entry.name) !== "markdown")
+        ? [
+            <button
+              type="button"
+              className="ft-preview-eye"
+              title="Preview rendered markdown"
+              aria-label={`Preview rendered markdown: ${entry.name}`}
+              onClick={() => onPreviewMarkdown!(entry.path)}
+            >
+              <IconEye />
+            </button>,
+          ]
+        : []}
       {expanded ? (
         <DirChildren
           tree={tree}
@@ -701,6 +728,7 @@ function TreeRow({ tree, entry, depth, index, count, onToggleDir, onOpenFile, on
           onToggleDir={onToggleDir}
           onOpenFile={onOpenFile}
           onContextMenu={onContextMenu}
+          onPreviewMarkdown={onPreviewMarkdown}
         />
       ) : null}
     </div>
@@ -783,16 +811,17 @@ export function FileTree(p: FileTreeProps) {
                   <span className="ft-name">{root.name}</span>
                 </button>
                 {expanded ? (
-                  <DirChildren
-                    tree={p.tree}
-                    path={root.path}
-                    depth={1}
-                    onToggleDir={p.onToggleDir}
-                    onOpenFile={p.onOpenFile}
-                    onOpenFilePermanent={p.onOpenFilePermanent}
-                    onContextMenu={p.onContextMenu}
-                  />
-                ) : null}
+                    <DirChildren
+                      tree={p.tree}
+                      path={root.path}
+                      depth={1}
+                      onToggleDir={p.onToggleDir}
+                      onOpenFile={p.onOpenFile}
+                      onOpenFilePermanent={p.onOpenFilePermanent}
+                      onContextMenu={p.onContextMenu}
+                      onPreviewMarkdown={p.onPreviewMarkdown}
+                    />
+                  ) : null}
               </div>
             );
           })

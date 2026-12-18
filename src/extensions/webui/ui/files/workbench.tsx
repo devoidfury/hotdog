@@ -58,6 +58,7 @@ import {
   type WorkbenchTabState,
 } from "./workbench-state.ts";
 import type { DomElement, JsxChild } from "@utils/jsx";
+import { reactiveState } from "../utils.ts";
 import {
   FILES_TAB_ID,
   FileTree,
@@ -79,6 +80,9 @@ export interface WorkbenchFileTreeWire {
   onOpenFile: (path: string) => void;
   /** File double-click: promote that file's preview (see tree.tsx). */
   onOpenFilePermanent?: (path: string) => void;
+  /** Markdown file rows' hover eye: the same rendered-preview tab the foot
+   *  bar's eye opens (see tree.tsx). Optional wire: no eye without it. */
+  onPreviewMarkdown?: (path: string) => void;
   onRefresh: () => void;
   /** Row-kind aware (see files/tree.tsx FileTreeRowKind): the app builds the
    *  menu grammar from the kind the row hands over. */
@@ -212,6 +216,50 @@ export function seedWorkbenchStoreFromStorage(target: WorkbenchStore = workbench
   if (!stored) return;
   for (const tab of stored.tabs) target.open(tab);
   if (stored.activeId !== null) target.activate(stored.activeId);
+}
+
+// ── Preview-hint gesture note (sessionStorage, the tab-persistence idiom) ──
+// The first preview tab a user opens carries a small dismissible note: the
+// tab is a PREVIEW (it closes when another file's preview opens) until a
+// double-click promotes it. The dismissal rides sessionStorage under its own
+// key (the same per-tab storage the tab record uses, swallowed at the
+// boundary): dismissed once, never shown again in this tab's session.
+export const WORKBENCH_PREVIEW_HINT_KEY = "hotdog.workbenchPreviewHint";
+
+function hintStorage(): Storage | null {
+  return typeof window !== "undefined" && "sessionStorage" in window
+    ? (window as unknown as { sessionStorage: Storage }).sessionStorage
+    : null;
+}
+
+/** Whether this tab's session already dismissed the note (missing key,
+ *  throwing storage: not dismissed -- the honest default is to teach). */
+function previewHintDismissed(): boolean {
+  const storage = hintStorage();
+  if (!storage) return false;
+  try {
+    return storage.getItem(WORKBENCH_PREVIEW_HINT_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** The note's visibility half: true while the note has never been dismissed
+ *  in this tab's session. The panel renders it only while a preview tab is
+ *  open too (see WorkbenchPanel). */
+export const previewHintAtom = reactiveState<boolean>(!previewHintDismissed());
+
+/** Dismiss the note for good: the atom flip repaints, the storage write
+ *  survives the reload. Storage failures keep the session's dismissal. */
+export function dismissPreviewHint(): void {
+  previewHintAtom(false);
+  const storage = hintStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(WORKBENCH_PREVIEW_HINT_KEY, "1");
+  } catch {
+    // Swallowed at the boundary, like every storage op here.
+  }
 }
 
 interface WorkbenchPanelProps {
@@ -490,6 +538,7 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
             onToggleDir={p.fileTree!.onToggleDir}
             onOpenFile={p.fileTree!.onOpenFile}
             onOpenFilePermanent={p.fileTree!.onOpenFilePermanent}
+            onPreviewMarkdown={p.fileTree!.onPreviewMarkdown}
             onRefresh={p.fileTree!.onRefresh}
             onContextMenu={p.fileTree!.onContextMenu}
             pin={treePin}
@@ -499,6 +548,23 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
       {/* Flat, this wrapper is display:contents (pixel-identical to the old
           flat panel); pinned, it is the flex sibling right of the column. */}
       <div className="workbench-main-col">
+      {/* The preview-vs-pin gesture note: rides above the strip while a
+          preview tab is open and the note was never dismissed this session. */}
+      {previewHintAtom() && p.state.tabs.some((t) => t.preview === true) ? (
+        <div id="workbench-preview-hint" className="workbench-preview-hint" role="status">
+          This tab is a preview -- it closes when you open another file. Double-click it (or the
+          file's tree row) to keep it open.
+          <button
+            type="button"
+            className="workbench-preview-hint-dismiss"
+            title="Dismiss"
+            aria-label="Dismiss preview hint"
+            onClick={dismissPreviewHint}
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
       {stripTabs.length > 0 ? (
         // The strip exists only when there are tabs to operate on (decision:
         // zero tabs -> strip hidden, the empty line speaks). File tabs
@@ -653,6 +719,7 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
                 onToggleDir={p.fileTree.onToggleDir}
                 onOpenFile={p.fileTree.onOpenFile}
                 onOpenFilePermanent={p.fileTree.onOpenFilePermanent}
+                onPreviewMarkdown={p.fileTree.onPreviewMarkdown}
                 onRefresh={p.fileTree.onRefresh}
                 onContextMenu={p.fileTree.onContextMenu}
                 pin={treePin}

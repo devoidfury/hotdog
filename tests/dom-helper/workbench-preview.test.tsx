@@ -9,6 +9,8 @@ import {
   persistWorkbenchTabs,
   loadStoredWorkbenchTabs,
   WORKBENCH_TABS_KEY,
+  WORKBENCH_PREVIEW_HINT_KEY,
+  previewHintAtom,
   WorkbenchPanel,
 } from "@extensions/webui/ui/files/workbench.tsx";
 import { createWorkbenchStore, type WorkbenchStore } from "@extensions/webui/ui/files/workbench-state.ts";
@@ -18,6 +20,7 @@ interface H {
   store: WorkbenchStore;
   promotes: string[];
   q: (sel: string) => HTMLElement | null;
+  rerender: () => void;
   destroy: () => void;
 }
 
@@ -60,6 +63,7 @@ function harness(): H {
     store,
     promotes,
     q: (sel) => container.querySelector(sel) as HTMLElement | null,
+    rerender: () => app!.render(tree()),
     destroy: () => {
       app?.unmount();
       container.remove();
@@ -73,6 +77,7 @@ function harness(): H {
 afterEach(() => {
   current?.destroy();
   current = null;
+  previewHintAtom(true); // the atom outlives the storage stub: reset by hand
   delete (window as unknown as Record<string, unknown>).sessionStorage;
 });
 
@@ -162,5 +167,49 @@ describe("preview persistence rule", () => {
       activeId: "/a.ts",
     });
     expect(loadStoredWorkbenchTabs()).toEqual({ tabs: [], activeId: null });
+  });
+});
+describe("the preview-vs-pin gesture hint", () => {
+  const map = new Map<string, string>();
+  function stubSession(): void {
+    map.clear();
+    (window as unknown as Record<string, unknown>).sessionStorage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, String(v)),
+      removeItem: (k: string) => void map.delete(k),
+    };
+  }
+
+  it("rides the strip while a preview tab is open; no preview tab, no note", () => {
+    stubSession();
+    const h = harness();
+    expect(h.q("#workbench-preview-hint")).toBeNull(); // zero tabs
+    h.store.openPreview({ id: "/a.ts", kind: "file", label: "a.ts", dirty: false });
+    const hint = h.q("#workbench-preview-hint");
+    expect(hint).toBeTruthy();
+    expect(hint!.textContent).toContain("Double-click");
+    // The note names both halves of the gesture: promote + preview-until-changed.
+    expect(hint!.textContent).toContain("preview");
+    // Promoting the only preview removes the note's subject.
+    h.store.promote("/a.ts");
+    expect(h.q("#workbench-preview-hint")).toBeNull();
+  });
+
+  it("dismissal removes the note AND persists for the session", () => {
+    stubSession();
+    const h = harness();
+    h.store.openPreview({ id: "/a.ts", kind: "file", label: "a.ts", dirty: false });
+    expect(h.q("#workbench-preview-hint")).toBeTruthy();
+    (h.q(".workbench-preview-hint-dismiss") as HTMLElement).click();
+    // The click flips the atom and writes the key; the panel's next paint
+    // (the app subscribes the atom through filesAtoms) drops the note.
+    expect(previewHintAtom()).toBe(false);
+    expect(map.get(WORKBENCH_PREVIEW_HINT_KEY)).toBe("1");
+    h.rerender();
+    expect(h.q("#workbench-preview-hint")).toBeNull();
+    // A NEW preview tab in the same session stays silent: the dismissal
+    // outlives the tab that triggered the note.
+    h.store.openPreview({ id: "/b.ts", kind: "file", label: "b.ts", dirty: false });
+    expect(h.q("#workbench-preview-hint")).toBeNull();
   });
 });

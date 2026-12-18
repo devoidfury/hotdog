@@ -29,7 +29,7 @@ import {
   type ListDirResultWire,
   type ReadFileResultWire,
 } from "@extensions/websocket/protocol.ts";
-import { workbenchStore } from "./workbench.tsx";
+import { workbenchStore, previewHintAtom } from "./workbench.tsx";
 import { mdPreviewPath, mdPreviewTabId, type WorkbenchTab } from "./workbench-state.ts";
 import {
   emptyFileTree,
@@ -102,7 +102,7 @@ export const stashQuotaAtom = reactiveState<boolean>(false);
 // bridge writes statusJoinAtom, this subscription turns that into a render
 // pass (the renderers read the atom themselves; the tree ops never see it).
 // No provider => no frame => the atom stays null and nothing renders.
-export const filesAtoms = [fileTreeAtom, fileViewsAtom, editorSessionsAtom, whitespaceOnAtom, wrapOnAtom, stashQuotaAtom, ...statusAtoms];
+export const filesAtoms = [fileTreeAtom, fileViewsAtom, editorSessionsAtom, whitespaceOnAtom, wrapOnAtom, stashQuotaAtom, previewHintAtom, ...statusAtoms];
 
 // Storage resolves PER CALL, never cached (the workbench-tab doctrine): the
 // dom-helper stubs install/tear down window.sessionStorage between tests.

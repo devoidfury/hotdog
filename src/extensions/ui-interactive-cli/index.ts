@@ -1211,6 +1211,9 @@ export async function runInteractiveSession(
       // unattested claim this row forbids.
       bridge.updateStatus({ working: false, laneWait: false });
       bridge.clearInflightCalls();
+      // The abandoned session's queued items are not this session's queue:
+      // its chip must not ride under the new session's frame.
+      bridge.setQueueChip(0, "");
       bridge.endAttemptOutput();
       nested?.clearAll();
       bridge.updateStatus({

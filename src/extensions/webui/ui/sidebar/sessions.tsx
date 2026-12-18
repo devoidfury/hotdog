@@ -127,6 +127,11 @@ interface SidebarProps {
   sessions: SessionInfo[];
   activeSessionId: string | null;
   workingMap: Map<string, boolean>;
+  /** Per-session spinner-retire truth (chat.ts sessionContentMap): a row's
+   *  Stop spinner dies with that session's first content frame. Content
+   *  frames are active-session-only on the wire, so a background row's
+   *  spinner rides until its own frames arrive or working:false lands. */
+  contentMap: Map<string, boolean>;
   logs: LogInfo[];
   activeLogId: string | null;
   /** Server-pinned row ids (pin-store.ts, hydrated from the list payload
@@ -760,7 +765,7 @@ export function Sidebar(p: SidebarProps) {
                       p.onCancel(s.id);
                     }}
                   >
-                    <span className="spinner"></span>
+                    {p.contentMap.get(s.id) ? null : <span className="spinner"></span>}
                     Stop
                   </button>
                 ) : null

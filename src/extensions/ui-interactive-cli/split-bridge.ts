@@ -25,6 +25,7 @@ import {
   type MdStreamState,
 } from "@utils/syntax/markdown.ts";
 import { RendererCore } from "@utils/cli/renderer/commit.ts";
+import { TransientArbiter } from "./transient-arbiter.ts";
 import { Grid } from "@utils/cli/renderer/grid.ts";
 import { ProcessTerminal } from "@utils/cli/renderer/terminal.ts";
 import { SystemClock } from "@utils/cli/renderer/clock.ts";
@@ -536,8 +537,9 @@ export class OutputBridge {
   /** The 1s live-tick handle while working; null when idle (no interval
    * ever runs outside a working edge -- it cannot leak across teardown). */
   #tickHandle: unknown = null;
-  /** Precomposed queue-chip text, or null for no chip. */
-  #chipText: string | null = null;
+  /** The one arbitrator for the frame's transient line: status activity and
+   *  the queue chip claim it by key; most recent wins, clears remove. */
+  #transients = new TransientArbiter(() => this.#repaint());
   /** In-flight tool-call rows by wire index (streaming-call display). */
   #inflightCalls = new Map<number, string>();
   /**
@@ -799,7 +801,6 @@ export class OutputBridge {
    * already-idle frame) never storms paints.
    */
   updateStatus(patch: Partial<FrameStatus>): void {
-    const before = statusRowText(this.#status);
     let next: FrameStatus = { ...this.#status, ...patch };
     const opened = patch.working === true && !this.#status.working;
     const closed = patch.working === false && this.#status.working;
@@ -820,7 +821,9 @@ export class OutputBridge {
     this.#status = next;
     if (opened) this.#armTick();
     if (closed) this.#stopTick();
-    if (statusRowText(this.#status) !== before) this.#repaint();
+    // The row rides the arbitrator's single transient line; its same-text
+    // no-op is the repaint diff (a tick with unchanged numbers paints once).
+    this.#transients.show("status", statusRowText(this.#status));
   }
 
   /**
@@ -868,10 +871,7 @@ export class OutputBridge {
 
   /** The QUEUE_UPDATE chip row: pending undelivered steering. */
   setQueueChip(pending: number, preview: string): void {
-    const next = queueChipText(pending, preview);
-    if (next === this.#chipText) return;
-    this.#chipText = next;
-    this.#repaint();
+    this.#transients.show("chip", queueChipText(pending, preview));
   }
 
   /**
@@ -1313,8 +1313,8 @@ export class OutputBridge {
 
   /**
    * Repaint the frame from whichever input path is live: the editor composer
-   * (status row on top, popup rows immediately above the wrapped block,
-   * queue chip below it) or the readline capture.
+   * (the arbitrator's transient line under the block, popup rows immediately
+   * above the wrapped block) or the readline capture.
    */
   #repaint(): void {
     const editor = this.#editor;
@@ -1330,9 +1330,11 @@ export class OutputBridge {
     // transcript above it has already committed into scrollback. The status
     // row wraps like the other chrome rows -- a footer-style row on a narrow
     // terminal must never clip into the frame's geometry.
-    const statusText = statusRowText(this.#status);
-    const status = statusText ? styleStatusRow(statusText, width, this.#statusPalette) : [];
-    const chip = this.#chipText;
+    // The arbitrator's one transient line (status activity, queue chip) is
+    // the frame's LAST row: it rides under the editor block, the slot the
+    // chip always held, and at most one transient is ever on it.
+    const tran = this.#transients.visible();
+    const tranRows = tran !== null ? styleStatusRow(tran, width, this.#statusPalette) : [];
     const inflight = this.#inflightRows(width);
     const nested = this.#nestedFrameRows(width);
     const popup = editor.popupRows(width);
@@ -1341,21 +1343,20 @@ export class OutputBridge {
     const list = this.#listPicker ? this.#listPicker(width) : [];
     const chrome =
       stream.length + inflight.length + nested.length + popup.length + list.length +
-      status.length + (chip ? 1 : 0);
+      tranRows.length;
     const block = editor.view(width, Math.max(1, this.opts.terminal.rows - chrome));
     const rows = [
       ...stream,
       ...inflight,
       ...nested,
-      ...status,
       ...popup,
       ...list,
       ...block.rows,
-      ...(chip ? [chip] : []),
+      ...tranRows,
     ];
     this.#lastBlockRows = block.rows;
     this.#setFrame(rows, {
-      row: stream.length + inflight.length + nested.length + status.length + popup.length +
+      row: stream.length + inflight.length + nested.length + popup.length +
         list.length + block.cursorRow,
       col: block.cursorCol,
     });

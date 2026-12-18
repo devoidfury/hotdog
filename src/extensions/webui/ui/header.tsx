@@ -10,11 +10,12 @@
 import { IconCheck, IconCopy, IconGear, IconModeSwap, IconPalette, IconThinking, IconWorkbench } from "./icons.tsx";
 import { getChat } from "./session.ts";
 import { sessionCostAtom } from "./chat/chat.ts";
+import { runState } from "./run-state.ts";
 import { ATTACHED_VIEW } from "./chat/chat-view-state.ts";
 import { classifyFence, fenceGlyph, fenceTitle } from "./fence-chip.tsx";
 import { chipLabel } from "./sidebar/subagents.tsx";
 import { onCloseLogView, onCloseSubagentView, onTakeOverPeek } from "./sidebar/log-window.ts";
-import { onFenceToggle, viewedWorkerTask } from "./composer/composer.ts";
+import { onFenceToggle, viewedWorkerTask, fenceArmAtom } from "./composer/composer.ts";
 import { editorModeAtom, sidebarCollapsedAtom, workbenchCollapsedAtom, onToggleEditorMode, onToggleSidebar, onToggleWorkbench } from "./layout-chrome.ts";
 import { settingsAtom, openSettings } from "./settings/settings.ts";
 
@@ -107,6 +108,39 @@ interface ChatHeaderProps {
   onCopySessionId: (id: string) => void;
 }
 
+/** The run-state glyph: working / stuck / done / error, visible regardless
+ *  of tab visibility. The region is ALWAYS mounted (empty when idle) so the
+ *  aria-live polite channel exists before its first announcement; the text
+ *  changes only at run boundaries, never per token. Stuck names the call
+ *  (tool name, else call id) in both the title and the accessible label. */
+export function RunStateChip() {
+  const value = runState();
+  if (value === null) {
+    return <span id="run-state-chip" className="run-state-chip" role="status" aria-live="polite" />;
+  }
+  const at = value.indexOf(":");
+  const state = value.slice(0, at);
+  const detail = at === -1 ? "" : value.slice(at + 1);
+  const glyph = state === "stuck" ? "!" : state === "done" ? "\u2713" : state === "error" ? "\u2715" : "\u25cf";
+  const label =
+    state === "stuck" ? `Stuck: ${detail || "tool call"}` :
+    state === "done" ? "Done" :
+    state === "error" ? "Error" : "Working";
+  return (
+    <span
+      id="run-state-chip"
+      className="run-state-chip"
+      data-state={state}
+      role="status"
+      aria-live="polite"
+      aria-label={label}
+      title={label}
+    >
+      {glyph}
+    </span>
+  );
+}
+
 /** The pane's identity (the id copy badge, the browse chips) plus its own
  *  controls (reasoning visibility, exec fence). The GLOBAL controls
  *  (settings/theme/chat-editor mode/workbench) ride SessionInfoBand. */
@@ -135,6 +169,10 @@ export function ChatHeader(p: ChatHeaderProps) {
   // Chip posture via classifyFence (fence-chip.tsx): icon-only, the full
   // posture rides title + aria-label.
   const fenceState = classifyFence(toolExec);
+  // The two-step arm's visible state (composer.ts onFenceToggle): while
+  // armed, the chip wears .fence-armed and its title says what the second
+  // click commits.
+  const fenceArmed = fenceArmAtom();
   return (
     <div id="chat-header">
       {/* Left cluster: disclosure + identity chip + browse chips ride
@@ -342,16 +380,24 @@ export function ChatHeader(p: ChatHeaderProps) {
               "tool-exec-status",
               toolExec.includes("degraded") ? "tool-exec-degraded" : "",
               fenceClickable ? "toggleable" : "",
+              fenceArmed ? "fence-armed" : "",
             ]
               .filter(Boolean)
               .join(" ") || undefined}
-            title={fenceTitle(fenceState, toolExec, fenceClickable, browseView)}
+            title={
+              fenceArmed
+                ? "Click again to turn the exec fence OFF -- tools will run UNFENCED from the next tool call (this session only)"
+                : fenceTitle(fenceState, toolExec, fenceClickable, browseView)
+            }
             aria-label={`Tool execution: ${toolExec}`}
             onClick={fenceClickable ? onFenceToggle : undefined}
           >
             {fenceGlyph(fenceState)}
           </button>
         ) : null}
+        {/* Run-state glyph: LAST in the strip (the ordering pins above keep
+            reasoning/fence at the head); always mounted, empty when idle. */}
+        <RunStateChip />
       </span>
     </div>
   );

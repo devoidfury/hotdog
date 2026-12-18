@@ -420,6 +420,9 @@ function FilesList(st: PaletteState): JsxChild {
       {pane.matches.map((m, i) => (
         <div
           key={`${m.root}\u0000${m.path}`}
+          id={`palette-opt-${i}`}
+          role="option"
+          aria-selected={i === active ? "true" : "false"}
           className={`completion-item${i === active ? " active" : ""}`}
           onMousedown={(e: MouseEvent) => {
             e.preventDefault();
@@ -453,6 +456,13 @@ export function CommandPalette(): JsxChild {
   const filesMode = paletteMode(st.query) === "files";
   const list = filesMode ? null : filterPalette(st);
   const active = list !== null && list.length > 0 ? Math.min(st.index, list.length - 1) : -1;
+  // Files mode keeps its own active index inside FilesList; mirror the same
+  // clamp here so the input's aria-activedescendant names the lit row.
+  const fileActive =
+    filesMode && st.files && st.files.matches.length > 0
+      ? Math.min(st.index, st.files.matches.length - 1)
+      : -1;
+  const activeId = (filesMode ? fileActive : active) >= 0 ? `palette-opt-${filesMode ? fileActive : active}` : undefined;
   return (
     <div
       id="command-palette"
@@ -472,11 +482,14 @@ export function CommandPalette(): JsxChild {
         type="text"
         autocomplete="off"
         placeholder={filesMode ? "Search file paths" : "Type a command, or @ to find files"}
+        aria-expanded="true"
+        aria-controls="command-palette-listbox"
+        aria-activedescendant={activeId}
         ref={paletteInputRef}
         onInput={(e: Event) => onPaletteQuery((e.currentTarget as HTMLInputElement).value)}
         onKeydown={onPaletteKeydown}
       />
-      <div className="command-palette-list">
+      <div id="command-palette-listbox" className="command-palette-list" role="listbox" aria-label={filesMode ? "File matches" : "Commands"}>
         {filesMode ? (
           FilesList(st)
         ) : (
@@ -484,6 +497,9 @@ export function CommandPalette(): JsxChild {
             {list!.map((o, i) => (
               <div
                 key={o.value}
+                id={`palette-opt-${i}`}
+                role="option"
+                aria-selected={i === active ? "true" : "false"}
                 className={`completion-item${i === active ? " active" : ""}`}
                 // mousedown + preventDefault: run without the blur-then-click
                 // dance the completion menu already refuses.

@@ -42,12 +42,13 @@
     --text-muted: #a9a9a9;
     --accent-ink: #ffffff;
 
-    /* Accent — refined purple */
-    --accent: #7c5cff;
-    --accent-hover: #6b4de0;
-    --accent-active: #5a3dc4;
-    --accent-soft: rgba(124, 92, 255, 0.12);
-    --accent-glow: rgba(124, 92, 255, 0.25);
+    /* Accent — refined purple, darkened so #ffffff ink clears 4.5:1
+       (5.58:1; the old #7c5cff only reached 4.35). */
+    --accent: #6b4de0;
+    --accent-hover: #5a3dc4;
+    --accent-active: #4a31a8;
+    --accent-soft: rgba(107, 77, 224, 0.12);
+    --accent-glow: rgba(107, 77, 224, 0.25);
 
     /* Borders */
     --border: #2a2a38;
@@ -115,10 +116,11 @@
     --bg-hover: #23515b;
     --bg-active: #2c5963;
 
-    /* Text -- base1 primary; secondary/muted lifted off base0/base00 for contrast. */
+    /* Text -- base1 primary; secondary/muted lifted off base0/base00 for
+       contrast (muted at 4.70:1 on the canvas; #7b8f91 was 4.42). */
     --text-primary: #93a1a1;
     --text-secondary: #8b9d9e;
-    --text-muted: #7b8f91;
+    --text-muted: #7f9496;
     --accent-ink: #002b36;
 
     /* Accent — solarized blue; hover/active scale the base toward black
@@ -134,13 +136,15 @@
     --border-strong: #586e75;
 
     /* Status -- canonical solarized hues (green/yellow read 4.6-4.7:1 on the
-       canvas, red 3.25 on the dark base, like upstream). A retuned base must
-       restate its -soft wash; the bare :root wash is the hotdog hue. */
+       canvas). Red is lifted off #dc322f (3.25:1, upstream's number) to
+       #ea6561: error strings are body text here, so 4.67:1 is the bar. A
+       retuned base must restate its -soft wash; the bare :root wash is the
+       hotdog hue. */
     --success: #859900;
     --success-soft: rgba(133, 153, 0, 0.12);
     --warning: #b58900;
-    --error: #dc322f;
-    --error-soft: rgba(220, 50, 47, 0.12);
+    --error: #ea6561;
+    --error-soft: rgba(234, 101, 97, 0.12);
 
     /* Syntax layer -- this block's resolved token values (the recipe's
        'nothing else' clause grows one section: the highlighters read these,
@@ -237,9 +241,11 @@
     --syn-property: #cb4b16;
     --syn-string: #b58900;
     --syn-comment: #52666d;
-    --syn-number: #8aa8cf;
-    --syn-boolean: #8aa8cf;
-    --syn-null: #8aa8cf;
+    /* Numbers/booleans/nulls off the shared cool blue (#8aa8cf measured
+       2.27:1 on this canvas); same hue family, darkened to 4.74:1. */
+    --syn-number: #4a6fa5;
+    --syn-boolean: #4a6fa5;
+    --syn-null: #4a6fa5;
     --syn-anchor: #26a269;
     --syn-alias: #26a269;
     --syn-tag: #dc322f;

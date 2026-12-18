@@ -33,3 +33,18 @@
 @import "./styles/settings.css";
 @import "./styles/responsive-collapse.css";
 @import "./styles/theme-editor.css";
+
+/* Reduced motion: one app-wide guard for every animated family (caret
+   blink, spinner spin, messageIn, thinkingPulse, contextMenuFadeIn, toast
+   and ghost-glyph transitions included) -- the per-family guards in
+   editor.css/subagents.css stay as the narrow case; this is the blanket. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

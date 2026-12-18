@@ -519,6 +519,7 @@ function rowEvents(
   path: string,
   kind: FileTreeRowKind,
   onContextMenu: FileTreeProps["onContextMenu"],
+  onArrow?: (e: KeyboardEvent) => void,
 ) {
   return {
     onContextmenu: (e: MouseEvent) => {
@@ -529,9 +530,48 @@ function rowEvents(
       if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
         e.preventDefault();
         onContextMenu(e, path, e.currentTarget as unknown as HTMLElement, kind);
+        return;
       }
+      onArrow?.(e);
     },
   };
+}
+
+/** WAI tree arrow grammar over the visible rows (collapsed children are not
+ *  in the DOM, so document order IS visible order): Up/Down walk rows,
+ *  Right expands a collapsed dir or steps into it, Left collapses or jumps
+ *  to the parent row. Enter/Space stay the native button click. No closest():
+ *  the dom-helper nodes lack it, and the row/container are plain parent hops. */
+function treeArrowNav(e: KeyboardEvent): void {
+  const btn = e.currentTarget as HTMLButtonElement;
+  let row = btn.parentNode as HTMLElement | null;
+  while (row && !row.classList?.contains("ft-row")) row = row.parentNode as HTMLElement | null;
+  let tree = row?.parentNode as HTMLElement | null;
+  while (tree && !tree.classList?.contains("file-tree")) tree = tree.parentNode as HTMLElement | null;
+  if (!row || !tree) return;
+  const rows = Array.from(tree.querySelectorAll<HTMLButtonElement>(".ft-row-btn"));
+  const i = rows.indexOf(btn);
+  const isDir = row.classList.contains("ft-dir") || row.classList.contains("ft-root");
+  const expanded = row.getAttribute("aria-expanded") === "true";
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    rows[i + 1]?.focus();
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    rows[i - 1]?.focus();
+  } else if (e.key === "ArrowRight") {
+    e.preventDefault();
+    if (isDir && !expanded) btn.click();
+    else rows[i + 1]?.focus();
+  } else if (e.key === "ArrowLeft") {
+    e.preventDefault();
+    if (isDir && expanded) btn.click();
+    else {
+      let parent = row.parentNode as HTMLElement | null;
+      while (parent && !parent.classList?.contains("ft-row")) parent = parent.parentNode as HTMLElement | null;
+      parent?.querySelector<HTMLButtonElement>(".ft-row-btn")?.focus();
+    }
+  }
 }
 
 function DirChildren({ tree, path, depth, onToggleDir, onOpenFile, onOpenFilePermanent, onContextMenu }: {
@@ -552,13 +592,15 @@ function DirChildren({ tree, path, depth, onToggleDir, onOpenFile, onOpenFilePer
     return <div className="ft-note ft-error" role="status">{state.error}</div>;
   }
   return (
-    <div className="ft-children">
-      {state.entries.map((entry) => (
+    <div className="ft-children" role="group">
+      {state.entries.map((entry, i) => (
         <TreeRow
           key={entry.path}
           tree={tree}
           entry={entry}
           depth={depth}
+          index={i}
+          count={state.entries.length}
           onToggleDir={onToggleDir}
           onOpenFile={onOpenFile}
           onOpenFilePermanent={onOpenFilePermanent}
@@ -581,10 +623,12 @@ function DirChildren({ tree, path, depth, onToggleDir, onOpenFile, onOpenFilePer
   );
 }
 
-function TreeRow({ tree, entry, depth, onToggleDir, onOpenFile, onOpenFilePermanent, onContextMenu }: {
+function TreeRow({ tree, entry, depth, index, count, onToggleDir, onOpenFile, onOpenFilePermanent, onContextMenu }: {
   tree: FileTreeState;
   entry: DirEntryWire;
   depth: number;
+  index: number;
+  count: number;
   onToggleDir: (p: string) => void;
   onOpenFile: (p: string) => void;
   onOpenFilePermanent?: (p: string) => void;
@@ -624,20 +668,24 @@ function TreeRow({ tree, entry, depth, onToggleDir, onOpenFile, onOpenFilePerman
       className={`ft-row${entry.isDir ? " ft-dir" : " ft-file"}${selected ? " ft-selected" : ""}${activeFile ? " ft-active-file" : ""}`}
       data-path={entry.path}
       data-depth={depth}
+      role="treeitem"
+      aria-level={depth + 1}
+      aria-posinset={index + 1}
+      aria-setsize={count}
+      aria-expanded={entry.isDir ? (expanded ? "true" : "false") : undefined}
       aria-current={selected ? "true" : activeFile ? "location" : undefined}
     >
       <button
         type="button"
         className="ft-row-btn"
         title={title}
-        aria-expanded={entry.isDir ? (expanded ? "true" : "false") : undefined}
         onClick={open}
         // File rows only: the second click of the pair re-opens the same
         // preview (idempotent activate), so this promote never fights it.
         onDblclick={
           !entry.isDir && onOpenFilePermanent ? () => onOpenFilePermanent(entry.path) : undefined
         }
-        {...rowEvents(entry.path, entry.isDir ? "dir" : "file", onContextMenu)}
+        {...rowEvents(entry.path, entry.isDir ? "dir" : "file", onContextMenu, treeArrowNav)}
       >
         <span className="ft-caret" aria-hidden="true">
           {entry.isDir ? (expanded ? "▾" : "▸") : "·"}
@@ -708,7 +756,7 @@ export function FileTree(p: FileTreeProps) {
         </div>
       ) : null}
       {roots && roots.status === "ok"
-        ? roots.entries.map((root) => {
+        ? roots.entries.map((root, ri) => {
             const expanded = p.tree.expanded[root.path] === true;
             const selected = p.tree.selected === root.path;
             return (
@@ -717,15 +765,19 @@ export function FileTree(p: FileTreeProps) {
                 data-path={root.path}
                 data-depth={0}
                 key={root.path}
+                role="treeitem"
+                aria-level={1}
+                aria-posinset={ri + 1}
+                aria-setsize={roots.entries.length}
+                aria-expanded={expanded ? "true" : "false"}
                 aria-current={selected ? "true" : undefined}
               >
                 <button
                   type="button"
                   className="ft-row-btn"
                   title={root.path}
-                  aria-expanded={expanded ? "true" : "false"}
                   onClick={() => p.onToggleDir(root.path)}
-                  {...rowEvents(root.path, "root", p.onContextMenu)}
+                  {...rowEvents(root.path, "root", p.onContextMenu, treeArrowNav)}
                 >
                   <span className="ft-caret" aria-hidden="true">{expanded ? "▾" : "▸"}</span>
                   <span className="ft-name">{root.name}</span>

@@ -113,6 +113,10 @@ export function showCopyToast(text: string): void {
     toast = document.createElement("div");
     toast.id = "copy-toast";
     toast.className = "copy-toast";
+    // Polite live region: the toast is the only carrier of "Copied" /
+    // "Copy failed" and the honest refusal lines, so readers need it.
+    toast.setAttribute("role", "status");
+    toast.setAttribute("aria-live", "polite");
     document.body.appendChild(toast);
   }
   toast.textContent = text;

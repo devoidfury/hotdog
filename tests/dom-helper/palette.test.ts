@@ -129,6 +129,26 @@ describe("command palette open/close", () => {
     expect(dialog.getAttribute("aria-labelledby")).toBe("command-palette-title");
   });
 
+  it("the list is a listbox of options; the input carries the activedescendant", async () => {
+    const { ws } = makeChat();
+    const host = mountPalette();
+    openPalette();
+    await Promise.resolve();
+    replyNames(ws);
+    const list = host.querySelector("#command-palette-listbox")!;
+    expect(list.getAttribute("role")).toBe("listbox");
+    const items = Array.from(host.querySelectorAll(".completion-item"));
+    expect(items.length).toBeGreaterThan(1);
+    expect(items.map((i) => i.getAttribute("role"))).toEqual(items.map(() => "option"));
+    expect(items[0]!.getAttribute("aria-selected")).toBe("true");
+    expect(items[1]!.getAttribute("aria-selected")).toBe("false");
+    const input = host.querySelector("#command-palette-input")!;
+    expect(input.getAttribute("aria-expanded")).toBe("true");
+    expect(input.getAttribute("aria-controls")).toBe("command-palette-listbox");
+    expect(input.getAttribute("aria-activedescendant")).toBe("palette-opt-0");
+    closePalette();
+  });
+
   it("the reopen paints from the cache; the REFRESH rides the close", async () => {
     const { ws } = makeChat();
     mountPalette();

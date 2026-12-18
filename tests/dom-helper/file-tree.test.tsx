@@ -749,3 +749,69 @@ describe("fileTreeMenuPlan", () => {
     }
   });
 });
+
+// ── WAI tree pattern: roles, positions, arrow grammar (audit A2) ───────────
+
+describe("file tree treeitem roles and arrow keys", () => {
+  const openTree = (): FileTreeState =>
+    treeWith({
+      roots: { status: "ok", entries: [{ name: "rootA", path: "/rootA" }] },
+      expanded: { "/rootA": true },
+      dirs: {
+        "/rootA": { status: "ok", entries: [entry("a.txt"), entry("b.txt")], truncated: false },
+      },
+    });
+
+  const key = (el: Element, k: string): void => {
+    el.dispatchEvent({ type: "keydown", key: k, currentTarget: el, preventDefault: () => {} } as unknown as Event);
+  };
+
+  it("rows are treeitems with level/posinset/setsize; dirs carry aria-expanded; children sit in a group", () => {
+    const host = renderTree({ tree: openTree() });
+    const root = host.querySelector(".ft-root")!;
+    expect(root.getAttribute("role")).toBe("treeitem");
+    expect(root.getAttribute("aria-level")).toBe("1");
+    expect(root.getAttribute("aria-posinset")).toBe("1");
+    expect(root.getAttribute("aria-setsize")).toBe("1");
+    expect(root.getAttribute("aria-expanded")).toBe("true");
+    const group = host.querySelector(".ft-children")!;
+    expect(group.getAttribute("role")).toBe("group");
+    const kids = Array.from(group.querySelectorAll(".ft-row"));
+    expect(kids.map((k) => k.getAttribute("role"))).toEqual(["treeitem", "treeitem"]);
+    expect(kids[0]!.getAttribute("aria-level")).toBe("2");
+    expect(kids[0]!.getAttribute("aria-posinset")).toBe("1");
+    expect(kids[1]!.getAttribute("aria-posinset")).toBe("2");
+    expect(kids[0]!.getAttribute("aria-setsize")).toBe("2");
+    expect(kids[0]!.getAttribute("aria-expanded")).toBeNull(); // files never claim it
+  });
+
+  it("a collapsed dir answers aria-expanded=false and no group", () => {
+    const host = renderTree({ tree: treeWith({ roots: { status: "ok", entries: [{ name: "rootA", path: "/rootA" }] } }) });
+    expect(host.querySelector(".ft-root")!.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector(".ft-children")).toBeNull();
+  });
+
+  it("Up/Down walk visible rows; Right expands a collapsed dir; Left collapses or climbs", () => {
+    const toggled: string[] = [];
+    const host = renderTree({ tree: openTree(), onToggleDir: (p) => toggled.push(p) });
+    document.body.appendChild(host.parentElement!); // focus needs a connected tree
+    const btns = Array.from(host.querySelectorAll<HTMLButtonElement>(".ft-row-btn"));
+    expect(btns).toHaveLength(3);
+    btns[0]!.focus();
+    key(btns[0]!, "ArrowDown");
+    expect(document.activeElement).toBe(btns[1]!);
+    key(btns[1]!, "ArrowUp");
+    expect(document.activeElement).toBe(btns[0]!);
+    key(btns[0]!, "ArrowLeft"); // expanded root: collapse
+    expect(toggled).toEqual(["/rootA"]);
+    key(btns[2]!, "ArrowLeft"); // file row: climb to the parent
+    expect(document.activeElement).toBe(btns[0]!);
+    const host2 = renderTree({
+      tree: treeWith({ roots: { status: "ok", entries: [{ name: "rootA", path: "/rootA" }] } }),
+      onToggleDir: (p) => toggled.push(p),
+    });
+    key(host2.querySelector<HTMLButtonElement>(".ft-row-btn")!, "ArrowRight"); // collapsed: expand
+    expect(toggled).toEqual(["/rootA", "/rootA"]);
+    host.parentElement!.remove();
+  });
+});

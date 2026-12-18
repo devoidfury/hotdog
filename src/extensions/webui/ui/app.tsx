@@ -209,6 +209,7 @@ import {
   onComposerDragcancel,
   onFilesPicked,
   onMicMousedown,
+  onMicKeyToggle,
   onChatKeydown,
   onProfileChange,
   onModelChange,
@@ -952,10 +953,13 @@ function App() {
               {/* No completion menu while the palette is open (render gate;
                   the reply callback drops it too). */}
               {completionMenu && !paletteAtom() ? (
-                <div id="completion-menu" className="completion-menu">
+                <div id="completion-menu" className="completion-menu" role="listbox">
                   {completionMenu.options.map((o, i) => (
                     <div
                       key={o.value}
+                      id={`completion-opt-${i}`}
+                      role="option"
+                      aria-selected={i === completionMenu.index ? "true" : "false"}
                       className={`completion-item${i === completionMenu.index ? " active" : ""}`}
                       // mousedown + preventDefault: accept without the
                       // blur-then-click losing the caret position.
@@ -997,6 +1001,15 @@ function App() {
                 className="chat-input"
                 placeholder={composer.placeholder}
                 autocomplete="off"
+                // Combobox semantics for the completion popup: the textarea
+                // owns the listbox relation, and the active row is announced
+                // through aria-activedescendant (arrows/Tab/Enter already
+                // move the index; this makes it visible to readers).
+                aria-expanded={completionMenu && !paletteAtom() ? "true" : "false"}
+                aria-controls="completion-menu"
+                aria-activedescendant={
+                  completionMenu && !paletteAtom() ? `completion-opt-${completionMenu.index}` : undefined
+                }
                 rows="1"
                 disabled={!composer.enabled}
                 ref={chatInputRef}
@@ -1069,6 +1082,16 @@ function App() {
                     // subagent view (the text it inserts steers the task).
                     disabled={!composer.enabled || sttPhase === "transcribing"}
                     onMousedown={onMicMousedown}
+                    // Enter/Space fire click on a native button, and click
+                    // has no handler here (hold-to-talk is mousedown/up);
+                    // this is the keyboard's start/stop route. The phase
+                    // flip rides #live-status so the toggle is announced.
+                    onKeyDown={(e: KeyboardEvent) => {
+                      if (e.key !== "Enter" && e.key !== " ") return;
+                      e.preventDefault();
+                      onMicKeyToggle();
+                      liveAnnounceAtom(sttPhase === "recording" ? "Recording stopped" : "Recording");
+                    }}
                   >
                     {/* Idle = glyph only: aria-label + title carry the name.
                         The glyph follows the neighboring #attach-btn paperclip
@@ -1171,7 +1194,7 @@ function App() {
                     plain span: no tab stop, no interference with the
                     focusable-ids ordering pins. */}
                 {connected ? null : (
-                  <span id="connection-status" className="connection-status status-disconnected">
+                  <span id="connection-status" className="connection-status status-disconnected" role="status">
                     Disconnected
                   </span>
                 )}

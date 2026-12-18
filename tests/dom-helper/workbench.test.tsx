@@ -401,7 +401,7 @@ describe("workbench tab strip", () => {
     // Close the ACTIVE tab (a): the neighbour (b) inherits activation.
     const closeBtns = Array.from(document.querySelectorAll(".workbench-tab-close")) as HTMLElement[];
     expect(closeBtns).toHaveLength(2);
-    expect(closeBtns[0]!.getAttribute("aria-label")).toBe("Close tab");
+    expect(closeBtns[0]!.getAttribute("aria-label")).toBe("Close a.txt");
     expect(closeBtns[0]!.textContent).toBe("×");
     closeBtns[0]!.click();
     expect(tabButtons()).toHaveLength(1);

@@ -521,6 +521,17 @@ export function onMicMousedown(e: MouseEvent): void {
   document.addEventListener("mouseup", up);
 }
 
+/** Keyboard route to the same start/stop split (Enter/Space on the mic
+ *  button): toggle record on, toggle off on the next press. The mouse
+ *  path's mouseup listener never arms here, so nothing double-stops. */
+export function onMicKeyToggle(): void {
+  if (sttPhaseAtom() === "recording") {
+    micStop();
+    return;
+  }
+  void micStart();
+}
+
 function requestCompletions(el: HTMLTextAreaElement): void {
   const cursor = el.selectionStart ?? el.value.length;
   const token = ++completionToken;

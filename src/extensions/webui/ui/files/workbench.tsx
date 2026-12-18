@@ -620,7 +620,7 @@ export function WorkbenchPanel(p: WorkbenchPanelProps) {
               <button
                 type="button"
                 className="workbench-tab-close"
-                aria-label="Close tab"
+                aria-label={`Close ${t.label}`}
                 title={`Close ${t.label}`}
                 onClick={() => p.onCloseTab(t.id)}
               >

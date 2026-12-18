@@ -23,28 +23,10 @@ import {
   tick,
   ws,
 } from "./app-harness.ts";
+import { showCopyToast } from "@extensions/webui/ui/sidebar/row-menus.ts";
 
 beforeAll(prepare);
 afterAll(restoreGlobals);
-
-// ── Accessibility: composer escape hatches (focus-trap findings) ────────────
-
-describe("a11y: composer focus escape hatches", () => {
-  // Custom dispatch: the shared key() swallows preventDefault behind a no-op;
-  // these pins need to OBSERVE it. Returns defaultPrevented.
-  function keyTrack(node: Element, k: string, over: Record<string, unknown> = {}): boolean {
-    let prevented = false;
-    node.dispatchEvent({
-      type: "keydown",
-      key: k,
-      currentTarget: node,
-      preventDefault: () => {
-        prevented = true;
-      },
-      ...over,
-    } as unknown as Event);
-    return prevented;
-  }
 
   // "/"-style prefix -> server options -> popup rendered. Callers own the
   // popup afterwards and dismiss it before finishing.
@@ -65,6 +47,26 @@ describe("a11y: composer focus escape hatches", () => {
     });
     await tick();
     return box;
+  }
+
+
+// ── Accessibility: composer escape hatches (focus-trap findings) ────────────
+
+describe("a11y: composer focus escape hatches", () => {
+  // Custom dispatch: the shared key() swallows preventDefault behind a no-op;
+  // these pins need to OBSERVE it. Returns defaultPrevented.
+  function keyTrack(node: Element, k: string, over: Record<string, unknown> = {}): boolean {
+    let prevented = false;
+    node.dispatchEvent({
+      type: "keydown",
+      key: k,
+      currentTarget: node,
+      preventDefault: () => {
+        prevented = true;
+      },
+      ...over,
+    } as unknown as Event);
+    return prevented;
   }
 
   it("Shift+Tab traverses: not prevented, and no completion request fires", async () => {
@@ -333,3 +335,37 @@ describe("a11y: search dialog focus", () => {
   });
 });
 
+
+// ── Accessibility: popup listbox semantics + toast live region (audit A3/A7) ─
+
+describe("a11y: completion popup listbox semantics", () => {
+  it("popup is a listbox of options; the textarea carries expanded/controls/activedescendant", async () => {
+    const box = await openCompletionPopup();
+    const menu = el("#completion-menu");
+    expect(menu.getAttribute("role")).toBe("listbox");
+    const opts = els(".completion-item");
+    expect(opts.map((o) => o.getAttribute("role"))).toEqual(["option", "option"]);
+    expect(opts[0]!.getAttribute("aria-selected")).toBe("true");
+    expect(opts[1]!.getAttribute("aria-selected")).toBe("false");
+    expect(box.getAttribute("aria-expanded")).toBe("true");
+    expect(box.getAttribute("aria-controls")).toBe("completion-menu");
+    expect(box.getAttribute("aria-activedescendant")).toBe("completion-opt-0");
+    key(box, "ArrowDown");
+    await tick();
+    expect(box.getAttribute("aria-activedescendant")).toBe("completion-opt-1");
+    key(box, "Escape");
+    await tick();
+    expect(box.getAttribute("aria-expanded")).toBe("false");
+    expect(box.getAttribute("aria-activedescendant")).toBeNull();
+  });
+});
+
+describe("a11y: copy toast announces", () => {
+  it("the toast is a polite live region", () => {
+    showCopyToast("Copied");
+    const toast = document.getElementById("copy-toast")!;
+    expect(toast.getAttribute("role")).toBe("status");
+    expect(toast.getAttribute("aria-live")).toBe("polite");
+    expect(toast.textContent).toBe("Copied");
+  });
+});

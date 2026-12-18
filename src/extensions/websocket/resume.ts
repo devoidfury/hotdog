@@ -19,6 +19,7 @@ import {
   type PendingQuestion,
 } from "@core/session/session-log.ts";
 import { formatError } from "@core/error.ts";
+import { claimSessionWriter } from "@core/session/writer-claim.ts";
 import { Message } from "@core/context/message.ts";
 import { formatToolResult } from "@core/extensions/tool-utils.ts";
 import type { QuestionDef } from "@core/context/input.ts";
@@ -76,7 +77,25 @@ export async function adoptSessionLog(
   if (registry.get(sessionId)) {
     return { pendingQuestions: [], openTurn: false, adopted: false, modelWarning: null };
   }
-  const attempt = (async () => {
+  const attempt: Promise<{
+    pendingQuestions: PendingQuestion[];
+    openTurn: boolean;
+    modelWarning: string | null;
+    refused?: boolean;
+  }> = (async () => {
+    // Cross-process single-writer claim (core/session/writer-claim.ts), taken
+    // INSIDE the attempt so the synchronous pendingAdoptions dedupe above
+    // still runs before any await: a live foreign owner already holds this
+    // session's log in another process, so refuse cleanly (adopted:false,
+    // the same shape as the in-process races) instead of forking a second
+    // writer onto the JSONL. A stale claim from a dead pid is reclaimed.
+    const claim = await claimSessionWriter(sessionId);
+    if (!claim.ok) {
+      logger.debug(
+        `[session ${sessionId}] adoption refused: log claimed by live pid ${claim.owner.pid}`,
+      );
+      return { pendingQuestions: [], openTurn: false, modelWarning: null, refused: true };
+    }
     // Restore persisted model and profile so the resumed session runs with
     // the tool set it ended on. The index is the source of truth for cold
     // loads; metadata is in-memory-only and lost on restart. registry.create
@@ -165,7 +184,7 @@ export async function adoptSessionLog(
   pendingAdoptions.set(sessionId, attempt);
   try {
     const result = await attempt;
-    return { ...result, adopted: true };
+    return { ...result, adopted: result.refused !== true };
   } finally {
     pendingAdoptions.delete(sessionId);
   }

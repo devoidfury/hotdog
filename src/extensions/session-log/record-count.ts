@@ -25,6 +25,7 @@ import {
   sessionPath,
 } from "@core/session/session-log.ts";
 import { formatError } from "@core/error.ts";
+import { claimSessionWriter, releaseSessionWriter } from "@core/session/writer-claim.ts";
 import { logger } from "@utils/logger.ts";
 
 // Serialize writes per session file. Hook handlers fire independently (addMessage
@@ -66,6 +67,39 @@ export function noteEnqueueSeq(logPath: string, dispatchSeq?: number): string | 
   return null;
 }
 
+// Cross-process single-writer claim (core/session/writer-claim.ts): the
+// queue below serializes this process's appends; the claim file says who
+// owns the log across processes. The first append per session claims it;
+// a live foreign owner means this process refuses to interleave -- warn
+// once per session and drop the append rather than corrupt the record.
+const claimedWriters = new Set<string>();
+const claimRefused = new Set<string>();
+
+async function ensureWriterClaim(sessionId: string): Promise<boolean> {
+  if (claimedWriters.has(sessionId)) return true;
+  let claim;
+  try {
+    claim = await claimSessionWriter(sessionId);
+  } catch {
+    // The claim file lives beside the log: a missing/unwritable sessions dir
+    // fails the claim here exactly as it would fail the append below, so the
+    // write proceeds and fails (or lands) on its own merits.
+    return true;
+  }
+  if (claim.ok) {
+    claimedWriters.add(sessionId);
+    return true;
+  }
+  if (!claimRefused.has(sessionId)) {
+    claimRefused.add(sessionId);
+    logger.warn(
+      `[session-log] session ${sessionId}'s log is claimed by live pid ${claim.owner.pid}; ` +
+        "this process refuses to interleave writes onto it",
+    );
+  }
+  return false;
+}
+
 // Sessions whose registration seed could not read an existing log. Their
 // count is unknowable (a blind append tally would fabricate a base the file
 // may not have), so getRecordCount refuses to report one; landed appends
@@ -100,6 +134,7 @@ export const queuedFsyncAppend = (
   if (inversion) logger.warn(inversion);
   const prev = writeQueues.get(logPath) ?? Promise.resolve();
   const write = async () => {
+    if (!(await ensureWriterClaim(sessionId))) return;
     const fh = await open(logPath, "a");
     try {
       await fh.appendFile(line);
@@ -127,6 +162,7 @@ export const queuedAppend = (
   if (inversion) logger.warn(inversion);
   const prev = writeQueues.get(logPath) ?? Promise.resolve();
   const write = async () => {
+    if (!(await ensureWriterClaim(sessionId))) return;
     await appendFile(logPath, line);
     countCommitted(sessionId, source);
   };
@@ -206,8 +242,13 @@ export function getRecordCount(sessionId: string): number | undefined {
   return recordCounts.get(sessionId);
 }
 
-/** Reclaim a dead session's count; a later re-registration re-seeds. */
+/** Reclaim a dead session's count; a later re-registration re-seeds. The
+ *  cross-process writer claim goes with it: session end is the ownership
+ *  handoff, so the next process to claim (or append) takes the log over. */
 export function dropRecordCount(sessionId: string): void {
   recordCounts.delete(sessionId);
   unseeded.delete(sessionId);
+  claimedWriters.delete(sessionId);
+  claimRefused.delete(sessionId);
+  void releaseSessionWriter(sessionId);
 }

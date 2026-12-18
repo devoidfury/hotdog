@@ -14,6 +14,7 @@
 // so the glyph never outlives its moment by accident.
 
 import { reactiveState } from "./utils.ts";
+import { restoreTitle, titleBase } from "./title-base.ts";
 
 export type RunState = "working" | "stuck" | "done" | "error";
 
@@ -25,7 +26,6 @@ export const RUN_CLEAR_MS = 2500;
 // change-detection exact -- an object value would fire on every set.
 const runStateAtom = reactiveState<string | null>(null);
 
-let baseTitle: string | null = null;
 let clearTimer: ReturnType<typeof setTimeout> | null = null;
 
 function parse(value: string): { state: RunState; detail: string } {
@@ -45,19 +45,11 @@ export function runStateTitle(value: string, base: string): string {
 function setState(value: string | null): void {
   runStateAtom(value);
   if (value === null) {
-    if (baseTitle !== null) {
-      try {
-        document.title = baseTitle;
-      } catch {
-        // a frozen title still leaves the chip
-      }
-      baseTitle = null;
-    }
+    restoreTitle();
     return;
   }
   try {
-    if (baseTitle === null) baseTitle = document.title;
-    document.title = runStateTitle(value, baseTitle);
+    document.title = runStateTitle(value, titleBase());
   } catch {
     // as above
   }

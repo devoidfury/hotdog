@@ -12,6 +12,7 @@ import {
   questionHeld,
   QUESTION_EDGE,
 } from "@extensions/webui/ui/notify.ts";
+import { runStarted, turnSettled } from "@extensions/webui/ui/run-state.ts";
 import { createChat, type ChatController } from "@extensions/webui/ui/chat/chat.ts";
 import { FakeWebSocket, useFakeWebSocket } from "./index.ts";
 
@@ -359,5 +360,22 @@ describe("notify question wiring through chat frames", () => {
     await settle();
     expect(document.title).toBe("hotdog");
     expect(FakeNotification.titles).toEqual([]);
+  });
+});
+
+describe("shared title base (run-state + notify)", () => {
+  it("labels never stack across runs when both writers touch the title", async () => {
+    doc.hidden = true;
+    runStarted(); // run-state writes "Working · hotdog"
+    announceBoundary("Reply complete"); // notify prefixes onto the SAME base
+    expect(document.title).toBe("✓ Reply complete · hotdog");
+    announceBoundary("Working"); // on-edge clears the notify sinks
+    turnSettled(); // idle restores the plain title
+    runStarted(); // second run: still exactly one label
+    expect(document.title).toBe("Working · hotdog");
+    announceBoundary("Reply complete");
+    expect(document.title).toBe("✓ Reply complete · hotdog");
+    doc.hidden = false;
+    handleVisibilityChange();
   });
 });

@@ -19,6 +19,7 @@
 // (per-browser, the thinking-pref.ts storage idiom).
 
 import type { DraftStorage } from "./composer/draft.ts";
+import { restoreTitle, titleBase } from "./title-base.ts";
 
 /** "1" = the permission ask has been spent (this browser, forever). */
 export const NOTIFY_ASKED_STORAGE_KEY = "hotdog-webui-notify-asked";
@@ -96,7 +97,6 @@ let signalText: string | null = null;
 // the identical string. Reset on every clear and every on-edge, so a LATER
 // turn's same-worded off-edge still notifies.
 let lastNotified = "";
-let baseTitle: string | null = null;
 // undefined = no icon link touched yet; null = a link existed with no href.
 let baseIconHref: string | null | undefined;
 let injectedLink: HTMLElement | null = null;
@@ -215,8 +215,7 @@ function applySignal(text: string, spec: EdgeSpec): void {
   }
   signalText = text;
   try {
-    if (baseTitle === null) baseTitle = document.title;
-    document.title = `${spec.mark} ${text} \u00b7 ${baseTitle}`;
+    document.title = `${spec.mark} ${text} \u00b7 ${titleBase()}`;
   } catch {
     // a frozen title still leaves favicon + notification
   }
@@ -227,14 +226,7 @@ function clearSinks(): void {
   lastNotified = "";
   if (signalText === null) return;
   signalText = null;
-  if (baseTitle !== null) {
-    try {
-      document.title = baseTitle;
-    } catch {
-      // as above
-    }
-    baseTitle = null;
-  }
+  restoreTitle();
   restoreFavicon();
 }
 

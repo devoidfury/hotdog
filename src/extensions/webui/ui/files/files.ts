@@ -58,6 +58,7 @@ import {
   setFileViewLang,
   fileViewImageFailed,
   fileViewImageInfo,
+  fileViewReadStalled,
   retargetFileView,
   forgetFileViews,
   type FileViewEntry,
@@ -342,12 +343,24 @@ export function onCloseWorkbenchTab(id: string): void {
   workbenchStore.close(id);
 }
 
-/** Tree file click: open the file's PREVIEW tab (id = path) and reveal the
- *  pane through the EXISTING toggle. The one-preview rule closes any OTHER
- *  file's preview first (its session with it); no discard gate is needed
- *  because a preview never holds unsaved bytes -- an edit promotes. */
+/** Tree file click: ANY row's first click opens the file's PREVIEW text tab
+ *  (kind "file", id = path) and reveals the pane through the EXISTING
+ *  toggle; a second click while that preview is open promotes it in place
+ *  (workbenchStore.promote). An already-permanent tab just re-activates.
+ *  The click path never produces mdpreview tabs -- the rendered preview is
+ *  reachable only through the foot-bar eye, the row menu and the hover eye.
+ *  The one-preview rule closes any OTHER file's preview first (its session
+ *  with it); no discard gate is needed because a preview never holds
+ *  unsaved bytes -- an edit promotes. */
 export function onPreviewFilePath(path: string, ensureDockVisible: () => void): void {
-  const stale = workbenchStore.get().tabs.find((t) => t.preview === true && t.id !== path);
+  const existing = workbenchStore.get().tabs.find((t) => t.id === path);
+  if (existing !== undefined) {
+    if (existing.preview === true) workbenchStore.promote(path);
+    else workbenchStore.activate(path);
+    ensureDockVisible();
+    return;
+  }
+  const stale = workbenchStore.get().tabs.find((t) => t.preview === true);
   if (stale !== undefined) dropSession(stale.id);
   workbenchStore.openPreview({ id: path, kind: "file", label: baseName(path), dirty: false });
   ensureDockVisible();
@@ -389,8 +402,26 @@ export function onOpenFilePath(path: string, ensureDockVisible: () => void): voi
 const dirProbes = new Map<number, string>();
 
 function dispatchFileFetch(fetch: FileFetch | null): void {
-  if (fetch) getChat()?.readFile(fetch.requestId, fetch.path, fetch.offset);
+  if (!fetch) return;
+  getChat()?.readFile(fetch.requestId, fetch.path, fetch.offset);
+  // The stall escape: a read that never answers (wire not alive at dispatch,
+  // dropped correlation) would otherwise sit at "Reading file..." forever.
+  // The timer dies on the reply (onReadFileReply) or fires into the honest
+  // error row with Retry; a re-attach re-dispatch re-arms it.
+  const prev = readStallTimers.get(fetch.requestId);
+  if (prev !== undefined) clearTimeout(prev);
+  readStallTimers.set(
+    fetch.requestId,
+    setTimeout(() => {
+      readStallTimers.delete(fetch.requestId);
+      fileViewsAtom(fileViewReadStalled(fileViewsAtom(), fetch.path, fetch.requestId));
+    }, READ_STALL_MS),
+  );
 }
+
+/** How long a read may sit unanswered before the body offers Retry. */
+export const READ_STALL_MS = 3000;
+const readStallTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
 /** Inline image bytes for the viewer's <img>: the same /download route
  *  as the tree's Download (same auth, same resolveSafe gate), ?inline=1
@@ -468,6 +499,13 @@ export function onReadFileReply(
   result: ReadFileResultWire,
   ensureDockVisible: () => void,
 ): void {
+  if (requestId !== undefined) {
+    const timer = readStallTimers.get(requestId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      readStallTimers.delete(requestId);
+    }
+  }
   fileViewsAtom(applyReadFile(fileViewsAtom(), requestId, result));
   // Route an open probe: the directory refusal reveals in the tree (the
   // view it minted is dropped so the next click probes again), a file's tab
@@ -688,6 +726,16 @@ function runFileTreeMenuAction(
     case "preview":
       onPreviewMarkdown(path, ensureDockVisible ?? (() => {}));
       return;
+    case "close": {
+      // The path's open tabs (text and/or rendered-md), each through the
+      // strip's gated close (a dirty buffer still asks before it dies).
+      for (const t of workbenchStore.get().tabs) {
+        if ((t.kind === "file" && t.id === path) || (t.kind === "mdpreview" && t.id === mdPreviewTabId(path))) {
+          onCloseWorkbenchTab(t.id);
+        }
+      }
+      return;
+    }
     case "copyPath":
       // Absolute path on the clipboard (honest toast, copyText's fallback).
       copyRowValue(path, "Path");
@@ -966,7 +1014,13 @@ export function onFilePathMenu(
   ensureDockVisible: () => void,
 ): void {
   const { x, y } = rowMenuPoint(e, rowEl);
-  const items: ContextMenuItem[] = fileTreeMenuPlan(kind, path).map((plan) => ({
+  // The open-tab set rides in from HERE (this module already owns the
+  // store): tree.tsx stays store-free, the plan stays pure.
+  const items: ContextMenuItem[] = fileTreeMenuPlan(
+    kind,
+    path,
+    new Set(workbenchStore.get().tabs.map((t) => t.id)),
+  ).map((plan) => ({
     label: plan.label,
     ...(plan.danger ? { danger: true } : {}),
     onSelect: () => {
@@ -1014,12 +1068,22 @@ export function onWorkbenchTabMenu(
  *  editorModeOrPinned is the caller's layout read (editor mode / pinned
  *  tree rail). */
 export function dispatchAttachTimeFetches(editorModeOrPinned: boolean): void {
-  // Restored "file" tabs read their first page now that the wire is
-  // alive: ensureFileView fetches only unseen paths, so loaded tabs are a
-  // zero-traffic no-op. chat.ts drops pre-OPEN frames -- this is THE
+  // In-flight and UNANSWERED at reload (the wire was not alive at dispatch):
+  // re-send now, same requestId -- a late first reply drops as stale. Before
+  // the tab loop mints fresh ones, so the two never double-dispatch.
+  const inflight = fileViewsAtom();
+  for (const [id, path] of Object.entries(inflight.pending)) {
+    if (inflight.views[path]?.status === "loading") {
+      dispatchFileFetch({ requestId: Number(id), path, offset: inflight.views[path]!.lines.length });
+    }
+  }
+  // Restored "file" and "mdpreview" tabs read their first page now that the
+  // wire is alive: ensureFileView fetches only unseen paths, so loaded tabs
+  // are a zero-traffic no-op. chat.ts drops pre-OPEN frames -- this is THE
   // attach-time dispatch point.
   for (const tab of workbenchStore.get().tabs) {
     if (tab.kind === "file") ensureFileView(tab.id);
+    else if (tab.kind === "mdpreview") ensureFileView(mdPreviewPath(tab.id));
     else if (tab.kind === "files" && fileTreeAtom().roots === null) {
       // A restored tree tab on a page that has NEVER listed: activation
       // was the re-request, so run it now. A session that already listed

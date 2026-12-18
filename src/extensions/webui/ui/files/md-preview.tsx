@@ -15,12 +15,23 @@ import type { JsxChild } from "@utils/jsx";
 import { markdownToHtml } from "@utils/md-parser.ts";
 import type { FileViewEntry } from "./view.tsx";
 
-export function MarkdownPreview({ path, view }: { path: string; view: FileViewEntry | undefined }): JsxChild {
+export function MarkdownPreview({ path, view, onRetry }: { path: string; view: FileViewEntry | undefined; onRetry?: (path: string) => void }): JsxChild {
   if (!view || view.status === "loading") {
     return <div className="file-view-note">Reading file...</div>;
   }
   if (view.status === "error") {
-    return <div className="file-view-note file-view-error" role="alert">{view.error}</div>;
+    // A STALLED read (never answered) adds the Retry door; server
+    // rejections ride verbatim with no button.
+    return (
+      <div className="file-view-note file-view-error" role="alert">
+        {view.error}
+        {view.stalled && onRetry ? (
+          <button type="button" className="file-view-btn md-preview-retry" onClick={() => onRetry(path)}>
+            Retry
+          </button>
+        ) : null}
+      </div>
+    );
   }
   const html = markdownToHtml(view.lines.join("\n"));
   return (

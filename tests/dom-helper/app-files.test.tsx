@@ -11,7 +11,7 @@ import {
   workbenchStore,
 } from "@extensions/webui/ui/files/workbench.tsx";
 import { bufferFromContent } from "@extensions/webui/ui/files/editor/editor-buffer.ts";
-import { editorSessionsAtom } from "@extensions/webui/ui/files/files.ts";
+import { editorSessionsAtom, READ_STALL_MS } from "@extensions/webui/ui/files/files.ts";
 import {
   SID,
   app,
@@ -27,6 +27,7 @@ import {
   sent,
   sentTypes,
   sessionRow,
+  sleep,
   store,
   tick,
   ws,
@@ -487,17 +488,16 @@ describe("workbench preview tabs (real app wiring)", () => {
     expect(workbenchStore.get().tabs.find((t) => t.id === A)?.preview).toBe(false);
   });
 
-  it("OWNER sequence 1: click A, click A, promote, click B -- A stays permanent, B previews", async () => {
+  it("OWNER sequence 1: click A, click A promotes it, click B -- A stays permanent, B previews", async () => {
     const A = "/rootA/prev2a.txt";
     const B = "/rootA/prev2b.txt";
     await openTreeWithFiles([{ name: "prev2a.txt", path: A }, { name: "prev2b.txt", path: B }]);
     await clickRow(A);
-    await backToTree();
-    await clickRow(A); // the second click of the pair: still the preview
     expect(previewWrappers()).toHaveLength(1);
     await backToTree();
-    await dblClickRow(A); // ...and the promote
+    await clickRow(A); // the second click: promote in place
     expect(previewWrappers()).toHaveLength(0);
+    expect(workbenchStore.get().tabs.find((t) => t.id === A)?.preview).toBe(false);
     await backToTree();
     await clickRow(B);
     expect(tabTitles()).toEqual(["Files", "/rootA/prev2a.txt", "/rootA/prev2b.txt"]);
@@ -566,6 +566,78 @@ describe("workbench preview tabs (real app wiring)", () => {
     } finally {
       delete (window as unknown as Record<string, unknown>).sessionStorage;
     }
+  });
+
+  it("markdown rows: the FIRST click opens the text preview tab, the SECOND promotes it", async () => {
+    const MD = "/rootA/mdclick1.md";
+    await openTreeWithFiles([{ name: "mdclick1.md", path: MD }]);
+    await clickRow(MD);
+    // No markdown special case in the click path: the preview is the plain
+    // text tab (kind "file"), never an md: rendered tab.
+    const tab = workbenchStore.get().tabs.find((t) => t.id === MD);
+    expect(tab?.kind).toBe("file");
+    expect(tab?.preview).toBe(true);
+    expect(workbenchStore.get().tabs.some((t) => t.id.startsWith("md:"))).toBe(false);
+    await backToTree();
+    await clickRow(MD); // the second click: promote in place
+    const promoted = workbenchStore.get().tabs.find((t) => t.id === MD);
+    expect(promoted?.preview).toBe(false); // the preview flag is gone
+  });
+
+  it("a non-markdown row keeps opening the text preview tab", async () => {
+    const TS = "/rootA/mdclick2.ts";
+    await openTreeWithFiles([{ name: "mdclick2.ts", path: TS }]);
+    await clickRow(TS);
+    const tab = workbenchStore.get().tabs.find((t) => t.id === TS);
+    expect(tab?.kind).toBe("file");
+    expect(tab?.preview).toBe(true);
+    expect(workbenchStore.get().tabs.some((t) => t.id.startsWith("md:"))).toBe(false);
+  });
+
+  it("clicking a second .md row while the first preview is open closes the first and previews the second", async () => {
+    const A = "/rootA/mdclick3a.md";
+    const B = "/rootA/mdclick3b.md";
+    await openTreeWithFiles([{ name: "mdclick3a.md", path: A }, { name: "mdclick3b.md", path: B }]);
+    await clickRow(A);
+    await backToTree();
+    await clickRow(B);
+    // The one-preview rule closed A's preview (never promoted it), and B
+    // is the open preview in its OWN text seat.
+    expect(workbenchStore.get().tabs.some((t) => t.id === A)).toBe(false);
+    const b = workbenchStore.get().tabs.find((t) => t.id === B);
+    expect(b?.preview).toBe(true);
+    expect(workbenchStore.get().activeId).toBe(B);
+  });
+
+  it("the hover eye and the row context menu still open md: rendered tabs", async () => {
+    const MD = "/rootA/mdclick4.md";
+    await openTreeWithFiles([{ name: "mdclick4.md", path: MD }]);
+    el(`.ft-row[data-path="${MD}"] .ft-preview-eye`).click();
+    await tick();
+    const eyeTab = workbenchStore.get().tabs.find((t) => t.id === `md:${MD}`);
+    expect(eyeTab?.kind).toBe("mdpreview");
+    workbenchStore.close(`md:${MD}`);
+    await tick();
+    rowBtn(MD).dispatchEvent({ type: "contextmenu", currentTarget: rowBtn(MD), clientX: 40, clientY: 40 } as unknown as Event);
+    await tick();
+    els(".context-menu-item").find((b) => b.textContent === "Preview")!.click();
+    await tick();
+    const menuTab = workbenchStore.get().tabs.find((t) => t.id === `md:${MD}`);
+    expect(menuTab?.kind).toBe("mdpreview");
+  });
+
+  it("row menu Close rides after Preview and before Copy path on an open markdown file", async () => {
+    const MD = "/rootA/mdclose.md";
+    await openTreeWithFiles([{ name: "mdclose.md", path: MD }]);
+    workbenchStore.open({ id: MD, kind: "file", label: "mdclose.md", dirty: false });
+    workbenchStore.activate("files"); // the tree must be on screen to be right-clicked
+    await tick();
+    rowBtn(MD).dispatchEvent({ type: "contextmenu", currentTarget: rowBtn(MD), clientX: 40, clientY: 40 } as unknown as Event);
+    await tick();
+    expect(els(".context-menu-item").map((b) => b.textContent)).toEqual(["Rename", "Download", "Preview", "Close", "Copy path", "Delete"]);
+    els(".context-menu-item").find((b) => b.textContent === "Close")!.click();
+    await tick();
+    expect(workbenchStore.get().tabs.some((t) => t.id === MD)).toBe(false);
   });
 });
 
@@ -1031,6 +1103,29 @@ describe("workbench file-tree row menu (write ops)", () => {
     expect(els(".context-menu-item").map((i) => i.textContent)).toEqual(["New file", "New folder", "Upload File", "Rename", "Copy path", "Delete"]);
     await rowMenu("/rootA/run.sh");
     expect(els(".context-menu-item").map((i) => i.textContent)).toEqual(["Rename", "Download", "Copy path", "Delete"]);
+  });
+
+  it("row menu Close: absent with no tab, rides while the path is open, and clicking it closes the tab", async () => {
+    await openTreeFixture();
+    await rowMenu("/rootA/run.sh");
+    expect(els(".context-menu-item").map((i) => i.textContent)).toEqual(["Rename", "Download", "Copy path", "Delete"]);
+    workbenchStore.open({ id: "/rootA/run.sh", kind: "file", label: "run.sh", dirty: false });
+    workbenchStore.activate("files"); // the tree must be on screen to be right-clicked
+    await tick();
+    await rowMenu("/rootA/run.sh");
+    expect(els(".context-menu-item").map((i) => i.textContent)).toEqual(["Rename", "Download", "Close", "Copy path", "Delete"]);
+    await pickMenuItem("Close");
+    expect(tabIds()).not.toContain("/rootA/run.sh");
+  });
+
+  it("row menu Close closes an open mdpreview tab for the path", async () => {
+    await openTreeFixture();
+    workbenchStore.open({ id: "md:/rootA/run.sh", kind: "mdpreview", label: "run.sh", dirty: false });
+    workbenchStore.activate("files");
+    await tick();
+    await rowMenu("/rootA/run.sh");
+    await pickMenuItem("Close");
+    expect(tabIds()).not.toContain("md:/rootA/run.sh");
   });
 
   /** The row-menu fixture, expanded: /rootA lists DIR_FIXTURE (expansion
@@ -1613,3 +1708,82 @@ describe("workbench tab persistence (real app wiring)", () => {
   });
 });
 
+
+// ── Read stall escape (real app wiring) ─────────────────────────────────────
+// A restored tab's first page is dispatched at attach -- mdpreview included.
+// A read that never answers lands the honest error row with Retry after
+// READ_STALL_MS (Retry re-sends the read); a read that answers on the first
+// try never flashes it.
+
+describe("read stall escape (real app wiring)", () => {
+  const openPane = async (): Promise<void> => {
+    if (!document.querySelector("#workbench-panel")) {
+      el("#workbench-toggle").click();
+      await tick();
+    }
+  };
+  /** The attach-time dispatch point by hand: a fresh sessionCreated is what
+   *  the wire delivers when the session attaches. */
+  const reattach = async (): Promise<void> => {
+    ws.fireMessage({
+      type: "sessionCreated",
+      sessionId: SID,
+      profile: "manager",
+      title: null,
+      currentModel: "m1",
+      models: ["m1", "m2"],
+      sttEnabled: true,
+    });
+    await tick();
+  };
+
+  afterEach(async () => {
+    for (const t of [...workbenchStore.get().tabs]) workbenchStore.close(t.id);
+    await tick();
+    if (document.querySelector("#workbench-panel")) {
+      el("#workbench-toggle").click();
+      await tick();
+    }
+  });
+
+  it("a restored mdpreview tab gets its read at attach", async () => {
+    await openPane();
+    workbenchStore.open({ id: "md:/rootA/stall1.md", kind: "mdpreview", label: "stall1.md", dirty: false });
+    clearSent();
+    await reattach();
+    const read = sent<{ requestId: number; path: string }>("readFile").find((r) => r.path === "/rootA/stall1.md");
+    expect(read).toBeTruthy();
+  });
+
+  it("a read that never answers shows the error row; Retry re-sends the read", async () => {
+    await openPane();
+    workbenchStore.open({ id: "md:/rootA/stall2.md", kind: "mdpreview", label: "stall2.md", dirty: false });
+    clearSent();
+    await reattach();
+    const req = sent<{ requestId: number; path: string }>("readFile").pop()!;
+    expect(req.path).toBe("/rootA/stall2.md");
+    // Nothing answers: after the bounded wait the body owns the escape.
+    await sleep(READ_STALL_MS + 100);
+    expect(els(".file-view-error")[0]!.textContent).toContain("read did not answer");
+    expect(el(".md-preview-retry")!.textContent).toBe("Retry");
+    clearSent();
+    el(".md-preview-retry")!.click();
+    await tick();
+    const retry = sent<{ requestId: number; path: string }>("readFile").pop()!;
+    expect(retry.path).toBe("/rootA/stall2.md");
+    expect(retry.requestId).not.toBe(req.requestId);
+  });
+
+  it("a read that answers on the first try never shows the error row", async () => {
+    await openPane();
+    workbenchStore.open({ id: "/rootA/stall3.txt", kind: "file", label: "stall3.txt", dirty: false });
+    clearSent();
+    await reattach();
+    const req = sent<{ requestId: number; path: string }>("readFile").pop()!;
+    expect(req.path).toBe("/rootA/stall3.txt");
+    ws.fireMessage({ type: "readFileResult", requestId: req.requestId, path: "/rootA/stall3.txt", content: "hello\n" });
+    await tick();
+    expect(document.querySelector(".file-view-error")).toBeNull();
+    expect(document.querySelector(".file-view-retry")).toBeNull();
+  });
+});

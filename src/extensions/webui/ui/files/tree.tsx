@@ -30,7 +30,7 @@ import { openPaletteFiles } from "../composer/palette.tsx";
 import { bumpStatusRefresh, statusJoinAtom, statusLookup } from "./status.ts";
 import { guessLangForBase } from "@utils/syntax/index.ts";
 import { IconEye, IconReload, IconTreeDock } from "../icons.tsx";
-import type { WorkbenchTab } from "./workbench-state.ts";
+import { mdPreviewTabId, type WorkbenchTab } from "./workbench-state.ts";
 
 /** The tree tab's stable id (openTab reuses it; the tab keys the root list). */
 export const FILES_TAB_ID = "files";
@@ -434,7 +434,7 @@ export function forgetTreePath(s: FileTreeState, path: string): FileTreeState {
  *  wears). The plan is PURE so the grammar (which row kinds get which items,
  *  and in which order) is pinned without booting the app. */
 export interface FileTreeMenuPlanItem {
-  id: "newFile" | "newFolder" | "upload" | "rename" | "download" | "preview" | "copyPath" | "delete";
+  id: "newFile" | "newFolder" | "upload" | "rename" | "download" | "preview" | "close" | "copyPath" | "delete";
   label: string;
   danger?: boolean;
 }
@@ -444,8 +444,15 @@ export interface FileTreeMenuPlanItem {
  *  upload and copy. Dirs create/upload/rename/delete/copy. Files
  *  rename/delete/copy/download. Upload lands a picked NEW file in the dir
  *  (the app owns the POST; never overwrites). Delete last (danger), Copy
- *  path second-last (the safe default the keyboard lands on). */
-export function fileTreeMenuPlan(kind: FileTreeRowKind, path?: string): FileTreeMenuPlanItem[] {
+ *  path second-last (the safe default the keyboard lands on). Close rides
+ *  between Preview and Copy path, and only while the path is open in a
+ *  workbench tab -- openTabIds is the caller's set of open tab ids (files.ts
+ *  reads the store; this module stays store-free). */
+export function fileTreeMenuPlan(
+  kind: FileTreeRowKind,
+  path?: string,
+  openTabIds?: ReadonlySet<string>,
+): FileTreeMenuPlanItem[] {
   const items: FileTreeMenuPlanItem[] = [];
   if (kind !== "file") {
     items.push({ id: "newFile", label: "New file" });
@@ -460,6 +467,16 @@ export function fileTreeMenuPlan(kind: FileTreeRowKind, path?: string): FileTree
   // extension answer, the same fact the foot bar's eye button gates on).
   if (kind === "file" && path !== undefined && guessLangForBase(path.split(/[/\\]/).pop() ?? "") === "markdown") {
     items.push({ id: "preview", label: "Preview" });
+  }
+  // Close: only while the path is open in a workbench tab (text tab id IS
+  // the path; the rendered-md tab carries the md: prefix).
+  if (
+    kind === "file" &&
+    path !== undefined &&
+    openTabIds !== undefined &&
+    (openTabIds.has(path) || openTabIds.has(mdPreviewTabId(path)))
+  ) {
+    items.push({ id: "close", label: "Close" });
   }
   items.push({ id: "copyPath", label: "Copy path" });
   if (kind !== "root") items.push({ id: "delete", label: "Delete", danger: true });
@@ -479,8 +496,9 @@ export interface FileTreeProps {
   tree: FileTreeState;
   /** Expand/collapse click (the app runs toggleDir and dispatches the fetch). */
   onToggleDir: (path: string) => void;
-  /** File click: the app opens the file's PREVIEW tab (id = path) and
-   *  reveals the pane. */
+  /** File click: the app opens the file's PREVIEW tab (id = path, any file
+   *  kind -- no markdown special case) and reveals the pane; a second click
+   *  on an open preview promotes it (see files.ts onPreviewFilePath). */
   onOpenFile: (path: string) => void;
   /** File DOUBLE-click: promote that file's preview in place (a state flip,
    *  never a close-and-reopen). Optional wire: without it a double-click is

@@ -46,8 +46,10 @@ export interface WorkbenchTab {
   dirty: boolean;
   /** PREVIEW STATE -- the same tab in its browsing seat: any commit (a
    *  second click, an edit) promotes it by flipping this flag IN PLACE --
-   *  id, position, label and dirty never move. At most one exists at a
-   *  time; never persisted (transient browsing state, placeholder doctrine). */
+   *  id, position, label and dirty never move (the one exception: a
+   *  rendered-markdown preview's promotion also lands it as the path's
+   *  editor tab -- see promoteTab). At most one exists at a time; never
+   *  persisted (transient browsing state, placeholder doctrine). */
   preview?: boolean;
 }
 
@@ -99,14 +101,27 @@ export function openPreviewTab(state: WorkbenchTabState, tab: WorkbenchTab): Wor
 }
 
 /**
- * Promote a preview to a permanent tab: the flag flip and NOTHING else.
- * The editor session lives outside this state entirely, so a flip cannot
- * reset it. Unknown id or an already-permanent tab: the SAME state
- * reference comes back (a redundant promote never notifies).
+ * Promote a preview to a permanent tab. For a file tab: the flag flip and
+ * NOTHING else -- the editor session lives outside this state entirely, so
+ * a flip cannot reset it. For a rendered-markdown preview (kind
+ * "mdpreview"): the promotion LANDS it as the path's editor tab -- the id
+ * moves to the path (the editor body keys on it) and the kind becomes
+ * "file"; a file tab already holding the path refuses the move (the strip
+ * must not double-key) and only the flag flips. Unknown id or an
+ * already-permanent tab: the SAME state reference comes back (a redundant
+ * promote never notifies).
  */
 export function promoteTab(state: WorkbenchTabState, id: string): WorkbenchTabState {
   const tab = state.tabs.find((t) => t.id === id);
   if (!tab || tab.preview !== true) return state;
+  if (tab.kind === "mdpreview") {
+    const path = mdPreviewPath(id);
+    if (state.tabs.some((t) => t.id === path)) return mapTab(state, id, () => ({ preview: false }));
+    const tabs = state.tabs.map((t) =>
+      t.id === id ? { ...t, id: path, kind: "file" as const, preview: false } : t,
+    );
+    return { tabs, activeId: state.activeId === id ? path : state.activeId };
+  }
   return mapTab(state, id, () => ({ preview: false }));
 }
 

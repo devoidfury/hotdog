@@ -193,6 +193,10 @@ export interface FileViewEntry {
   /** Honest one-line rejection, verbatim. A pager failure keeps the loaded
    *  lines on screen and stops the pager (refresh is the reload affordance). */
   error?: string;
+  /** The stall escape: this error came from a read that never answered (the
+   *  bounded wait in files.ts expired), so the body offers Retry. Server
+   *  rejections never carry it -- the foot bar's reload already covers them. */
+  stalled?: boolean;
   /** The foot bar's PAINT override: a registry lang name -- "plain" forces the uncolored sheet -- or absent for the
    *  auto-guess. It is how the user asked to LOOK at the file, not part of
    *  the read: reload and paging preserve it, only setFileViewLang moves it. */
@@ -353,6 +357,22 @@ export function applyReadFile(
       ...s.views,
       [path]: { ...entry, status: "ready", lines, truncated: result.truncated === true },
     },
+  };
+}
+
+/** The stall escape: a read that never answered lands the honest error row
+ *  with the stalled flag (the body's Retry re-sends it). The pending entry
+ *  dies here -- a late reply for the dead id drops as stale. A view that is
+ *  not loading, or a superseded id, changes nothing (same state back). */
+export function fileViewReadStalled(s: FileViewsState, path: string, requestId: number): FileViewsState {
+  const entry = s.views[path];
+  if (!entry || entry.status !== "loading" || s.pending[String(requestId)] !== path) return s;
+  const pending = { ...s.pending };
+  delete pending[String(requestId)];
+  return {
+    ...s,
+    pending,
+    views: { ...s.views, [path]: { ...entry, status: "error", lines: [], truncated: false, stalled: true, error: "read did not answer -- retry" } },
   };
 }
 
@@ -620,8 +640,17 @@ export function FileView(p: FileViewProps) {
       {loading ? <div className="file-view-note">Reading file...</div> : null}
       {failedHard ? (
         // The server's honest one-liner, verbatim (binary, escape, denied,
-        // not found, ...). No content bytes exist client-side either.
-        <div className="file-view-note file-view-error" role="alert">{view?.error}</div>
+        // not found, ...). No content bytes exist client-side either. A
+        // STALLED read (never answered) adds the Retry door: re-sending is
+        // the whole recovery, and the foot bar's reload says the same thing.
+        <div className="file-view-note file-view-error" role="alert">
+          {view?.error}
+          {view?.stalled ? (
+            <button type="button" className="file-view-btn file-view-retry" onClick={() => p.onReload(p.path)}>
+              Retry
+            </button>
+          ) : null}
+        </div>
       ) : null}
       {p.note ? (
         <div className="file-view-note" role="status">{p.note}</div>

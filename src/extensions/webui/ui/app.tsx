@@ -1304,7 +1304,8 @@ function App() {
           fileTree={{
             tree: fileTree,
             onToggleDir: onTreeToggleDir,
-            // Single click browses (preview); the double-click promotes the
+            // Single click browses (the text preview tab, any file kind);
+            // the second click promotes it. The double-click promotes the
             // tab the clicks already opened -- a pure flag flip, no reopen.
             onOpenFile: (path: string) => onPreviewFilePath(path, ensureWorkbenchVisible),
             onOpenFilePermanent: (path: string) => workbenchStore.promote(path),
@@ -1323,7 +1324,7 @@ function App() {
             // The rendered-markdown tab body: the chat's md-parser seam over
             // the SAME fileViews entry the text tab holds for the path.
             renderMdPreview: (path: string, view: FileViewEntry | undefined) => (
-              <MarkdownPreview path={path} view={view} />
+              <MarkdownPreview path={path} view={view} onRetry={(p: string) => onFileReload(p)} />
             ),
             // The editor-core projection: a path with a LIVE session (its
             // read came back complete and within the cap) renders the

@@ -30,14 +30,13 @@ export interface RunSauceOptions {
   workspace: Workspace;
   /** The session's compiled rule-set. */
   rules: ApprovalRules;
-  /** Ruling B (owner, 2026-12-11): the harness SESSION identity (the tool
+  /** The harness SESSION identity (the tool
    *  wiring passes the agent's sessionId). With a key, the run's cd state
    *  persists across calls: `cd` in one call changes the start cwd of the
    *  next call in the same session, and the persisted cwd is re-resolved
    *  against the workspace on entry (a stale/broken entry falls back to the
    *  root -- persistence never bypasses resolveSafe). Absent = no
-   *  persistence: every call starts at the workspace root (the pre-ruling
-   *  behavior). */
+   *  persistence: every call starts at the workspace root. */
   sessionKey?: string;
   /** Injected run dir (tests); production mints one under the data dir. */
   runDir?: string;
@@ -77,11 +76,11 @@ export async function runSauce(source: string, opts: RunSauceOptions): Promise<S
   const outputBudget = opts.maxOutputChars ?? OUTPUT_KEEP_CHARS;
   await mkdir(scratch, { recursive: true });
 
-  // Ruling B: the session's persisted cd state, re-resolved against the
+  // The session's persisted cd state, re-resolved against the
   // workspace ON ENTRY -- a stale or broken entry (the workspace changed
   // under the session) falls back to the root, so persistence never inherits
   // a broken cwd and never bypasses resolveSafe. No session key: no
-  // persistence, the pre-ruling behavior.
+  // persistence.
   let initialCwd: string | undefined;
   if (opts.sessionKey !== undefined) {
     const stored = readSessionCwd(opts.sessionKey);
@@ -174,7 +173,7 @@ export async function runSauce(source: string, opts: RunSauceOptions): Promise<S
     };
   }
 
-  // Ruling B: persist this run's cd state for the next call in the same
+  // Persist this run's cd state for the next call in the same
   // session. The broker's #cwd only ever moves on a SUCCESSFUL cd (a refusal
   // precedes the move), so a failed cd cannot poison the next call -- and a
   // parse failure never reached a cd at all (its write-back is a no-op on

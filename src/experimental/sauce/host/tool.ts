@@ -257,9 +257,20 @@ export class SauceTool implements Tool {
       });
     }
 
+    // The session identity (the agent's sessionId, mounted on the
+    // context by the ToolExecutor) keys the per-session cwd state, so cd
+    // persists across calls within a session. No agent (hand-built context)
+    // or no sessionId: no key, no persistence (the pre-fix behavior).
+    const agent = ctx?.get("agent") as { sessionId?: unknown } | undefined;
+    const sessionKey =
+      typeof agent?.sessionId === "string" && agent.sessionId !== ""
+        ? agent.sessionId
+        : undefined;
+
     const run = await runSauce(resolved.opts.source, {
       workspace,
       rules,
+      sessionKey,
       deadlineMs: resolved.opts.timeoutMs,
       maxOutputChars: resolved.opts.maxOutputChars,
       abortSignal: ctx?.get("abortSignal"),

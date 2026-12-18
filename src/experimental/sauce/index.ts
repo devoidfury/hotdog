@@ -45,7 +45,7 @@ export type { BrokerResult, BrokerTools, SauceBrokerOptions } from "./host/broke
 export { brokerCommands, externalExecCommand } from "./host/commands.ts";
 export { SauceJournal, runDirFor, sauceRunsRoot, newRunId, readRunJournal, RUN_JOURNAL_FILE } from "./host/journal.ts";
 export type { JournalLine } from "./host/journal.ts";
-// Ruling B: the per-session cwd persistence (host/cwd-state.ts); runSauce
+// The per-session cwd persistence (host/cwd-state.ts); runSauce
 // consumes it through RunSauceOptions.sessionKey.
 export { readSessionCwd, writeSessionCwd, clearSessionCwdState } from "./host/cwd-state.ts";
 export { resolveExecEnvelope, spawnExec } from "./host/exec-plane.ts";

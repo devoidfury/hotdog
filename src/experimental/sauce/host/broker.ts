@@ -133,7 +133,7 @@ export interface SauceBrokerOptions {
   repoRoot?: string;
   /** Run id for journal records. */
   runId?: string;
-  /** The cd state's starting point (ruling B): an ABSOLUTE, resolveSafe'd
+  /** The cd state's starting point: an ABSOLUTE, resolveSafe'd
    *  path from the session's persisted state. Default: the workspace root.
    *  The runner (host/run.ts) re-resolves persisted state against the
    *  workspace before handing it over, so the broker trusts this value the

@@ -7,7 +7,7 @@
 // string is still a command call, and a quoted head that another word
 // follows is still a word list (`s = "ls" -la` binds the exec record).
 //
-// RULING B -- the cd state persists per harness SESSION across calls:
+// The cd state persists per harness SESSION across calls:
 // `cd` in one call changes the start cwd of the next call in the same
 // session; a fresh session starts at the workspace root; a broken or
 // refused cd never poisons the next call; persistence re-resolves against
@@ -91,7 +91,7 @@ describe("ruling A: quoted strings in expression position are string values", ()
   });
 
   it('s = "x" + str(2) parses and binds "x2"', () => {
-    // The pre-ruling parse error ("unquoted '(' in command arguments") is gone.
+    // The old parse error ("unquoted '(' in command arguments") is gone.
     const r = evalWith('s = "x" + str(2)');
     expect(r.ok).toBe(true);
     expect(r.value).toBe("x2");
@@ -184,7 +184,7 @@ describe("ruling A: the working forms are preserved", () => {
   });
 });
 
-// ── ruling B: the cwd persists per session ──────────────────────────────────
+// ── the cwd persists per session ────────────────────────────────────────────
 
 const RUN_ROOT = mkdtempSync(join(tmpdir(), "sauce-rulings-runs-"));
 let runSeq = 0;
@@ -212,7 +212,7 @@ function sauce(ws: Workspace, source: string, sessionKey?: string) {
 // its cd state into the next.
 afterEach(() => clearSessionCwdState());
 
-describe("ruling B: cwd persists per session across calls", () => {
+describe("cwd persists per session across calls", () => {
   it("cd in one call changes the start cwd of the next call in the session", async () => {
     const ws = seeded();
     const cd = await sauce(ws, `cd "sub"`, "s1");
@@ -234,7 +234,7 @@ describe("ruling B: cwd persists per session across calls", () => {
     expect(other.result).toContain("root-note");
   });
 
-  it("no session key: no persistence (the pre-ruling behavior)", async () => {
+  it("no session key: no persistence", async () => {
     const ws = seeded();
     await sauce(ws, `cd "sub"`);
     const read = await sauce(ws, `read "note.txt"`);

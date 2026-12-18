@@ -1,5 +1,4 @@
-// sauce P3: the per-session cwd state (owner ruling B, 2026-12-11). Today
-// every sauce call starts at the workspace root: the broker's cd state dies
+// sauce P3: the per-session cwd state. Without it the broker's cd state dies
 // with its run, so `cd "dir"` in one call never reaches the next. This module
 // is the persistence layer -- a process-wide map from the harness SESSION
 // identity to that session's last cd state (an absolute, workspace-resolved
@@ -9,8 +8,7 @@
 // wiring passes the agent's sessionId) and re-resolves whatever the store
 // holds against the workspace on entry (run.ts), so persistence never
 // bypasses resolveSafe and a stale or broken entry falls back to the root.
-// No session key = no persistence = the pre-ruling behavior (byte-for-byte:
-// every call starts at the workspace root).
+// No session key = no persistence (every call starts at the workspace root).
 //
 // A fresh session has no entry and starts at the workspace root. Entries are
 // tiny (a session id -> a path); the map lives for the process, like every

@@ -18,6 +18,7 @@ import { compileApprovalRules } from "@utils/approvals/rules.ts";
 import { ToolContext } from "@core/extensions/tool-context.ts";
 import type { CoreContext } from "@core/extensions/types.ts";
 import { SauceTool, resolveRunOptions } from "@experimental/sauce/host/tool.ts";
+import { clearSessionCwdState } from "@experimental/sauce/index.ts";
 import { SAUCE_TOOL_NAME } from "@experimental/sauce/options.ts";
 
 // ── harness ─────────────────────────────────────────────────────────────────
@@ -258,5 +259,44 @@ describe("tool: read / list_dir / the grep list fan-out", () => {
       ctx,
     );
     expect(r.success).toBe(false);
+  });
+});// ── per-session cwd persistence through the tool layer ───────────────────────
+
+describe("tool: per-session cwd persistence", () => {
+  function sessionTool(ws: Workspace, sessionId: string): { t: SauceTool; ctx: ToolContext } {
+    return {
+      t: new SauceTool({} as CoreContext, { rules: ALLOW() }),
+      ctx: new ToolContext({ workspace: ws, agent: { sessionId } }),
+    };
+  }
+
+  // The cwd store is process-wide: every case starts clean.
+  afterEach(() => clearSessionCwdState());
+
+  it("cd in one call persists to the next call in the same session", async () => {
+    const { t, ctx } = sessionTool(seeded(), "s1");
+    const cd = await t.execute({ source: `cd "src"` }, ctx);
+    expect(cd.success).toBe(true);
+    // The next call starts inside src: b.ts is found, the root's note.txt is not.
+    const hit = await t.execute({ source: `read "b.ts"` }, ctx);
+    expect(hit.success).toBe(true);
+    expect(hit.output).toContain("beta");
+    const miss = await t.execute({ source: `read "note.txt"` }, ctx);
+    expect(miss.success).toBe(false);
+  });
+
+  it("two sessions keep independent cwds", async () => {
+    const ws = seeded();
+    const a = sessionTool(ws, "s1");
+    const b = sessionTool(ws, "s2");
+    await a.t.execute({ source: `cd "src"` }, a.ctx);
+    // s2 never moved: still at the root.
+    const rootB = await b.t.execute({ source: `read "note.txt"` }, b.ctx);
+    expect(rootB.success).toBe(true);
+    expect(rootB.output).toContain("line one");
+    // And s1's cd did not leak back: it is still inside src.
+    const deepA = await a.t.execute({ source: `read "b.ts"` }, a.ctx);
+    expect(deepA.success).toBe(true);
+    expect(deepA.output).toContain("beta");
   });
 });

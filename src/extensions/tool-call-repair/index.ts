@@ -115,10 +115,17 @@ function isNonObjectArgs(args: unknown): boolean {
 }
 
 /**
- * Drop tool calls whose arguments fail JSON.parse from assistant messages
- * (mutates the Messages in place -- getMessages hands back live references),
- * and collect the ids so the caller can strand-proof the history: any tool
- * result pointing at a dropped call is removed from the returned list.
+ * Drop tool calls whose arguments fail JSON.parse from any message carrying
+ * them (mutates the Messages in place -- getMessages hands back live
+ * references), and collect the ids so the caller can strand-proof the history:
+ * any tool result pointing at a dropped call is removed from the returned list.
+ *
+ * No role guard: the wire serializer emits `tool_calls` off ANY message that
+ * carries them (serialize.ts), so a corrupt call on a non-assistant message
+ * 400s the request exactly like one on an assistant message -- and must be
+ * stripped exactly like it. Gating on role "assistant" let such a call slip
+ * through: droppedCalls stayed 0, no retry fired, and the run died with the
+ * original 400.
  */
 export function stripCorruptToolCalls(messages: Message[]): {
   corruptIds: Set<string>;
@@ -128,7 +135,7 @@ export function stripCorruptToolCalls(messages: Message[]): {
   const corruptIds = new Set<string>();
   let droppedCalls = 0;
   for (const m of messages) {
-    if (m.role !== "assistant" || !m.toolCalls || m.toolCalls.length === 0) continue;
+    if (!m.toolCalls || m.toolCalls.length === 0) continue;
     const valid = m.toolCalls.filter((tc) => {
       const args = tc.function?.arguments;
       if (!isCorruptArgs(args) && !isNonObjectArgs(args)) return true;

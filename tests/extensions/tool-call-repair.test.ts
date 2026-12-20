@@ -1070,3 +1070,80 @@ describe("maxRepairsPerTurn through the live store (B3 generation swap)", () => 
     expect(r5.finalToolCalls).toBeNull();
   });
 });
+// ── The strip must mirror the serializer: tool_calls ride the wire for ANY
+// message that carries them (serialize.ts emits tool_calls off msg.toolCalls
+// regardless of role), so a corrupt call on a non-assistant message 400s the
+// request just the same -- and must be stripped just the same. The role guard
+// the strip used to carry skipped it: droppedCalls stayed 0, no retry fired,
+// and the run died with the original 400.
+
+const GATEWAY_OBJECT_PARSE_ERROR_MSG =
+  'HTTP 400 (body: {"error":{"message":"tool arguments are not valid JSON: ' +
+  'JSON parse error: expected \',\' or \'}\' in object","type":"invalid_request_error","code":"invalid_messages"}})';
+
+describe("stripCorruptToolCalls spans every role that carries calls", () => {
+  it("drops a corrupt call riding a non-assistant message", () => {
+    const msg = new Message({
+      role: "user",
+      content: "hi",
+      toolCalls: [corruptCall("bad"), validCall("ok")],
+    } as unknown as ConstructorParameters<typeof Message>[0]);
+    const { droppedCalls, corruptIds, kept } = stripCorruptToolCalls([msg]);
+    expect(droppedCalls).toBe(1);
+    expect(corruptIds.has("bad")).toBe(true);
+    expect(msg.toolCalls).toHaveLength(1);
+    expect(msg.toolCalls![0]!.id).toBe("ok");
+    expect(kept).toHaveLength(1);
+  });
+});
+
+class GatewayFlakyLLMClient extends MockLLMClient {
+  failuresLeft: number;
+  requests: unknown[][] = [];
+  constructor(opts: { responseSequences?: Record<string, unknown>[][]; failuresLeft: number }) {
+    super({ responseSequences: opts.responseSequences });
+    this.failuresLeft = opts.failuresLeft;
+  }
+  override chatStreamCancellable(
+    messages: unknown[],
+    modelConfig: Record<string, unknown>,
+    toolDefs: Record<string, unknown>[],
+    cancelSignal: AbortSignal | null | undefined,
+  ) {
+    this.requests.push(messages);
+    this.callCount++;
+    if (this.failuresLeft > 0) {
+      this.failuresLeft--;
+      throw new Error(GATEWAY_OBJECT_PARSE_ERROR_MSG);
+    }
+    return super.chatStreamCancellable(messages, modelConfig, toolDefs, cancelSignal);
+  }
+}
+
+describe("gateway object-parse 400 recovery in the agent loop", () => {
+  it("recovers when the corrupt call rides a non-assistant message", async () => {
+    const mockLLM = new GatewayFlakyLLMClient({
+      responseSequences: [buildStreamResponse({ content: "recovered" })],
+      failuresLeft: 1,
+    });
+    const { agent, hooks } = createFixture({ mockLLM });
+    attachAllRepairHooks(hooks);
+
+    // The corrupt call rides a non-assistant message -- the shape the strip's
+    // old role guard skipped. It still reaches the wire (the serializer emits
+    // tool_calls off any message), so the 400 is real and the repair must fire.
+    agent.addMessage(
+      new Message({
+        role: "user",
+        content: "hi",
+        toolCalls: [corruptCall("call_bad")],
+      } as unknown as ConstructorParameters<typeof Message>[0]),
+    );
+
+    const completion = expectCompletion(await agent.run("continue"));
+    expect(completion.content).toBe("recovered");
+    expect(mockLLM.requests).toHaveLength(2); // one failed attempt + one retry
+    const log = agent.context.log.getAll();
+    expect(log.find((m) => m.toolCalls && m.toolCalls.length > 0)).toBeUndefined();
+  });
+});

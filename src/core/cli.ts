@@ -13,6 +13,8 @@ export interface FlagEntry {
   hasValue: boolean;
   structural?: boolean;
   isSubcommand?: boolean;
+  /** See CliFlagDef.trailing: consume only as a trailing `<flag> <value>` pair. */
+  trailing?: boolean;
   description?: string;
   parse?: (value: string) => unknown;
 }
@@ -127,6 +129,14 @@ export function parseArgs(
     const flagDef = flagMap.get(arg);
 
     if (flagDef) {
+      // Trailing-only flags (cron's --worker-profile): consumed as a flag ONLY
+      // in the last `<flag> <value>` pair position; anywhere else the token is
+      // positional text, so a prompt may legitimately contain it.
+      if (flagDef.trailing && i < args.length - 2) {
+        options.args.push(arg);
+        i++;
+        continue;
+      }
       if (flagDef.isSubcommand) {
         // A flag declared with "isSubcommand" in extension.json also selects
         // the subcommand named after it (--prompt -> "prompt"). Resolved here,

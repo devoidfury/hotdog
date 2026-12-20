@@ -2,29 +2,23 @@
    The header/toolbox icon buttons all wear ONE box: 28px, radius-sm, no
    fill, muted ink, a 1px border merely transparent at rest (width kept so
    hover/focus shift no layout), accent-soft pop on hover, and focus-visible
-   with the house inset outline (1px accent, offset -1px). Local deltas stay
-   with the components: .search-btn paints .active instead of a focus ring;
+   with the house inset outline (1px accent, offset -1px). .icon-btn carries
+   that box itself, so any icon button gets the standard without being
+   enumerated; the rules below carry only per-member deltas (the degraded
+   chip's ink, the fill-less focus group, the disabled grammar).
+   Local deltas stay with the components: .search-btn paints .active instead of a focus ring;
    the fence chip keeps its degraded-ink hover. The sibling grammars below
    spread the idiom: fill-less focus, disabled tell, row wash, wash+ink
    lift, copy affordances, chevron flip, field-focus. Members (inline SVG
    glyphs tinted by currentColor, icons.tsx): .search-btn .logs-toggle
    (flip: .logs-toggle-glyph-up) .file-reload-btn (settings rider disables
    mid-snapshot; .file-reload-glyph = identity hook) .theme-btn
-   .tool-exec-status (fence-* tints) .settings-open-btn .thinking-toggle
+   .tool-exec-status (fence-* tints) .settings-open-btn .cron-open-btn
+   .thinking-toggle
    .workbench-toggle/.sidebar-toggle (mirrored columns; on phones the
    sidebar one is the drawer's only opener) .editor-mode-toggle
    .subsession-step (text chevrons, not SVG; disables at the log's bounds) */
-.search-btn,
-.logs-toggle,
-.file-reload-btn,
-.theme-btn,
-.tool-exec-status,
-.settings-open-btn,
-.thinking-toggle,
-.workbench-toggle,
-.sidebar-toggle,
-.editor-mode-toggle,
-.subsession-step {
+.icon-btn {
     width: 28px;
     height: 28px;
     padding: 0;
@@ -47,32 +41,20 @@
    focus-visible -- no seat ever falls back to default button chrome or
    a bright fill. */
 
-.search-btn:hover,
-.logs-toggle:hover,
-.file-reload-btn:hover:not(:disabled),
-.theme-btn:hover,
-.tool-exec-status:hover:not(.tool-exec-degraded),
-.settings-open-btn:hover,
-.thinking-toggle:hover,
-.workbench-toggle:hover,
-.sidebar-toggle:hover,
-.editor-mode-toggle:hover,
-.subsession-step:hover:not(:disabled) {
+.icon-btn:hover:not(:disabled) {
     color: var(--accent);
     background: var(--accent-soft);
 }
 
+/* The degraded fence chip keeps its error ink under the hover pop: the box
+   paints, the shield never re-tints. */
+.tool-exec-status.tool-exec-degraded:hover {
+    color: var(--error);
+}
+
 /* .logs-toggle keeps its outline-only focus with the fill-less grammar
    below; .search-btn shows its state through .active instead. */
-.file-reload-btn:focus-visible,
-.theme-btn:focus-visible,
-.tool-exec-status:focus-visible,
-.settings-open-btn:focus-visible,
-.thinking-toggle:focus-visible,
-.workbench-toggle:focus-visible,
-.sidebar-toggle:focus-visible,
-.editor-mode-toggle:focus-visible,
-.subsession-step:focus-visible {
+.icon-btn:focus-visible {
     background: var(--accent-soft);
     outline: 1px solid var(--accent);
     outline-offset: -1px;
@@ -85,6 +67,7 @@
 .editor-goto-btn:focus-visible,
 .editor-goto-input:focus-visible,
 .subagents-toggle:focus-visible {
+    background: transparent;
     outline: 1px solid var(--accent);
     outline-offset: -1px;
 }

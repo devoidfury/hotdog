@@ -1,4 +1,4 @@
-import type { ImageAttachment } from "./message.ts";
+import type { ImageAttachment, MessageSource } from "./message.ts";
 import type { QuestionDef, HoldKind } from "./input.ts";
 import type { ToolResultContent } from "./wrappers.ts";
 import type { UsageTotals } from "../token-tracker.ts";
@@ -68,6 +68,11 @@ export interface UserMessageEvent {
   files?: FileAttachmentView[];
   /** Echo of the webui sender's idempotency id; unknown to other sinks. */
   clientMessageId?: string;
+  /**
+   * Non-human provenance of this prompt (cron fires ride "model", harness
+   * notices "harness"): sinks render attribution from it. Absent = human.
+   */
+  origin?: MessageSource;
 }
 
 /** A file attached to a user message (a file-include part), for display sinks. */

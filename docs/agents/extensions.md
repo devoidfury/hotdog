@@ -298,6 +298,13 @@ throughout: `workspaceStatus` (the file-tree/tab/gutter status feature; its prov
    doctrine). The client only ever *asks* (refresh bumps, blob requests) after a frame has
    arrived, so an absent provider costs zero wire bytes in both directions.
 
+   **The one exception to that rule: cron rides `authOk`.** `src/extensions/websocket/handlers-auth.ts`
+   appends `cron: true` when the `cron` service is registered, because the webui's header button
+   has to decide whether to render before any cron frame can arrive -- a data-arrival trigger was
+   considered and rejected, since nothing else would ever prompt the panel's first `cronOps`.
+   Absent means no provider means no button, so the flag stays additive and pre-cron clients
+   ignore it. Both postures are pinned in `tests/extensions/websocket-cron.test.ts`.
+
 5. **Client side: one ingest atom, and it is the only trigger.** `chat.ts` dispatches the
    frames into `files/status.ts` (`ingestWorkspaceStatus` rebuilds the join atom); every
    renderer reads that atom and gates on it (`cond ? <span/> : null`, the house

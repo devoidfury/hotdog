@@ -269,36 +269,32 @@ describe("workbench file tree (real app wiring)", () => {
       error: "line 3 is longer than the 262144-char read cap",
     });
     await tick();
-    // The auto-guess paints (shell tokens) and the AUTO entry is the chosen
-    // option -- the selection IS the absence of an override.
+    // The auto-guess paints (shell tokens) and the trigger shows the AUTO
+    // entry -- the selection IS the absence of an override.
     expect(el(".file-line .tk-command").textContent).toBe("echo");
-    const sel = el(".file-view-lang");
-    const selectedValue = () =>
-      els(".file-view-lang option").find((o) => o.hasAttribute("selected"))?.getAttribute("value");
-    expect(selectedValue()).toBe("");
-    expect(sel.textContent).toContain("Auto (Shell)");
+    const pickLang = async (label: string): Promise<void> => {
+      el("#file-view-lang-select").click();
+      await tick();
+      const opt = els("#file-view-lang-select-list [role=option]").find((o) => o.textContent === label)!;
+      opt.dispatchEvent(new Event("mousedown", { bubbles: true }));
+    };
+    expect(el("#file-view-lang-select").textContent).toContain("Auto (Shell)");
     // Forced plain: the runs vanish and the override wears the accent.
-    (sel as unknown as { value: string }).value = "plain";
-    sel.dispatchEvent({ type: "change", currentTarget: sel } as unknown as Event);
+    await pickLang("Plain text");
     await tick();
     expect(document.querySelector(".file-line .tk-command")).toBeNull();
-    expect(selectedValue()).toBe("plain");
+    expect(el("#file-view-lang-select").textContent).toBe("Plain text");
     expect(el(".file-view-lang").classList.contains("is-overridden")).toBe(true);
     // A different language: chosen, painted-with, still flagged.
-    const sel2 = el(".file-view-lang");
-    (sel2 as unknown as { value: string }).value = "go";
-    sel2.dispatchEvent({ type: "change", currentTarget: sel2 } as unknown as Event);
+    await pickLang("Go");
     await tick();
-    expect(selectedValue()).toBe("go");
+    expect(el("#file-view-lang-select").textContent).toBe("Go");
     expect(el(".file-view-lang").classList.contains("is-overridden")).toBe(true);
     // Auto back: the tokens return and the flag drops.
-    const sel3 = el(".file-view-lang");
-    (sel3 as unknown as { value: string }).value = "";
-    sel3.dispatchEvent({ type: "change", currentTarget: sel3 } as unknown as Event);
+    await pickLang("Auto (Shell)");
     await tick();
     expect(el(".file-line .tk-command").textContent).toBe("echo");
     expect(el(".file-view-lang").classList.contains("is-overridden")).toBe(false);
-    expect(selectedValue()).toBe("");
   });
 
   it("the tree follows the active file tab: ancestors expand lazily, the row marks, tab changes move it", async () => {
@@ -939,10 +935,9 @@ describe("sub-session stepper (real app wiring)", () => {
     clearSent();
     ws.fireMessage({ type: "sessionCreated", sessionId: SID, subSessions: ERAS });
     await tick();
-    // .icon-btn is a MARKER with no rule anywhere; .subsession-step is the
-    // name the four house selector lists (base/hover/focus/disabled in
-    // styles.css) actually style -- pinned there by
-    // webui-subsession-stepper-css.test.ts.
+    // .icon-btn carries the house box itself (ghost-glyphs.css);
+    // .subsession-step is the member name the disabled tell keys on --
+    // pinned by webui-subsession-stepper-css.test.ts.
     for (const id of ["#subsession-prev", "#subsession-next"]) {
       const b = el(id);
       expect(b.classList.contains("icon-btn")).toBe(true);
@@ -983,6 +978,39 @@ describe("sub-session stepper (real app wiring)", () => {
     expect(el("#subsession-next").hasAttribute("disabled")).toBe(false);
     expect(el("#subsession-prev").classList.contains("subsession-step")).toBe(true);
     expect(el("#subsession-next").classList.contains("subsession-step")).toBe(true);
+  });
+
+  it("DOM sweep: every ghost-glyph member in the live DOM also wears .icon-btn", async () => {
+    await attach();
+    // The stepper members only exist with eras; the header members are always
+    // mounted. The sweep asserts the house rule for whatever is on screen: a
+    // member class never renders as a bare native button (the box rides
+    // .icon-btn in ghost-glyphs.css, not the member name).
+    ws.fireMessage({ type: "sessionCreated", sessionId: SID, subSessions: ERAS });
+    await tick();
+    const members = [
+      "search-btn",
+      "logs-toggle",
+      "file-reload-btn",
+      "theme-btn",
+      "tool-exec-status",
+      "settings-open-btn",
+      "cron-open-btn",
+      "thinking-toggle",
+      "workbench-toggle",
+      "sidebar-toggle",
+      "editor-mode-toggle",
+      "subsession-step",
+    ];
+    let seen = 0;
+    for (const m of members) {
+      for (const node of els(`.${m}`)) {
+        seen++;
+        expect(node.classList.contains("icon-btn")).toBe(true);
+      }
+    }
+    // The sweep must actually have matched the members it claims to cover.
+    expect(seen).toBeGreaterThan(0);
   });
 
   it("stepping back to the live era lifts the read-only banner and unlocks the composer", async () => {

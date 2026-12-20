@@ -297,6 +297,7 @@ Each extension has:
 | `wire-format-xml` | Registers the built-in `"xml"` WireFormat (harness wrapper markup) |
 | `role-mapping-default` | Registers the built-in `"system-first"` and `"developer"` RoleMappings (wire roles for the `harness` role) |
 | `string-length` | `string_length` tool — measure a string in utf16/codepoints/bytes/graphemes/words/lines |
+| `cron` | Scheduled prompts: the manager-only `cron` tool (schedule/list/get/delete/rename/run); a 1s tick fires due tasks as worker sessions (a spawn through the subagent/task-manager seam, under the resolved profile, result routed nowhere), with per-fire claim files, a debt ledger for missed runs, and `HOTDOG_CRON_DISABLE` as a live kill switch. Publishes its panel adapter as the `cron` service (the websocket seam's contract); `hotdog cron`, `/cron` and the webui panel are thin surfaces over it |
 
 ### The websocket extension (`src/extensions/websocket/`)
 Split along two seams behind one facade, so a session row never implies a socket and a socket never implies a session:

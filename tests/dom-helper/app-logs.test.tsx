@@ -58,6 +58,46 @@ describe("log-view controls", () => {
     expect(el("#chat-input").hasAttribute("disabled")).toBe(false);
     expect(document.querySelector("#log-view-label")).toBeNull();
   });
+
+  it("a viewed log seeds the run chip from a clean turn commit; anything else clears it", async () => {
+    await attach();
+    // Real durable shapes: a committed turn's tail is the turn_end record
+    // (session-log's TURN_END hook), status "completed" -- never an
+    // "assistant" source, which no log ever carries.
+    ws.fireMessage({
+      type: "logViewed",
+      logId: L1,
+      entries: [
+        { source: "prompt", content: "cold" },
+        { source: "turn_end", content: { status: "completed" } },
+      ],
+    });
+    await tick();
+    expect(el("#run-state-chip").getAttribute("data-state")).toBe("done");
+    // A token_usage tail (turn open, or the log cut mid-turn) attests
+    // nothing: the seeded glyph clears.
+    ws.fireMessage({
+      type: "logViewed",
+      logId: L1,
+      entries: [
+        { source: "prompt", content: "cold" },
+        { source: "token_usage", content: "" },
+      ],
+    });
+    await tick();
+    expect(el("#run-state-chip").textContent).toBe("");
+    // A cancelled or error turn_end attests nothing either.
+    ws.fireMessage({
+      type: "logViewed",
+      logId: L1,
+      entries: [{ source: "turn_end", content: { status: "error" } }],
+    });
+    await tick();
+    expect(el("#run-state-chip").textContent).toBe("");
+    el("#close-log-view-btn").click();
+    await attach();
+    expect(el("#run-state-chip").textContent).toBe("");
+  });
 });
 
 // ── Search hits peek (owner ruling 2026-11-18): read-only open, honest banner, explicit claim ──

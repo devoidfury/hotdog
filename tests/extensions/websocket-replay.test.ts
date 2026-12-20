@@ -1016,3 +1016,51 @@ describe("replayLogSlice session cost (modelPricing)", () => {
     expect("costUsd" in out[0]!).toBe(false);
   });
 });
+
+describe("origin attribution across replay", () => {
+  it("replaySessionHistory carries the Message's source as origin", () => {
+    const out = replay([
+      new Message({ role: "user", content: "cron fire", source: "model" }),
+      new Message({ role: "user", content: "human typed" }),
+    ]);
+    expect(out[0]).toMatchObject({ type: S2C.USER_MESSAGE, content: "cron fire", origin: "model" });
+    // A human prompt rides no origin field: byte-identical to the old frame.
+    expect("origin" in out[1]!).toBe(false);
+  });
+
+  it("a Message whose source is 'user' rides no origin: live human frames carry none", () => {
+    const out = replay([new Message({ role: "user", content: "hi", source: "user" })]);
+    expect("origin" in out[0]!).toBe(false);
+  });
+
+  it("replayLogSlice carries the log entry's origin", () => {
+    const ws = createWsMockWs();
+    replayLogSlice(
+      ws,
+      "s1",
+      [
+        { ts: "2026-10-20T00:00:00.000Z", session_id: "s", source: LOG_SOURCE.INPUT, content: "cron fire", origin: "model" },
+        { ts: "2026-10-20T00:00:01.000Z", session_id: "s", source: LOG_SOURCE.INPUT, content: "human typed" },
+      ] as unknown as LogEntry[],
+      0,
+    );
+    const out = received(ws);
+    expect(out[0]).toMatchObject({ type: S2C.USER_MESSAGE, content: "cron fire", origin: "model" });
+    expect("origin" in out[1]!).toBe(false);
+  });
+
+  it("replayLogSlice drops the log's own word for human input (origin 'user')", () => {
+    const ws = createWsMockWs();
+    replayLogSlice(
+      ws,
+      "s1",
+      [
+        { ts: "2026-10-20T00:00:00.000Z", session_id: "s", source: LOG_SOURCE.INPUT, content: "typed", origin: "user" },
+      ] as unknown as LogEntry[],
+      0,
+    );
+    const out = received(ws);
+    expect(out[0]).toMatchObject({ type: S2C.USER_MESSAGE, content: "typed" });
+    expect("origin" in out[0]!).toBe(false);
+  });
+});

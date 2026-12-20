@@ -15,8 +15,8 @@
         },
         "tools": {
           "type": "object",
-          "default": {},
-          "description": "Extra tool patterns and which of their params are approval targets, e.g. { \"mcp__db__query\": [\"statement\"] }. Naming a tool here also marks it recognized (so it follows \"default\" instead of always asking).",
+          "default": { "cron": ["action"] },
+          "description": "Extra tool patterns and which of their params are approval targets, e.g. { \"mcp__db__query\": [\"statement\"] }. Naming a tool here also marks it recognized (so it follows \"default\" instead of always asking). The shipped entry names cron's `action` param so the ask rule below can address one VERB instead of the whole tool. This is an OBJECT and the config merge is per-key (deepMerge): restating OTHER keys keeps the shipped cron entry; only restating the `cron` key itself (e.g. { \"cron\": [] }) replaces it.",
           "additionalProperties": { "type": "array", "items": { "type": "string" } }
         },
         "shellTools": {
@@ -61,8 +61,8 @@
         },
         "ask": {
           "type": "array",
-          "default": [],
-          "description": "Rules that escalate a call to a prompt regardless of mode -- the second of the two non-default lists the mode exposes (deny is the first). Same grammar; ask beats allow. In \"ask\" mode the list is redundant with the mode default; it exists so a rule-set shape ({ mode, allow[], ask[], deny[] }) carries the same three lists in every mode.",
+          "default": ["cron.action=schedule", "cron.action=delete", "cron.action=rename"],
+          "description": "Rules that escalate a call to a prompt regardless of mode -- the second of the two non-default lists the mode exposes (deny is the first). Same grammar; ask beats allow. In \"ask\" mode the list is redundant with the mode default; it exists so a rule-set shape ({ mode, allow[], ask[], deny[] }) carries the same three lists in every mode. The shipped entries are cron's schedule, delete and rename verbs: a durable, self-firing prompt -- or the loss of one -- is what a human should see before it persists (list/get/run stay on the mode's answer). Restating this list drops them.",
           "items": { "type": "string" }
         },
         "deny": {

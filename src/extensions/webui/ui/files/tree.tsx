@@ -762,7 +762,7 @@ export function FileTree(p: FileTreeProps) {
         <span className="ft-header-actions">
           <button
             type="button"
-            className="file-reload-btn"
+            className="icon-btn file-reload-btn"
             title="Re-list the roots and every expanded directory"
             aria-label="Refresh"
             onClick={() => {
@@ -782,7 +782,7 @@ export function FileTree(p: FileTreeProps) {
             <button
               type="button"
               id="workbench-tree-pin"
-              className="file-reload-btn"
+              className="icon-btn file-reload-btn"
               title="Pin the workspace tree beside the workbench tabs (or release it back to a tab)"
               aria-label="Toggle workspace tree dock"
               aria-expanded={p.pin.pinned ? "true" : "false"}

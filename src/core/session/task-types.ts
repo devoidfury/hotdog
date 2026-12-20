@@ -251,6 +251,20 @@ export interface SpawnTaskOptions {
   /** The agent that delegated this task; its session's bus is the delivery target for the completion result. */
   managerAgent?: { sessionId: string } | null;
   /**
+   * False: the worker's durable log is the ONLY record of the run -- no bus
+   * delivery and no current-agent fallback (cron fires: result routing is
+   * nowhere). Default true: the completion rides to managerAgent's bus, or
+   * the current agent's context when there is no delegating session.
+   */
+  deliver?: boolean;
+  /**
+   * Provenance of the task description, riding the worker's first
+   * user_message event as `origin` (the same seam the bus enqueue uses):
+   * "model" (the default) marks a model-authored prompt, "user" a
+   * human-authored one, so worker transcripts attribute it correctly.
+   */
+  source?: MessageSource;
+  /**
    * Chain-default model hint: the delegating session's model, captured at call
    * time. Used by spawn paths the session store cannot resolve (workflow
    * engine's parked nodes; hosts without a wired sessionManager), so the task
@@ -458,6 +472,8 @@ export interface TaskEntry {
   model: string;
   /** Spawn-time intent label; a released placement reverts `model` to this (see #warmPlace). */
   intent: string;
+  /** Provenance of the task description (spawnTask options.source, default "model"): rides the worker's first user_message event. */
+  promptSource: MessageSource;
   /**
    * Ordered placement plan while unplaced (null once locked). Placement takes
    * the first candidate whose lane has capacity; multi-candidate entries

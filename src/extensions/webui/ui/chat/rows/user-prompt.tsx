@@ -247,6 +247,10 @@ export function mountUserPromptRow(
     images?: UiImage[];
     files?: Array<{ path: string; content: string }>;
     clientMessageId?: string;
+    /** Non-human provenance from the wire (cron fires ride "model"): a
+     *  quiet attribution label, so a scheduled prompt never reads as
+     *  human-typed. Absent = human, renders nothing. */
+    origin?: string;
     queued?: boolean;
     droppedAttachments?: boolean;
   },
@@ -395,6 +399,12 @@ export function mountUserPromptRow(
     return (
       <>
         <div className="bubble">
+          {/* Non-human attribution: a cron fire (origin "model") or a harness
+              notice must not read as human-typed. The label is the origin
+              word itself -- honest for every producer, no special casing. */}
+          {wire.origin !== undefined && wire.origin !== "user" ? (
+            <div className="prompt-origin">{wire.origin}</div>
+          ) : null}
           <div
             className={folded ? "content md-content prompt-folded" : "content md-content"}
             {...(editing ? { hidden: "" } : {})}

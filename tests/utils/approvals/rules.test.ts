@@ -782,8 +782,18 @@ describe("provenance (item 9: every verdict names its owner)", () => {
     // empty. A user who wants the old hard veto writes it themselves.
     expect(ext.configSchema.userGate.properties.deny.default).toEqual([]);
     // The mode matrix's third list exists in the schema too (stage 2 fills
-    // the rule-set loader; the shape is settled here).
-    expect(ext.configSchema.userGate.properties.ask.default).toEqual([]);
+    // the rule-set loader; the shape is settled here). It ships with THREE
+    // entries: cron's schedule, delete and rename verbs -- the durable
+    // self-firing side effect, and the loss of one, a human should see before
+    // they persist.
+    expect(ext.configSchema.userGate.properties.ask.default).toEqual([
+      "cron.action=schedule",
+      "cron.action=delete",
+      "cron.action=rename",
+    ]);
+    // The param rule can only address a verb if the verb is a target, so the
+    // shipped tools entry names cron's action param alongside it.
+    expect(ext.configSchema.userGate.properties.tools.default).toEqual({ cron: ["action"] });
   });
 
   it("decide hands back the matched rule objects, builtin tier included", () => {

@@ -6,6 +6,9 @@
 // Loader/mock-core pattern is the one in core-integration.test.ts.
 
 import { describe, it, expect } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { HookSystem } from "@core/hooks.ts";
 import { ExtensionLoader, type LoaderCore } from "@core/extensions/extensions.ts";
 import { ToolRegistry } from "@core/extensions/tool-registry.ts";
@@ -28,6 +31,7 @@ import { create as createSubagentsExtension } from "@extensions/subagents/index.
 import { create as createWorkflowsExtension } from "@extensions/workflows/index.ts";
 import { create as createSessionReviewExtension } from "@extensions/ui-session-review-cli/index.ts";
 import { create as createAgentBrowserExtension } from "@extensions/agent-browser/index.ts";
+import { create as createCronExtension } from "@experimental/cron/index.ts";
 import { create as createShowMeExtension } from "@experimental/show-me/index.ts";
 import { McpTool } from "@extensions/mcp-client/tools.ts";
 
@@ -95,14 +99,27 @@ const TOOL_REGISTERING_EXTENSIONS: Array<[string, (core: CoreContext) => unknown
   ["workflows", createWorkflowsExtension],
   ["ui-session-review-cli", createSessionReviewExtension],
   ["agent-browser", createAgentBrowserExtension],
+  ["cron", createCronExtension],
   ["show-me", createShowMeExtension],
 ];
 
 async function loadAllToolRegisteringExtensions(): Promise<ToolRegistry> {
   const core = createMockCore();
   const loader = new ExtensionLoader(core as unknown as LoaderCore);
-  for (const [name, factory] of TOOL_REGISTERING_EXTENSIONS) {
-    await loader.load(name, wrapFactory(factory));
+  // cron's create() eagerly preloads the real user data dir: point the data
+  // dir at a temp root for the load so the sweep stays hermetic. The store
+  // root is fixed at construction, so restoring after the loop is safe.
+  const dataDir = await mkdtemp(join(tmpdir(), "hotdog-tags-sweep-"));
+  const prev = process.env.HOTDOG_DATA_DIR;
+  process.env.HOTDOG_DATA_DIR = dataDir;
+  try {
+    for (const [name, factory] of TOOL_REGISTERING_EXTENSIONS) {
+      await loader.load(name, wrapFactory(factory));
+    }
+  } finally {
+    if (prev === undefined) delete process.env.HOTDOG_DATA_DIR;
+    else process.env.HOTDOG_DATA_DIR = prev;
+    await rm(dataDir, { recursive: true, force: true });
   }
   return core.toolRegistry;
 }

@@ -24,6 +24,11 @@ import {
   tick,
   ws,
 } from "./app-harness.ts";
+import {
+  cronAtom,
+  cronAvailableAtom,
+  initialCronPanelState,
+} from "@extensions/webui/ui/cron/cron.ts";
 
 beforeAll(prepare);
 afterAll(restoreGlobals);
@@ -151,6 +156,29 @@ describe("auth lifecycle", () => {
     (input as unknown as { value: string }).value = key;
     el("#login-form").dispatchEvent(new Event("submit"));
   }
+
+  it("auth failure resets the cron panel state and its capability flag", async () => {
+    // The panel and the header button both belong to the dead daemon: the
+    // same teardown that drops the chat must drop both (the settings
+    // precedent), and the next authOk re-attests the button.
+    cronAvailableAtom(true);
+    cronAtom({
+      ...initialCronPanelState,
+      open: true,
+      tasks: [{ id: "nightly", expr: "0 9 * * *", prompt: "p", recurring: true, nextFire: "x", lastDispatch: "never" }],
+      adding: true,
+      reqId: 4,
+    });
+    await tick();
+    expect(el("#cron-btn")).not.toBeNull();
+    ws.fireMessage({ type: "authError", message: "token revoked" });
+    await tick();
+    expect(cronAtom().open).toBe(false);
+    expect(cronAtom().tasks).toBeNull();
+    expect(cronAtom().adding).toBe(false);
+    expect(cronAvailableAtom()).toBe(false);
+    expect(el("#cron-btn")).toBeNull();
+  });
 
   it("socket authError tears the chat down: token cleared, login re-shown, transcript emptied", async () => {
     ws.fireMessage({ type: "authError", message: "token revoked" });

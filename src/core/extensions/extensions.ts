@@ -295,6 +295,7 @@ async function readExtensionMetadata(dirPath: string): Promise<ExtensionMetadata
     type: (flag?.type as string) || "string",
     default: flag?.default !== undefined ? flag.default : null,
     isSubcommand: flag?.isSubcommand === true,
+    trailing: flag?.trailing === true,
   }));
 
   const extensionName = meta.name ? `${meta.name}` : name;
@@ -800,6 +801,7 @@ export async function registerExtensionMetadata(
         type: flag.type,
         default: flag.default,
         isSubcommand: flag.isSubcommand,
+        trailing: flag.trailing,
       }));
       configRegistry.registerCliFlags(flags);
     }

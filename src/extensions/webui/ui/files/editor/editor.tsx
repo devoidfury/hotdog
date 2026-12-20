@@ -1758,7 +1758,7 @@ export function FileEditor(p: FileEditorProps): JsxChild {
                   <button
                     key={o.key}
                     type="button"
-                    className={`file-reload-btn ${o.cls}${v[o.key] ? " is-on" : ""}`}
+                    className={`icon-btn file-reload-btn ${o.cls}${v[o.key] ? " is-on" : ""}`}
                     style={v[o.key] ? { ...btnStyle, color: "var(--accent)" } : btnStyle}
                     title={o.label}
                     aria-label={o.label}
@@ -1773,7 +1773,7 @@ export function FileEditor(p: FileEditorProps): JsxChild {
                 ))}
                 <button
                   type="button"
-                  className="file-reload-btn editor-find-prev"
+                  className="icon-btn file-reload-btn editor-find-prev"
                   style={btnStyle}
                   title="Previous match (Shift+Enter)"
                   aria-label="Previous match"
@@ -1783,7 +1783,7 @@ export function FileEditor(p: FileEditorProps): JsxChild {
                 </button>
                 <button
                   type="button"
-                  className="file-reload-btn editor-find-next"
+                  className="icon-btn file-reload-btn editor-find-next"
                   style={btnStyle}
                   title="Next match (Enter)"
                   aria-label="Next match"
@@ -1802,7 +1802,7 @@ export function FileEditor(p: FileEditorProps): JsxChild {
                 )}
                 <button
                   type="button"
-                  className="file-reload-btn editor-find-close"
+                  className="icon-btn file-reload-btn editor-find-close"
                   style={btnStyle}
                   title="Close find (Esc)"
                   aria-label="Close find"
@@ -1828,7 +1828,7 @@ export function FileEditor(p: FileEditorProps): JsxChild {
                 />
                 <button
                   type="button"
-                  className="file-reload-btn editor-replace-one"
+                  className="icon-btn file-reload-btn editor-replace-one"
                   style={btnStyle}
                   title="Replace the current match, advance to the next"
                   aria-label="Replace"
@@ -1838,7 +1838,7 @@ export function FileEditor(p: FileEditorProps): JsxChild {
                 </button>
                 <button
                   type="button"
-                  className="file-reload-btn editor-replace-all"
+                  className="icon-btn file-reload-btn editor-replace-all"
                   style={btnStyle}
                   title="Replace every occurrence (ONE undo step)"
                   aria-label="Replace all"
@@ -1848,7 +1848,7 @@ export function FileEditor(p: FileEditorProps): JsxChild {
                 </button>
                 <button
                   type="button"
-                  className="file-reload-btn editor-find-select-all"
+                  className="icon-btn file-reload-btn editor-find-select-all"
                   style={btnStyle}
                   title="Select all occurrences as carets (Alt+Enter), then type at all of them"
                   aria-label="Select all occurrences"
@@ -1946,7 +1946,7 @@ export function FileEditor(p: FileEditorProps): JsxChild {
         ) : (
           <button
             type="button"
-            className="file-reload-btn editor-goto-btn"
+            className="icon-btn file-reload-btn editor-goto-btn"
             title="Caret position (row:col). Click to jump: N keeps the column, N:M sets both."
             aria-label={`Caret at row ${head.line + 1}, column ${head.col + 1}. Jump to line.`}
             onClick={openGoto}
@@ -1959,7 +1959,7 @@ export function FileEditor(p: FileEditorProps): JsxChild {
           // (a distinct kind, id prefixed -- see workbench-state.ts).
           <button
             type="button"
-            className="file-reload-btn editor-preview-btn"
+            className="icon-btn file-reload-btn editor-preview-btn"
             title="Preview rendered markdown in a new tab"
             aria-label="Preview rendered markdown"
             onClick={() => p.onPreview!(p.path)}
@@ -1969,7 +1969,7 @@ export function FileEditor(p: FileEditorProps): JsxChild {
         ) : null}
         <button
           type="button"
-          className={`file-reload-btn editor-ws-btn${p.showWs ? " is-on" : ""}`}
+          className={`icon-btn file-reload-btn editor-ws-btn${p.showWs ? " is-on" : ""}`}
           title="Toggle visible whitespace"
           aria-label="Toggle visible whitespace"
           aria-pressed={p.showWs ? "true" : "false"}
@@ -1979,7 +1979,7 @@ export function FileEditor(p: FileEditorProps): JsxChild {
         </button>
         <button
           type="button"
-          className={`file-reload-btn editor-wrap-btn${p.wrap ? " is-on" : ""}`}
+          className={`icon-btn file-reload-btn editor-wrap-btn${p.wrap ? " is-on" : ""}`}
           title="Toggle word wrap (soft wrap at the pane width)"
           aria-label="Toggle word wrap"
           aria-pressed={p.wrap ? "true" : "false"}
@@ -1989,7 +1989,7 @@ export function FileEditor(p: FileEditorProps): JsxChild {
         </button>
         <button
           type="button"
-          className="file-reload-btn file-bar-reload"
+          className="icon-btn file-reload-btn file-bar-reload"
           title="Re-read the file from the top"
           aria-label="Reload"
           onClick={() => p.onReload(p.path)}

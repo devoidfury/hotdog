@@ -77,6 +77,17 @@
     opacity: 0.9;
 }
 
+/* Non-human attribution label (cron fires, harness notices): a quiet
+   uppercase tag above the prompt text, the same muted register as the
+   queued note. Absent origin renders no element at all. */
+.message.user .prompt-origin {
+    font-size: 0.7em;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    opacity: 0.6;
+    padding: 8px 12px 0;
+}
+
 .message .content {
     white-space: pre-wrap;
     padding: 8px 12px;

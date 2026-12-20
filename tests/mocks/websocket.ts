@@ -47,6 +47,7 @@ function makeMockAgent(overrides: Partial<AgentLike> = {}): AgentLike {
 export function createWsMockCore(): any {
   // Hook handlers registered via hooks.on(), keyed by hook name.
   const registeredHooks: Record<string, Array<(data: unknown) => unknown>> = {};
+  const mockServices = new Map<string, unknown>();
   const resolved: Record<string, unknown> = {
     baseUrl: "http://localhost:8000",
     apiKey: "test-key",
@@ -90,6 +91,15 @@ export function createWsMockCore(): any {
       get: () => null,
       register: () => {},
     },
+    // Extension-published services (the cron panel reads CRON_SERVICE).
+    services: {
+      register: (name: string, impl: unknown) => {
+        mockServices.set(name, impl);
+      },
+      get: (name: string) => mockServices.get(name),
+      has: (name: string) => mockServices.has(name),
+    },
+    _services: mockServices,
     extensions: {
       cleanup: async () => {},
     },

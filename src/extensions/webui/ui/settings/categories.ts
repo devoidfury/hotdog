@@ -51,6 +51,7 @@ export const CATEGORY_TITLES: Record<string, string> = {
   uploadLimits: "Upload Limits",
   // The long tail.
   agentsMd: "Agents File",
+  cron: "Cron",
   environment: "Environment",
   fetchTool: "Fetch Tool",
   fileAttachment: "File Attachment",

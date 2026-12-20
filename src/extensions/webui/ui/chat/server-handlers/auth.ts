@@ -2,6 +2,7 @@
 
 import type { ServerHandler } from "./context.ts";
 import { versionSkews } from "../../build-info.ts";
+import { cronAvailableAtom } from "../../cron/cron.ts";
 
 export const authHandlers: {
   authRequired: ServerHandler<"authRequired">;
@@ -31,6 +32,9 @@ export const authHandlers: {
     // (sessionCreated drives the rest). Version skew first: an old daemon
     // is the diagnosis for every mystery error behind it.
     ctx.versionSkewAtom(versionSkews(data.version));
+    // The cron panel's header button gates on this flag: absent/false = the
+    // daemon has no cron service, so the button never renders.
+    cronAvailableAtom(data.cron === true);
     ctx.connectedAtom(true);
     ctx.flushOutbox();
     ctx.listLogs();

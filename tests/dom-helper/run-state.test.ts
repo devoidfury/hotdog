@@ -15,6 +15,7 @@ import {
   turnDone,
   turnFailed,
   turnSettled,
+  seedRunState,
   RUN_CLEAR_MS,
 } from "@extensions/webui/ui/run-state.ts";
 
@@ -124,5 +125,28 @@ describe("run-state header chip", () => {
     turnSettled();
     current!.render(RunStateChip());
     expect(chip()!.textContent).toBe("");
+  });
+
+  it("a seeded glyph persists past the clear window; a live timer and the next run start cannot eat it", () => {
+    jest.useFakeTimers();
+    seedRunState("done");
+    current!.render(RunStateChip());
+    expect(chip()!.getAttribute("data-state")).toBe("done");
+    jest.advanceTimersByTime(RUN_CLEAR_MS * 2);
+    current!.render(RunStateChip());
+    expect(chip()!.getAttribute("data-state")).toBe("done");
+
+    // A live clear timer armed before the seed must not eat the seed.
+    runStarted();
+    turnDone();
+    seedRunState("error");
+    jest.advanceTimersByTime(RUN_CLEAR_MS * 2);
+    current!.render(RunStateChip());
+    expect(chip()!.getAttribute("data-state")).toBe("error");
+
+    runStarted();
+    current!.render(RunStateChip());
+    expect(chip()!.getAttribute("data-state")).toBe("working");
+    turnSettled();
   });
 });

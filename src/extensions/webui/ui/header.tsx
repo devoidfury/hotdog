@@ -7,7 +7,7 @@
 // and lifecycle stay in app.tsx) and the copy flash (the app's clipboard
 // seam confirms the id the header names).
 
-import { IconCheck, IconCopy, IconGear, IconModeSwap, IconPalette, IconThinking, IconWorkbench } from "./icons.tsx";
+import { IconCheck, IconClock, IconCopy, IconGear, IconModeSwap, IconPalette, IconThinking, IconWorkbench } from "./icons.tsx";
 import { getChat } from "./session.ts";
 import { sessionCostAtom } from "./chat/chat.ts";
 import { runState } from "./run-state.ts";
@@ -18,6 +18,7 @@ import { onCloseLogView, onCloseSubagentView, onTakeOverPeek } from "./sidebar/l
 import { onFenceToggle, viewedWorkerTask, fenceArmAtom } from "./composer/composer.ts";
 import { editorModeAtom, sidebarCollapsedAtom, workbenchCollapsedAtom, onToggleEditorMode, onToggleSidebar, onToggleWorkbench } from "./layout-chrome.ts";
 import { settingsAtom, openSettings } from "./settings/settings.ts";
+import { cronAtom, cronAvailableAtom, openCron } from "./cron/cron.ts";
 
 interface SessionInfoBandProps {
   /** The app owns the theme dialog; the band only opens it. */
@@ -47,6 +48,24 @@ export function SessionInfoBand(p: SessionInfoBandProps) {
           {/* Icon-only: the solid gear carries the button; zero text. */}
           <IconGear />
         </button>
+        {/* Cron: the scheduled-task panel (cron.ts owns the live-at-open
+            doctrine). The button renders only when the daemon's authOk
+            attests the cron service is registered. Escape returns focus here. */}
+        {cronAvailableAtom() ? (
+          <button
+            type="button"
+            id="cron-btn"
+            className="icon-btn cron-open-btn toggleable"
+            aria-label="Cron"
+            aria-haspopup="dialog"
+            aria-expanded={cronAtom().open ? "true" : "false"}
+            title="Scheduled Tasks"
+            onClick={openCron}
+          >
+            {/* Icon-only, like settings: zero text. */}
+            <IconClock />
+          </button>
+        ) : null}
         {/* Theme editor opener (theme-view.tsx dialog). The glyph is
             tinted by currentColor, so it recolors with whatever palette
             is on screen (.theme-btn). Rides after settings so the

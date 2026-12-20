@@ -1686,7 +1686,7 @@ export function SettingsViewer({
         <h2 id="settings-view-title">Settings</h2>
         <button
           type="button"
-          className="file-reload-btn"
+          className="icon-btn file-reload-btn"
           title="Re-read the config from disk and recompute the snapshot"
           aria-label="Refresh"
           disabled={pending}

@@ -15,6 +15,7 @@ import type {
   ConfigSnapshotResultWire,
   SetConfigKeyResultWire,
   EditConfigListResultWire,
+  CronListedWire,
   ListDirResultWire,
   SearchFilesResultWire,
   ReadFileResultWire,
@@ -218,6 +219,11 @@ export interface LogEntry {
     display?: ToolDisplayWire[];
   }> | null;
   tool_call_id?: string | null;
+  /** Provenance of the message content (durable logs write it on input/
+   *  prompt entries): "model" for cron fires, "harness" for code-generated
+   *  notices, "user" for human input. The cold render path drops "user"
+   *  exactly like the live wire seam; anything else rides as attribution. */
+  origin?: string;
 }
 
 interface LogViewedMessage {
@@ -312,6 +318,10 @@ interface AuthOkMessage {
   /** Additive version-skew stamp: the daemon's package version at connect. Absent on a daemon older than the banner itself -- which IS
    *  the skew the banner exists for. */
   version?: string;
+  /** Additive capability flag: present as `true` only when the daemon has
+   *  the cron service registered. The header's clock button renders only on
+   *  it, so a disabled or absent extension never shows a dead button. */
+  cron?: boolean;
 }
 
 interface WorkspaceStatusMessage {
@@ -354,6 +364,9 @@ interface UserMessage {
   /** Echo of the webui sender's idempotency id; the outbox settles its row
    *  on it. Absent for legacy frames. */
   clientMessageId?: string;
+  /** Non-human provenance (cron fires ride "model", harness notices
+   *  "harness"): rendered as an attribution label. Absent = human. */
+  origin?: string;
 }
 
 interface AssistantMessage {
@@ -627,6 +640,7 @@ export type ServerMessage =
   | ConfigSnapshotResultWire
   | SetConfigKeyResultWire
   | EditConfigListResultWire
+  | CronListedWire
   | ListDirResultWire
   | SearchFilesResultWire
   | ReadFileResultWire

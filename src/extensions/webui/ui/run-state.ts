@@ -24,7 +24,7 @@ export const RUN_CLEAR_MS = 2500;
 // Atom value encoding: null = idle, else `${state}:${detail}` (detail is the
 // stuck call's name or id, "" when unnamed). A string keeps reactiveState's
 // change-detection exact -- an object value would fire on every set.
-const runStateAtom = reactiveState<string | null>(null);
+export const runStateAtom = reactiveState<string | null>(null);
 
 let clearTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -106,6 +106,17 @@ export function turnSettled(): void {
   if (clearTimer !== null) clearTimeout(clearTimer);
   clearTimer = null;
   setState(null);
+}
+
+/** Seed the chip from a VIEWED session's last turn state (the log-view
+ *  attach seam): no clear timer rides it, so the glyph persists while that
+ *  session is on screen. A pending live clear timer is cancelled here -- the
+ *  timer must not eat a seeded state. Switch-away (turnSettled at the attach
+ *  seams) or the next run start (runStarted) clears it. */
+export function seedRunState(state: RunState): void {
+  if (clearTimer !== null) clearTimeout(clearTimer);
+  clearTimer = null;
+  setState(`${state}:`);
 }
 
 /** The atom the header chip renders from. */

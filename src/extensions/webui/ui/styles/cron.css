@@ -1,0 +1,97 @@
+/* ── Cron panel (header cron button) ────────────────────────────────────────
+   The settings-viewer overlay geometry, reused: a fixed dialog over a dimmed
+   backdrop holding the workspace's scheduled tasks. */
+.cron-view {
+    position: fixed;
+    top: 6%;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(900px, 94vw);
+    max-height: 86vh;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-bottom: 10px;
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    box-shadow: var(--shadow-lg);
+    z-index: 200;
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+}
+
+.cron-view:focus {
+    outline: none;
+}
+
+.cron-error {
+    padding: 6px 14px;
+    color: var(--text-danger, var(--text-primary));
+    font-size: 0.9rem;
+}
+
+.cron-add {
+    display: flex;
+    gap: 6px;
+    padding: 0 14px;
+}
+
+.cron-add input {
+    flex: 1;
+    min-width: 0;
+    background: var(--bg-surface-1);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text-primary);
+    padding: 3px 6px;
+    font-family: var(--font-mono);
+    font-size: 0.85rem;
+}
+
+.cron-list {
+    list-style: none;
+    margin: 0;
+    padding: 0 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.cron-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--border);
+    font-size: 0.85rem;
+}
+
+.cron-name {
+    font-family: var(--font-mono);
+    color: var(--text-primary);
+}
+
+.cron-expr,
+.cron-next,
+.cron-last,
+.cron-profile,
+.cron-lastrun,
+.cron-kind {
+    font-family: var(--font-mono);
+    color: var(--text-muted);
+}
+
+.cron-prompt {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-muted);
+}
+
+.cron-delete {
+    margin-left: auto;
+}

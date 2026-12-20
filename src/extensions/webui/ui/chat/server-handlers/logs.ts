@@ -5,6 +5,7 @@
 import type { ServerHandler } from "./context.ts";
 import { normalizeLogListCursor } from "../chat-messages.ts";
 import type { LogInfo } from "../../sidebar/sessions.tsx";
+import { seedRunState, turnSettled } from "../../run-state.ts";
 
 export const logsHandlers: {
   logsListed: ServerHandler<"logsListed">;
@@ -150,6 +151,25 @@ export const logsHandlers: {
           : data.oldestIndex + (typeof data.epochToken === "number" ? data.epochToken : 0)
         : undefined;
     ctx.onLogViewed?.(data.logId, data.entries, fullLogBase);
+    // Chip seed (run-state.ts): the viewed log's tail attests its last turn's
+    // commit -- a v2 log's clean commit IS a turn_end record carrying status
+    // "completed" (session-log's TURN_END hook), so that tail seeds the chip
+    // done and it persists while this log is on screen (seedRunState rides no
+    // clear timer). Attestation limit: a durable log records neither a
+    // turn-end reason nor a per-entry error beyond turn_end's own status, so
+    // a viewed log can attest "last turn committed", never "last turn
+    // failed"; a failed turn keeps claiming error through the live seam.
+    // Anything else -- a token_usage tail (turn open or log cut mid-turn), a
+    // cancelled/error turn_end, a v1 log without turn records -- attests
+    // nothing: clear any seeded glyph (the switch-away half of the contract).
+    const tail: { source?: string; content?: unknown } | undefined =
+      data.entries[data.entries.length - 1];
+    const turnStatus =
+      tail && typeof tail.content === "object" && tail.content !== null
+        ? (tail.content as { status?: unknown }).status
+        : undefined;
+    if (tail?.source === "turn_end" && turnStatus === "completed") seedRunState("done");
+    else turnSettled();
     ctx.refreshEditAffordances();
     ctx.attestSubSessions(data.subSessions, ctx.seek?.target.kind === "entry" ? ctx.seek.target.entryIndex : undefined);
     // Lazy history (after the app clear+render, which resets the

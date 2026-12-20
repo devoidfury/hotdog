@@ -124,6 +124,20 @@ import { FileEditor } from "./files/editor/editor.tsx";
 import { MarkdownPreview } from "./files/md-preview.tsx";
 import { contentChars, EDIT_CHAR_CAP } from "./files/editor/editor-buffer.ts";
 import { SettingsViewer, closeSettingsPanel } from "./settings/panel.tsx";
+import { CronPanel } from "./cron/cron-panel.tsx";
+import {
+  cronAtom,
+  cronAtoms,
+  cronAvailableAtom,
+  cronRootRef,
+  closeCron,
+  refreshCron,
+  resetCron,
+  setCronAdding,
+  addCronTask,
+  deleteCronTask,
+  onCronListed,
+} from "./cron/cron.ts";
 import {
   settingsAtom,
   settingsAtoms,
@@ -239,7 +253,7 @@ import {
   CONNECTION_LOST_EDGE,
   WORK_STOPPED_EDGE,
 } from "./notify.ts";
-import { runStarted, turnDone, turnFailed, turnSettled } from "./run-state.ts";
+import { runStarted, runStateAtom, turnDone, turnFailed, turnSettled } from "./run-state.ts";
 
 type Screen = "login" | "main";
 
@@ -391,6 +405,10 @@ function handleAuthFailure(): void {
   closePalette();
   // Same for the settings dialog: its snapshot belongs to the dead socket.
   settingsAtom(closeSettingsPanel(settingsAtom()));
+  // Same for the cron panel: its tasks belong to the dead daemon, and the
+  // header's capability flag is re-attested by the next authOk.
+  resetCron();
+  cronAvailableAtom(false);
   showLogin();
 }
 
@@ -565,6 +583,7 @@ function startChat(): void {
     onConfigSnapshot,
     onSetConfigKey,
     onEditConfigList,
+    onCronListed,
     onListDir: onListDirReply,
     onSearchFiles: onSearchFilesReply,
     onReadFile: (id, res) => onReadFileReply(id, res, ensureWorkbenchVisible),
@@ -803,6 +822,7 @@ function App() {
   const allTasks = getChat() ? getChat()!.tasksAtom() : [];
   const sttPhase = sttPhaseAtom();
   const settings = settingsAtom();
+  const cron = cronAtom();
   // Workbench file-tab bodies read their state here (atoms flip on WS
   // replies; the coalesced render repaints the pane).
   const fileTree = fileTreeAtom();
@@ -1474,6 +1494,35 @@ function App() {
           />
         ) : null}
 
+        {/* Cron panel (cron button in the header): mounted only while open;
+            Escape closes (or collapses the open add form), the reply is the
+            post-op list. One import, self-contained. */}
+        {cron.open ? (
+          <CronPanel
+            tasks={cron.tasks}
+            // Worker profiles only: a cron fire spawns a worker, and a manager
+            // profile would graft manager gating onto that worker (the
+            // subagents prompt's worker-list posture, on the wire's only
+            // posture bit). The cron-default placeholder rides the panel.
+            profiles={
+              getChat()
+                ? Object.entries(getChat()!.profilesAtom())
+                    .filter(([, p]) => !p.manager)
+                    .map(([n]) => n)
+                : []
+            }
+            pending={cron.pending}
+            error={cron.error}
+            adding={cron.adding}
+            rootRef={cronRootRef}
+            onClose={closeCron}
+            onRefresh={refreshCron}
+            onAdding={setCronAdding}
+            onDelete={deleteCronTask}
+            onAdd={addCronTask}
+          />
+        ) : null}
+
         {/* Theme editor dialog (palette button in the header): mounted only
             while open. customThemes reads localStorage per OPEN render only
             (the dialog is unmounted otherwise, so streaming frames pay
@@ -1575,6 +1624,9 @@ async function init(): Promise<void> {
     ...rowMenuAtoms,
     comboboxAtom,
     liveAnnounceAtom,
+    // The header chip reads runState(): a seeded or cleared glyph must
+    // repaint the header even when no other atom moved (the log-view seed).
+    runStateAtom,
     ...searchAtoms,
     ...layoutAtoms,
     ...composerAtoms,
@@ -1583,6 +1635,7 @@ async function init(): Promise<void> {
     nowAtom,
     copyFlashAtom,
     ...settingsAtoms,
+    ...cronAtoms,
     ...filesAtoms,
     themeIdAtom,
     themeEditorAtom,

@@ -263,6 +263,13 @@ export const C2S = {
   // searchLogs precedent); refusals ride the reply's `error` field, still
   // correlated -- never an uncorrelated guess.
   WORKSPACE_BLOB_REQUEST: "workspaceBlobRequest",
+  // Cron task panel: { type, requestId, op, name?, expr?, prompt? }. One
+  // frame family for all three panel verbs -- op "list" reads the store,
+  // "add" schedules (name + expr + prompt; the fire spawns its own worker
+  // session, bound to no session), "delete" removes by name. Every op is answered with
+  // CRON_LISTED (the full task list, plus the honest `error` on a refusal),
+  // so a write refreshes the panel in the same reply it confirms.
+  CRON_OPS: "cronOps",
 } as const;
 
 // ── Server → Client ─────────────────────────────────────────────────────────
@@ -437,6 +444,11 @@ export const S2C = {
   // and an append's bytes are the caller's own name/value anyway, never a
   // secret).
   EDIT_CONFIG_LIST_RESULT: "editConfigListResult",
+  // Reply to C2S CRON_OPS (requesting socket only), correlated by requestId.
+  // `tasks` is ALWAYS the post-op list (a list op and a write share one
+  // envelope, so the panel re-renders from the reply alone); a refusal
+  // carries `error` and the unchanged list. See handlers-cron.ts.
+  CRON_LISTED: "cronListed",
 
   // Profile management
   PROFILES: "profiles",
@@ -1450,6 +1462,49 @@ export type FileOpResultWire = {
   /** Honest one-line rejection (escape, denied, exists, parent missing,
    *  root refused, over the write cap, ...). When set, path/mtimeMs ride
    *  absent EXCEPT on conflict (which carries the fresh mtimeMs). */
+  error?: string;
+};
+
+// ── Cron task panel ─────────────────────────────────────────────────────────
+
+/** One scheduled task as the panel renders it. The stamps are PRE-FORMATTED
+ *  server-side (host wall clock, "YYYY-MM-DD HH:MM", or "never"): schedules
+ *  are host wall-clock and the webui is often remote, so the browser must not
+ *  re-derive them in its own timezone. */
+export interface CronTaskWire {
+  id: string;
+  expr: string;
+  prompt: string;
+  /** Worker profile the fire spawns under; absent = the cron default. */
+  profile?: string;
+  recurring: boolean;
+  nextFire: string;
+  lastDispatch: string;
+  /** Last worker completion (time, ok/fail, error snippet); null when never. */
+  lastRun?: CronLastRunWire | null;
+}
+
+export interface CronLastRunWire {
+  /** Host-formatted stamp (same clock and format as nextFire/lastDispatch). */
+  at: string;
+  atMs: number;
+  ok: boolean;
+  error?: string;
+}
+
+/** One cronOps request: the op plus its (op-specific) fields. */
+export type CronOpWire =
+  | { requestId: number; op: "list" }
+  | { requestId: number; op: "delete"; name: string }
+  | { requestId: number; op: "add"; name: string; expr: string; prompt: string; profile?: string };
+
+export type CronListedWire = {
+  type: "cronListed";
+  /** Echo of the C2S cronOps request id. */
+  requestId?: number;
+  /** ALWAYS the post-op list (a read and a write share one envelope). */
+  tasks: CronTaskWire[];
+  /** Honest one-line rejection on a refused op; the list is then unchanged. */
   error?: string;
 };
 

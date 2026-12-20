@@ -54,6 +54,8 @@ import type {
   ConfigSnapshotResultWire,
   SetConfigKeyResultWire,
   EditConfigListResultWire,
+  CronListedWire,
+  CronOpWire,
   ListDirResultWire,
   SearchFilesResultWire,
   ReadFileResultWire,
@@ -74,6 +76,7 @@ import { authHandlers } from "./server-handlers/auth.ts";
 import { taskHandlers } from "./server-handlers/tasks.ts";
 import { correlationHandlers } from "./server-handlers/correlation.ts";
 import { transcriptHandlers } from "./server-handlers/transcript.ts";
+import { turnSettled } from "../run-state.ts";
 
 
 // The core logger touches process.*, which doesn't exist in the browser.
@@ -89,6 +92,10 @@ const logger = {
 export type ProfileInfo = {
   body: string;
   model: string | null;
+  /** The wire's posture bit (SwitchProfile.manager): a manager profile
+   *  manages subagents, it does not host them. The cron panel's worker list
+   *  filters on it -- the only posture bit the profiles frame carries. */
+  manager?: boolean;
 };
 const profilesAtom = reactiveState<Record<string, ProfileInfo>>({});
 const currentProfileAtom = reactiveState<string>("default");
@@ -263,6 +270,10 @@ interface ChatConfig {
   /** Reply to editConfigList (provider add/remove); the app drops it when
    *  the list-request id is stale (its own sequence, same doctrine). */
   onEditConfigList?: (requestId: number | undefined, result: EditConfigListResultWire) => void;
+  /** Reply to cronOps (the cron panel); the app drops it when the op id is
+   *  stale. The frame ALWAYS carries the post-op list, so a write refreshes
+   *  the panel in the same reply that confirms it. */
+  onCronListed?: (requestId: number | undefined, result: CronListedWire) => void;
   /** Reply to listDir (workbench file tree); the tree state drops stale ids
    *  by its own pending map (the settings-viewer precedent). */
   onListDir?: (requestId: number | undefined, result: ListDirResultWire) => void;
@@ -362,6 +373,9 @@ export interface ChatController {
   loadOlderLogs: (requestId: number, olderThan: LogListCursorWire) => void;
   /** Ask for a config snapshot (settings viewer); arrives via onConfigSnapshot. */
   requestConfigSnapshot: (requestId: number) => void;
+  /** One cron panel op (list/add/delete); the post-op list arrives via
+   *  onCronListed with the same request id. */
+  cronOps: (op: CronOpWire) => void;
   /** Persist one config value (settings editor; ALL the settings): scalars
    *  ride { value }, JSON containers and writeOnly secret replaces ride
    *  { valueText }. Arrives via onSetConfigKey with the same id. The server
@@ -511,6 +525,7 @@ export function createChat({
   onConfigSnapshot,
   onSetConfigKey,
   onEditConfigList,
+  onCronListed,
   onListDir,
   onSearchFiles,
   onReadFile,
@@ -1101,6 +1116,7 @@ export function createChat({
     onConfigSnapshot,
     onSetConfigKey,
     onEditConfigList,
+    onCronListed,
     onListDir,
     onSearchFiles,
     onReadFile,
@@ -1668,6 +1684,9 @@ export function createChat({
     // queueUpdate re-attests it (an empty queue simply never pushes).
     ingestQueue([]);
     messageList?.clear();
+    // Switch-away clears the chip: any seeded glyph belongs to the view being
+    // left (run-state.ts); the live seam re-claims on the next turn edge.
+    turnSettled();
     workingAtom(sessionWorkingMap.get(sessionId) ?? false);
     turnContentAtom(sessionContentMap.get(sessionId) ?? false);
     listSessions(); // Refresh sidebar highlight
@@ -1868,6 +1887,8 @@ export function createChat({
     takeoverPending = false;
     const v = sessionViewAtom();
     if (v.mode === "attached") return;
+    // Back to the live attach: the viewed log's seeded glyph leaves with it.
+    turnSettled();
     sessionViewAtom({
       mode: "attached",
       attachedId: sessionIdAtom(),
@@ -2018,6 +2039,10 @@ export function createChat({
     send({ type: "configSnapshot", requestId });
   }
 
+  function cronOps(op: CronOpWire): void {
+    send({ type: "cronOps", ...op });
+  }
+
   /** Persist one config value (settings editor). Scalars ride { value },
    *  JSON containers / writeOnly secret replaces ride { valueText }. The
    *  reply rides onSetConfigKey with the same id; stale replies drop
@@ -2144,6 +2169,7 @@ export function createChat({
     searchLogs,
     loadOlderLogs,
     requestConfigSnapshot,
+    cronOps,
     setConfigKey,
     editConfigList,
     listDir,

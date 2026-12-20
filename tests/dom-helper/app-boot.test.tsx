@@ -29,7 +29,9 @@ afterAll(restoreGlobals);
 describe("app boot (stored token)", () => {
   beforeAll(async () => {
     ws.fireOpen();
-    ws.fireMessage({ type: "authOk" });
+    // cron: true attests the cron service is registered, so the header's
+    // gated clock button renders (the gate pin lives in the band test below).
+    ws.fireMessage({ type: "authOk", cron: true });
     await tick();
   });
 
@@ -50,11 +52,12 @@ describe("app boot (stored token)", () => {
     expect(kids.indexOf(row)).toBe(kids.indexOf(header) + 1);
     expect(row.querySelector("#sidebar")).not.toBeNull();
     expect(row.querySelector("#chat-area")).not.toBeNull();
-    // The band holds the four global controls only (settings/theme/mode/
+    // The band holds the five global controls only (settings/cron/theme/mode/
     // workbench).
     const bandBtns = Array.from(el("#session-info").querySelectorAll("button"));
     expect(bandBtns.map((b) => b.getAttribute("id"))).toEqual([
       "settings-btn",
+      "cron-btn",
       "theme-btn",
       "editor-mode-toggle",
       "workbench-toggle",
@@ -269,3 +272,20 @@ describe("header fingerprint badge", () => {
   });
 });
 
+
+// ── The header's cron gate ──────────────────────────────────────────────────
+// The clock button renders only while the daemon's authOk attests cron: a
+// daemon without the extension must never show a dead button, and the flag
+// is re-read on every authOk (a re-attestation can take it back).
+
+describe("header cron capability gate", () => {
+  it("an authOk without the cron flag hides the clock button; with it, shows", async () => {
+    expect(el("#cron-btn")).not.toBeNull(); // boot fired authOk cron: true
+    ws.fireMessage({ type: "authOk" });
+    await tick();
+    expect(el("#cron-btn")).toBeNull();
+    ws.fireMessage({ type: "authOk", cron: true });
+    await tick();
+    expect(el("#cron-btn")).not.toBeNull();
+  });
+});

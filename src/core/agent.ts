@@ -732,6 +732,10 @@ export class Agent implements AgentLike {
           ...(display.files.length > 0 ? { files: display.files } : {}),
           ...(images && images.length > 0 ? { images } : {}),
           ...(opts?.clientMessageId !== undefined ? { clientMessageId: opts.clientMessageId } : {}),
+          // Non-human provenance rides the event so sinks can attribute the
+          // prompt (a cron fire must not read as human-typed). "user" is the
+          // default and rides no field: human frames stay byte-identical.
+          ...(opts?.source !== undefined && opts.source !== "user" ? { origin: opts.source } : {}),
         });
       }
 
@@ -986,6 +990,9 @@ export class Agent implements AgentLike {
           content: display.text,
           ...(display.files.length > 0 ? { files: display.files } : {}),
           ...(clientMessageId !== undefined ? { clientMessageId } : {}),
+          // Same attribution rule as the run() path: non-human provenance
+          // rides, "user" rides no field.
+          ...(source !== undefined && source !== "user" ? { origin: source } : {}),
         });
       }
       // The model has now seen this steering message: settle whoever parked

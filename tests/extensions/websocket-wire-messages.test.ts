@@ -444,3 +444,26 @@ describe("s2cTokenUsage session cost", () => {
     expect("costUsd" in (toS2CMessage(event, "s1", opts) ?? {})).toBe(false);
   });
 });
+
+describe("userMessage origin attribution", () => {
+  it("a live USER_MESSAGE event's origin rides the frame", () => {
+    const frame = toS2CMessage(
+      { type: OUTPUT_EVENT.USER_MESSAGE, content: "cron fire", origin: "model" },
+      "s1",
+    );
+    expect(frame).toMatchObject({ type: S2C.USER_MESSAGE, content: "cron fire", origin: "model" });
+  });
+
+  it("a human event rides no origin field: frames stay byte-identical", () => {
+    const frame = toS2CMessage({ type: OUTPUT_EVENT.USER_MESSAGE, content: "hi" }, "s1");
+    expect("origin" in frame!).toBe(false);
+  });
+
+  it("origin 'user' is the human word and rides no field either", () => {
+    const frame = toS2CMessage(
+      { type: OUTPUT_EVENT.USER_MESSAGE, content: "hi", origin: "user" },
+      "s1",
+    );
+    expect("origin" in frame!).toBe(false);
+  });
+});

@@ -49,6 +49,11 @@ describe("file viewer: head is pure sheet, chrome rides the foot (styles.css)", 
 
   it("the syntax chooser ghosts at rest and flags overrides with the accent", () => {
     expect(declarations(".file-view-lang")).toContain("background: transparent");
-    expect(declarations(".file-view-lang.is-overridden")).toContain("color: var(--accent)");
+    // The trigger's own ID rule in chat.css (#file-view-lang-select)
+    // outranks a class-descendant accent rule, so the override must ride
+    // the ID too (round-9 F8: the descendant rule was dead on arrival).
+    expect(
+      declarations(".file-view-lang.is-overridden #file-view-lang-select"),
+    ).toContain("color: var(--accent)");
   });
 });

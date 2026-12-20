@@ -28,6 +28,11 @@ Every mode is usable with zero user config:
 - **deny** -- nothing runs; the safe set works, and the dangerous six prompt instead of hard-failing. The prompt is the
   escape hatch that keeps a power user from editing config just to run `rm`.
 
+One shipped exception to "zero user config": the schema's own `userGate.ask` default carries cron's `schedule`, `delete`
+and `rename` verbs (and `userGate.tools` names cron's `action` param so those rules address one verb), so under every
+mode those three calls prompt. Restating the ask list, or selecting a rule set, drops them; see
+[config-reference.md](config-reference.md#usergate).
+
 "Deny mode plus one allow rule equals exactly one command" falls out of the deny row with no extra machinery: the mode
 default already denies everything else. Read it precisely -- exactly one command is admitted BY THE ALLOW LIST. The
 built-in safe set still runs in deny mode and the six still prompt.

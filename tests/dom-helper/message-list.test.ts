@@ -45,6 +45,31 @@ describe("user / assistant messages", () => {
     expect(container.innerHTML).not.toContain("<script>alert");
   });
 
+  it("renders a non-human origin as an attribution label", () => {
+    ml.handleUserMessage({ content: "cron fire", origin: "model" });
+    const bubble = container.querySelector(".message.user .bubble")!;
+    expect(bubble.querySelector(".prompt-origin")!.textContent).toBe("model");
+  });
+
+  it("a human prompt renders no origin label", () => {
+    ml.handleUserMessage({ content: "hi" });
+    expect(container.querySelector(".prompt-origin")).toBeNull();
+  });
+
+  it("the cold log path carries origin the same way the live seam does", () => {
+    // Real durable shapes: input entries with the origin the session-log
+    // hook wrote. "model" rides as attribution; "user" is dropped exactly
+    // like the live wire seam (wire-messages.ts) drops it.
+    ml.renderLogEntries([
+      { source: "input", content: "cron fire", origin: "model" },
+      { source: "input", content: "human typed", origin: "user" },
+    ]);
+    const bubbles = container.querySelectorAll(".message.user .bubble");
+    expect(bubbles).toHaveLength(2);
+    expect(bubbles[0]!.querySelector(".prompt-origin")!.textContent).toBe("model");
+    expect(bubbles[1]!.querySelector(".prompt-origin")).toBeNull();
+  });
+
   it("renders user-message attachments as collapsible boxes inline, content escaped", () => {
     ml.handleUserMessage({
       content: "look at this",

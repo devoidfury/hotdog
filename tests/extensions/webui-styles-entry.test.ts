@@ -37,6 +37,7 @@ const PINNED_ORDER = [
   "composer-uploads.css",
   "subagents.css",
   "settings.css",
+  "cron.css",
   "responsive-collapse.css",
   "theme-editor.css",
 ];

@@ -54,6 +54,9 @@ interface UserMessage {
   queued?: boolean;
   /** The queued send carried attachments; their bytes did not survive the reload. */
   droppedAttachments?: boolean;
+  /** Non-human provenance (cron fires ride "model"): rendered as an
+   *  attribution label. Absent = human. */
+  origin?: string;
 }
 
 /**
@@ -1095,7 +1098,7 @@ export function createMessageList(
     return true;
   }
 
-  function handleUserMessage({ content, images, files, clientMessageId, queued, droppedAttachments }: UserMessage): void {
+  function handleUserMessage({ content, images, files, clientMessageId, origin, queued, droppedAttachments }: UserMessage): void {
     // A new prompt interrupts: anything still streaming lands BEFORE the
     // finalize below reads the row (and above this message, wire-order true).
     flushStreamingFrames();
@@ -1126,7 +1129,7 @@ export function createMessageList(
     // nothing to reconcile through this path.
     const row = mountUserPromptRow(
       rowMounts,
-      { content, images, files, clientMessageId, queued, droppedAttachments },
+      { content, images, files, clientMessageId, origin, queued, droppedAttachments },
       { onFetchImage, onEditResend, editAffordances },
     );
     if (clientMessageId && queued) queuedRows.set(clientMessageId, row);
@@ -1763,6 +1766,12 @@ export function createMessageList(
             content: split ? split.text : content,
             images: entry.images,
             ...(split && split.files.length > 0 ? { files: split.files } : {}),
+            // Origin parity with the live seam (wire-messages.ts): "user"
+            // (or absent) means human and rides no field; anything else
+            // (cron fires ride "model") carries as attribution.
+            ...(typeof entry.origin === "string" && entry.origin !== "" && entry.origin !== "user"
+              ? { origin: entry.origin }
+              : {}),
           });
           break;
         }

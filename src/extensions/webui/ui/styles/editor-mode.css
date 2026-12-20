@@ -615,7 +615,11 @@ body.workbench-resizing {
     cursor: pointer;
 }
 
-.file-view-lang.is-overridden {
+/* The chooser is a combobox trigger now, and the trigger's own ID rule in
+   chat.css (#file-view-lang-select { color: var(--text-secondary) })
+   outranks any class-descendant accent rule -- so the override rides the
+   ID too. The wrapper only carries the state. */
+.file-view-lang.is-overridden #file-view-lang-select {
     color: var(--accent);
 }
 

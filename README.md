@@ -90,6 +90,7 @@ Then point it at your inference server (`HOTDOG_AI_URL`/`HOTDOG_API_KEY` or `pro
 - **MCP client** -- Connect to Model Context Protocol servers (HTTP + stdio)
 - **Subagents and Workflow graphs** -- Delegate work to background task agents, workflows for long-horizon tasks with reviewed steps. Automatic fan out to all configured providers.
 - **Handoff tool** -- Clear context and restart with a prepared plan for multi-phase tasks
+- **Scheduled prompts** -- The `cron` tool fires due tasks as worker sessions (a spawn per fire, not a queue entry); missed runs pay late once, within the catchup window
 - **Machine interface** -- `hotdog rpc`: versioned JSONL commands/events over stdin/stdout, plus one-shot `--json-events` streams ([spec](docs/machine-rpc.md))
 - **Tool-call approvals** -- `userGate` (on by default, set `userGate.enabled: false` to opt out): allow / deny / ask before a tool call runs
 - **File attachments** -- Reference files inline with @filepath syntax in user input

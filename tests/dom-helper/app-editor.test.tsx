@@ -1048,9 +1048,9 @@ describe("workbench editor (real app wiring)", () => {
     // SEAT: immediately LEFT of the whitespace toggle.
     const bar = el(".editor-bar") as unknown as { children: HTMLElement[] };
     const seats = bar.children.map((k) => k.className);
-    const wsSeat = seats.indexOf("file-reload-btn editor-ws-btn");
+    const wsSeat = seats.indexOf("icon-btn file-reload-btn editor-ws-btn");
     expect(wsSeat).toBeGreaterThan(0);
-    expect(seats[wsSeat - 1]).toBe("file-reload-btn editor-goto-btn");
+    expect(seats[wsSeat - 1]).toBe("icon-btn file-reload-btn editor-goto-btn");
     el(".editor-goto-btn").click();
     await tick();
     // PINNED SHAPE: the readout becomes an INPUT carrying the caret value.

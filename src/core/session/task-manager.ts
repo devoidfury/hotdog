@@ -593,6 +593,7 @@ export class TaskManager {
       provider: "",
       model: "",
       intent: "",
+      promptSource: options.source ?? "model",
       candidates: null,
       placing: false,
       planning: true,
@@ -681,12 +682,16 @@ export class TaskManager {
     // Task agents are silent to the UI; only onTaskComplete matters -- unless an
     // observer (websocket/webui relay) is attached, forwarding every agent
     // OutputEvent tagged with the task id. Nothing reaches the main transcript.
+    // deliver: false (cron fires) routes the result NOWHERE: the worker's
+    // durable log is the only record, so neither the bus nor the
+    // current-agent fallback of deliverTaskCompletion runs.
+    const noDelivery = options.deliver === false;
     const sink = {
       emit: (event: unknown) => {
         this.#notify({ kind: "activity", taskId, event: event as OutputEvent });
       },
       onTaskComplete: (result: string) => {
-        if (parked) return;
+        if (parked || noDelivery) return;
         // The entry's status is terminal on every notify path: finalizeTurn
         // sets it before notifyCompletion, and the build-failure and pre-turn
         // abort paths set it before their notify call. The heading follows it.

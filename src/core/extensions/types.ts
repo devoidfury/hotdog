@@ -78,6 +78,8 @@ export interface ExtensionMetadata {
     default: unknown;
     /** Selects the subcommand named after the flag's long form (--prompt -> "prompt"). */
     isSubcommand: boolean;
+    /** Consume only as a trailing `<flag> <value>` pair (see CliFlagDef.trailing). */
+    trailing: boolean;
   }>;
   services: Record<string, unknown[]>;
   requires: Record<string, unknown[]>;

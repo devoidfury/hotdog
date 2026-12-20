@@ -219,7 +219,7 @@ export function s2cAssistantMessage(
 
 export function s2cUserMessage(
   sessionId: string,
-  o: { content: string; files?: FileAttachmentView[]; images?: unknown; clientMessageId?: string },
+  o: { content: string; files?: FileAttachmentView[]; images?: unknown; clientMessageId?: string; origin?: string },
 ): Record<string, unknown> {
   const imgs = wireImages(o.images);
   return {
@@ -232,6 +232,13 @@ export function s2cUserMessage(
     // producers send none, so their frames stay byte-identical.
     ...(typeof o.clientMessageId === "string" && o.clientMessageId !== ""
       ? { clientMessageId: o.clientMessageId }
+      : {}),
+    // Non-human provenance (cron fires ride "model", harness notices
+    // "harness"): the client renders attribution from it. Absent = human, so
+    // human frames stay byte-identical -- log entries and Message.source carry
+    // "user" for human input, and that value means the same as absent here.
+    ...(typeof o.origin === "string" && o.origin !== "" && o.origin !== "user"
+      ? { origin: o.origin }
       : {}),
   };
 }
@@ -544,6 +551,7 @@ export function toS2CMessage(
         files: event.files,
         images: event.images,
         clientMessageId: event.clientMessageId,
+        origin: event.origin,
       });
     case OUTPUT_EVENT.ASSISTANT_MESSAGE:
       // No meta: a live event has no log entry behind it yet; the client

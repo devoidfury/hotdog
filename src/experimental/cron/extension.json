@@ -1,0 +1,43 @@
+{
+  "name": "cron",
+  "provides": ["tools", "cli:subcommands"],
+  "services": { "cron": [] },
+  "loadOrder": 10,
+  "description": "Scheduled prompts: a 1s tick spawns a worker session per due task under the resolved profile; hotdog cron list|delete|add and /cron manage them",
+  "cli:flags": [
+    {
+      "long": "--worker-profile",
+      "type": "string",
+      "trailing": true,
+      "description": "Worker profile a `cron add` fire spawns under (default: the cron-default fallback). Namespaced away from the core --profile session flag, and trailing-only: parseArgs consumes it as a flag only in the last pair position, so a prompt may contain the token elsewhere"
+    }
+  ],
+  "cli:subcommands": [
+    {
+      "name": "cron",
+      "description": "Scheduled tasks: 'cron list' | 'cron delete <name>' | 'cron add <name> <expr> <prompt...> [--worker-profile <name>]'",
+      "options": [
+        { "name": "--worker-profile", "type": "string", "description": "Worker profile the fire spawns under (absent = the cron-default fallback)" }
+      ]
+    }
+  ],
+  "configSchema": {
+    "cron": {
+      "type": "object",
+      "properties": {
+        "catchupHours": {
+          "type": "number",
+          "default": 24,
+          "minimum": 1,
+          "maximum": 8760,
+          "description": "How far back a missed slot still pays. A task whose latest slot is older than this is never fired (and a one-shot past it is reported and removed at startup and on slow ticks)."
+        }
+      },
+      "additionalProperties": false,
+      "layers": [
+        { "source": "config", "key": "cron" },
+        { "default": {} }
+      ]
+    }
+  }
+}

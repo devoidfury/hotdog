@@ -132,10 +132,10 @@
 }
 
 /* Sub-session controls: the era stepper beside the id badge. The arrows are
-   .subsession-step, members of the house ghost-glyph standard (the four
-   selector lists at the top of this file); .subsession-count is the group's
-   only local rule, and the whole group is hidden whenever the log holds one
-   era (the markup omits it). */
+   .subsession-step, members of the house ghost-glyph standard (the box
+   itself rides .icon-btn in ghost-glyphs.css); .subsession-count is the
+   group's only local rule, and the whole group is hidden whenever the log
+   holds one era (the markup omits it). */
 .subsession-nav {
     display: inline-flex;
     align-items: center;
@@ -227,7 +227,9 @@
 
 #model-select,
 #reasoning-select,
-#profile-select {
+#profile-select,
+#cron-profile-select,
+#file-view-lang-select {
     /* The combobox trigger: a button now, so it sheds the UA button face
        but keeps the transparent/mono/pointer language of the native selects
        it replaced; left-aligns the value beside the caret. */
@@ -252,7 +254,9 @@
    carries it for free) -- pure CSS adds no text to the accessible name. */
 #model-select::after,
 #reasoning-select::after,
-#profile-select::after {
+#profile-select::after,
+#cron-profile-select::after,
+#file-view-lang-select::after {
     content: "";
     flex: none;
     width: 0;

@@ -34,6 +34,7 @@ import { collectMdLangs, hasFrontmatter, tokenizeMarkdownDoc } from "@utils/synt
 import { kickLangsRerender } from "../syntax-load.ts";
 import { imageInlineMime, type ReadFileResultWire } from "@extensions/websocket/protocol.ts";
 import { IconReload, IconWhitespace } from "../icons.tsx";
+import { Combobox } from "../combobox.tsx";
 import { formatDateTime } from "../sidebar/sessions.tsx";
 import { codeSpans } from "./editor/ws-render.tsx";
 
@@ -527,7 +528,7 @@ export interface FileViewProps {
   onMore: (path: string) => void;
   /** Foot-bar syntax chooser wiring (see FileViewEntry.lang): the app owns
    *  the state, null answers "back to the auto-guess". Absent = no chooser
-   *  rendered -- a select that changes nothing is noise. */
+   *  rendered -- a chooser that changes nothing is noise. */
   onLang?: (path: string, lang: string | null) => void;
   /** Whitespace marks (the shared ws-render decoration -- dots, tab arrows,
    *  trailing highlight). A per-browser VIEW pref owned by the app; absent
@@ -562,6 +563,23 @@ export function fileViewLangChoices(): string[] {
  *  first letter cannot lie about them. */
 export function langLabel(lang: string): string {
   return lang.charAt(0).toUpperCase() + lang.slice(1);
+}
+
+/** The chooser's offered entries: the label the trigger and the listbox show,
+ *  plus the value onLang takes (null = the Auto entry, i.e. no override).
+ *  Auto leads (its selection IS the absence of an override); the
+ *  auto-detected name carries the "(auto)" mark wherever it sits. */
+export function fileViewLangEntries(
+  guessed: string | undefined,
+): Array<{ label: string; value: string | null }> {
+  return [
+    { label: `Auto (${langLabel(guessed ?? "plain text")})`, value: null },
+    { label: `Plain text${guessed === undefined ? " (auto)" : ""}`, value: "plain" },
+    ...fileViewLangChoices().map((l) => ({
+      label: `${langLabel(l)}${l === guessed ? " (auto)" : ""}`,
+      value: l,
+    })),
+  ];
 }
 
 // The viewer rebuilds every loaded row on every app re-render (chat
@@ -693,46 +711,33 @@ export function FileView(p: FileViewProps) {
           at the head. */}
       <div className="file-view-bar">
         {p.onLang && !image ? (
-          // The paint list: a NATIVE select --
-          // the popup, keyboard and the selected-row highlight arrive free
-          // (the composer's #model-select wore this idiom until the
-          // 2026-11-15 combobox migration; this chooser stays native, its
-          // list is short). `selected`
-          // marks the current choice because this runtime has no
-          // controlled-value plumbing: the option attribute is true on a
-          // fresh mount and the diff patches it on a re-render. The Auto
-          // entry leads (its selection IS the absence of an override); the
-          // auto-detected name carries the "(auto)" mark wherever it sits,
-          // and an override in force rides the accent (.is-overridden).
-          <select
+          // The paint list: a searchable combobox (the composer's 2026-11-15
+          // migration idiom -- popup, keyboard and filter arrive with the
+          // component). The wrapper keeps the chooser's box; an override in
+          // force rides .is-overridden, whose accent the ID-level rule in
+          // editor-mode.css paints onto the trigger (the trigger's own ID
+          // rule outranks class descendants).
+          <span
             className={
               override !== undefined && override !== guessed
                 ? "file-view-lang is-overridden"
                 : "file-view-lang"
             }
-            aria-label="Syntax highlighting language"
-            title={
-              override !== undefined && override !== guessed
-                ? `Painted as ${langLabel(override)}; auto-detected ${langLabel(guessed ?? "plain text")} (click to change)`
-                : `Painted as ${langLabel(guessed ?? "plain text")}, auto-detected (click to change)`
-            }
-            onChange={(e: Event) => {
-              const value = (e.currentTarget as unknown as { value: string }).value;
-              p.onLang!(p.path, value === "" ? null : value);
-            }}
           >
-            <option value="" selected={override === undefined}>
-              {`Auto (${langLabel(guessed ?? "plain text")})`}
-            </option>
-            <option value="plain" selected={override === "plain"}>
-              {`Plain text${guessed === undefined ? " (auto)" : ""}`}
-            </option>
-            {fileViewLangChoices().map((l) => (
-              <option key={l} value={l} selected={override === l}>
-                {`${langLabel(l)}${l === guessed ? " (auto)" : ""}`}
-              </option>
-            ))}
-          </select>
+            <Combobox
+              id="file-view-lang-select"
+              label="Syntax highlighting language"
+              value={
+                fileViewLangEntries(guessed).find(
+                  (e) => e.value === (override === undefined ? null : override),
+                )?.label ?? fileViewLangEntries(guessed)[0]!.label
+              }
+              options={fileViewLangEntries(guessed).map((e) => e.label)}
+              onSelect={(label) =>
+                p.onLang!(p.path, fileViewLangEntries(guessed).find((e) => e.label === label)?.value ?? null)
+              }
+            />
+          </span>
         ) : null}
         <span className="file-view-status" role="status">{statusLine}</span>
         {!loading && view?.truncated ? (
@@ -750,7 +755,7 @@ export function FileView(p: FileViewProps) {
           // ws-render decoration; the pref lives with the app/editor seam).
           <button
             type="button"
-            className={`file-reload-btn file-view-ws${p.showWhitespace ? " is-on" : ""}`}
+            className={`icon-btn file-reload-btn file-view-ws${p.showWhitespace ? " is-on" : ""}`}
             title="Toggle visible whitespace"
             aria-label="Toggle visible whitespace"
             aria-pressed={p.showWhitespace ? "true" : "false"}
@@ -761,7 +766,7 @@ export function FileView(p: FileViewProps) {
         ) : null}
         <button
           type="button"
-          className="file-reload-btn file-bar-reload"
+          className="icon-btn file-reload-btn file-bar-reload"
           title="Re-read the file from the top"
           aria-label="Reload"
           onClick={() => p.onReload(p.path)}

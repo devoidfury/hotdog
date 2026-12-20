@@ -124,6 +124,17 @@ export function IconGear(): JsxChild {
   );
 }
 
+/** Clock: the cron panel's header glyph. Stroke, like the other header
+ *  icons -- a ring plus the hour and minute hands at 12 and 3. */
+export function IconClock(): JsxChild {
+  return (
+    <Glyph size={HEADER_ICON_SIZE}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.2V12l3.4 2" />
+    </Glyph>
+  );
+}
+
 /* Shield outline, both halves exact mirrors about x=12 (the stock lucide
    shield's tip lands at 11.67, visibly off-center at chip size). */
 const SHIELD = "M12 3 4.5 6v6c0 5 3.2 8 7.5 9.5 4.3-1.5 7.5-4.5 7.5-9.5V6Z";

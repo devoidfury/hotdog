@@ -9,6 +9,7 @@ export const configFilesHandlers: {
   configSnapshotResult: ServerHandler<"configSnapshotResult">;
   setConfigKeyResult: ServerHandler<"setConfigKeyResult">;
   editConfigListResult: ServerHandler<"editConfigListResult">;
+  cronListed: ServerHandler<"cronListed">;
   listDirResult: ServerHandler<"listDirResult">;
   searchFilesResult: ServerHandler<"searchFilesResult">;
   readFileResult: ServerHandler<"readFileResult">;
@@ -32,6 +33,12 @@ export const configFilesHandlers: {
     // stale ids against its own list sequence. No transcript side
     // effects -- rejections ride the payload's error field, correlated.
     ctx.onEditConfigList?.(data.requestId, data);
+    return;
+  },
+  cronListed(ctx, data) {
+    // The cron panel's post-op list (not session-scoped); the app drops
+    // stale ids. No transcript side effects -- a refusal rides `error`.
+    ctx.onCronListed?.(data.requestId, data);
     return;
   },
   listDirResult(ctx, data) {

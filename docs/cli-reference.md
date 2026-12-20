@@ -58,6 +58,14 @@ hotdog desktop https://host[:port]
                                  # http only for loopback names (the ssh -L tunnel shape). No --allow-insecure
                                  # on purpose: the webui token is bearer over cleartext. Self-signed certs:
                                  # terminal TOFU prompt, or pin HOTDOG_DESKTOP_TRUST=<sha256-fingerprint>
+hotdog cron list               # The workspace's scheduled tasks: name, expression,
+                                 # kind, next fire, last dispatch, last-run status, profile, prompt
+hotdog cron delete <name>      # Remove one task
+hotdog cron add <name> <expr> <prompt...> [--worker-profile <name>]
+                                 # Schedule a recurring task. --worker-profile names the worker
+                                 # profile the fire spawns under; absent = the cron default
+                                 # (a copy of the task-default skeleton). Namespaced away from
+                                 # the core --profile session flag, which parseArgs consumes first
 hotdog workflow validate <f> [--param key=value]...
                                  # Validate a .workflow.yaml graph (errors + warnings, exit code).
                                  # --param values resolve {{params.x}} refs
@@ -187,6 +195,10 @@ instead of silently accepting a payload the schema would reject.
 /regenerate        Regenerate system prompt
 /show-prompt       Show the rendered system prompt with tool definitions (live agent; the `show-prompt` subcommand renders a throwaway agent)
 /reasoning <level> Set reasoning effort (none/minimal/low/medium/high/xhigh/max/unset). The override outranks the active profile's `reasoningEffort` pin and the model's `reasoning_effort`. With no argument it reports the effective effort and the rung supplying it -- `(set with /reasoning)`, `(profile pin)`, or `(from the model)`. `unset` falls back to them, and its reply names what now applies instead of claiming "omitted" under a pin or a model effort
+/cron                List the workspace's scheduled tasks
+/cron delete <name>  Remove one task
+/cron add <name> <expr> <prompt>
+                   Schedule a recurring task; each fire spawns its own worker session
 /fence on|off|status  Runtime exec-fence toggle for THIS session (worker plane)
 ```
 

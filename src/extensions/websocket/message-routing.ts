@@ -44,6 +44,7 @@ import {
   handleFetchImage,
 } from "./handlers-logs.ts";
 import { handleConfigSnapshot, handleConfigKeySet, handleConfigListEdit } from "./handlers-config.ts";
+import { handleCronOps } from "./handlers-cron.ts";
 import { handleWorkspaceStatusRefresh, handleWorkspaceBlobRequest } from "./workspace-status.ts";
 import {
   handleListDir,
@@ -100,6 +101,7 @@ const MESSAGE_HANDLERS: Partial<Record<C2SType, MessageHandler>> = {
   [C2S.SAVE_FILE]: handleSaveFile,
   [C2S.WORKSPACE_STATUS_REFRESH]: handleWorkspaceStatusRefresh,
   [C2S.WORKSPACE_BLOB_REQUEST]: handleWorkspaceBlobRequest,
+  [C2S.CRON_OPS]: handleCronOps,
 };
 
 export async function routeMessage(

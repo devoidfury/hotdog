@@ -131,6 +131,11 @@ export function replayLogSlice(
             files: display.files,
             images: e.images,
             ...(typeof e.clientMessageId === "string" ? { clientMessageId: e.clientMessageId } : {}),
+            // Provenance survives replay: the log entry's origin rides the
+            // frame, so a replayed cron fire still renders as non-human.
+            // s2cUserMessage drops "user" (the log's word for human input),
+            // so a replayed human prompt matches its live frame exactly.
+            ...(typeof e.origin === "string" ? { origin: e.origin } : {}),
           }),
         );
         break;
@@ -234,6 +239,10 @@ export function replaySessionHistory(
               files: display.files,
               images: (msg as { images?: unknown }).images,
               clientMessageId: (msg as { clientMessageId?: string }).clientMessageId,
+              // Same rule as the log-slice path: the Message's provenance
+              // rides the frame, so a cron fire replays as non-human (and
+              // source "user" rides no field, like the live frame).
+              origin: (msg as { source?: string }).source,
             }),
           );
           break;

@@ -74,6 +74,11 @@ export interface LogEntry {
     argsSummary?: string;
   }> | null;
   tool_call_id?: string | null;
+  /** Provenance of the message content (durable logs write it on input/
+   *  prompt entries): "model" for cron fires, "harness" for code-generated
+   *  notices, "user" for human input. The cold render path drops "user"
+   *  exactly like the live wire seam; anything else rides as attribution. */
+  origin?: string;
   /** token_usage records (ctx segment source for the cold-log footer): the
    *  server forwards raw entries, so the same ctxByIndex derivation the
    *  websocket replay runs can run here too. Absent on non-usage entries. */

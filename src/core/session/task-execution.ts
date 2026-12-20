@@ -168,8 +168,10 @@ export class TaskExecution {
     try {
       agent.abortSignal = entry.abortController.signal;
 
-      // Task descriptions are composed by the delegating model / engine.
-      const runResult = await agent.run(prompt, undefined, { source: "model" });
+      // Task descriptions are composed by the delegating model / engine, or
+      // (cron fires) ride the task's own origin: the worker's first
+      // user_message event carries it as `origin`.
+      const runResult = await agent.run(prompt, undefined, { source: entry.promptSource });
 
       if (runResult?.type === "completion") {
         turn = { status: "completed", result: runResult.content };

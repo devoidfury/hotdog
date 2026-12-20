@@ -1,6 +1,7 @@
 // The workspace-status push relay over the REAL WS stack: the authOk frame
 // byte-equals the pre-feature serialization in BOTH postures (no capability
-// rides the handshake anymore -- DATA ARRIVAL is the capability), the
+// rides THIS seam -- DATA ARRIVAL is the capability; cron is the one seam that
+// does ride authOk, pinned in websocket-cron.test.ts), the
 // snapshot lands once per socket right after its auth gate opens (upgrade
 // token or AUTH message), generation changes broadcast gated on the
 // authenticated connection count (zero sockets pay zero snapshot builds),
@@ -136,7 +137,10 @@ const frames = (ws: { messages: string[] }): Array<Record<string, unknown>> =>
 const frameOf = (ws: { messages: string[] }, type: string) =>
   frames(ws).find((f) => f.type === type) ?? null;
 
-describe("authOk stays byte-identical in BOTH postures (no capability rides it)", () => {
+// Byte-identity holds for the workspace-status seam: this harness registers
+// no cron service, and cron is the one seam that adds a capability flag to
+// authOk (pinned in websocket-cron.test.ts).
+describe("authOk stays byte-identical in BOTH postures (no capability rides the workspace-status seam)", () => {
   it("no provider registered: the frame byte-equals the provider-less serialization", async () => {
     const h = harness();
     const ws = createWsMockWs();

@@ -30,6 +30,7 @@ import type {
   ConfigSnapshotResultWire,
   SetConfigKeyResultWire,
   EditConfigListResultWire,
+  CronListedWire,
   ListDirResultWire,
   SearchFilesResultWire,
   ReadFileResultWire,
@@ -128,6 +129,7 @@ export interface ServerHandlerContext {
   onConfigSnapshot?: (requestId: number | undefined, snapshot: ConfigSnapshotResultWire) => void;
   onSetConfigKey?: (requestId: number | undefined, result: SetConfigKeyResultWire) => void;
   onEditConfigList?: (requestId: number | undefined, result: EditConfigListResultWire) => void;
+  onCronListed?: (requestId: number | undefined, result: CronListedWire) => void;
   onListDir?: (requestId: number | undefined, result: ListDirResultWire) => void;
   onSearchFiles?: (requestId: number | undefined, result: SearchFilesResultWire) => void;
   onReadFile?: (requestId: number | undefined, result: ReadFileResultWire) => void;

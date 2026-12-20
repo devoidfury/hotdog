@@ -15,6 +15,7 @@ import {
   moreFileView,
   applyReadFile,
   setFileViewLang,
+  fileViewLangEntries,
   fileViewImageFailed,
   fileViewImageInfo,
   formatBytes,
@@ -476,26 +477,23 @@ describe("viewer rendering", () => {
     // PATH ends .sh -- shell is the honest guess, and the tokens prove it.
     const auto = renderView({ view: { status: "ready", lines: ["echo one"], truncated: false }, onLang: () => {} });
     expect(text(auto.querySelector(".file-line .tk-command")!)).toBe("echo");
-    const sel = auto.querySelector(".file-view-lang")!;
-    expect(sel.getAttribute("aria-label")).toBe("Syntax highlighting language");
-    const opts = Array.from(sel.querySelectorAll("option"));
-    const marked = opts.filter((o) => o.hasAttribute("selected"));
-    expect(marked).toHaveLength(1);
-    expect(marked[0]!.getAttribute("value")).toBe(""); // AUTO: the selection IS the no-override state
-    expect(text(marked[0]!)).toContain("Auto (Shell)");
-    expect(text(opts.find((o) => o.getAttribute("value") === "shell")!)).toContain("(auto)");
-    expect(opts.some((o) => o.getAttribute("value") === "plain" && text(o).includes("Plain text"))).toBe(true);
+    const trigger = auto.querySelector("#file-view-lang-select")!;
+    expect(trigger.getAttribute("aria-label")).toBe("Syntax highlighting language");
+    // The trigger shows the current choice: the Auto entry leads (its
+    // selection IS the no-override state), and the offered list marks the
+    // guess and carries Plain.
+    expect(trigger.textContent).toContain("Auto (Shell)");
+    const entries = fileViewLangEntries("shell");
+    expect(entries[0]!.value).toBeNull();
+    expect(entries.find((e) => e.value === "shell")!.label).toContain("(auto)");
+    expect(entries.some((e) => e.value === "plain" && e.label.includes("Plain text"))).toBe(true);
 
-    // Forced plain: the runs vanish, the plain option is chosen, the
-    // override reads at a glance (accent class).
+    // Forced plain: the runs vanish, the trigger names the override, the
+    // wrapper rides the accent face.
     const plain = renderView({ view: { status: "ready", lines: ["echo one"], truncated: false, lang: "plain" }, onLang: () => {} });
     expect(plain.querySelector(".file-line .tk-command")).toBeNull();
     expect(plain.querySelector(".file-view-lang")!.classList.contains("is-overridden")).toBe(true);
-    const plainMarked = Array.from(plain.querySelector(".file-view-lang")!.querySelectorAll("option")).filter((o) =>
-      o.hasAttribute("selected"),
-    );
-    expect(plainMarked).toHaveLength(1);
-    expect(plainMarked[0]!.getAttribute("value")).toBe("plain");
+    expect(plain.querySelector("#file-view-lang-select")!.textContent).toContain("Plain text");
 
     // A chosen lang paints a file the guess would leave plain...
     const chosen = renderView({
@@ -510,23 +508,11 @@ describe("viewer rendering", () => {
     expect(same.querySelector(".file-view-lang")!.classList.contains("is-overridden")).toBe(false);
   });
 
-  it("chooser changes: the selection maps to the app, the empty value hands back the auto-guess", () => {
-    const asked: [string, string | null][] = [];
-    const root = renderView({
-      view: { status: "ready", lines: ["a"], truncated: false },
-      onLang: (p, lang) => {
-        asked.push([p, lang]);
-      },
-    });
-    const sel = root.querySelector(".file-view-lang")!;
-    (sel as unknown as { value: string }).value = "python";
-    sel.dispatchEvent({ type: "change", currentTarget: sel } as unknown as Event);
-    (sel as unknown as { value: string }).value = "";
-    sel.dispatchEvent({ type: "change", currentTarget: sel } as unknown as Event);
-    expect(asked).toEqual([
-      [PATH, "python"],
-      [PATH, null],
-    ]);
+  it("chooser entries map the labels back to the app's values: named lang, Auto's null", () => {
+    const entries = fileViewLangEntries("shell");
+    expect(entries.find((e) => e.label === "Python")!.value).toBe("python");
+    expect(entries.find((e) => e.label.startsWith("Auto"))!.value).toBeNull();
+    expect(fileViewLangEntries("shell").find((e) => e.value === "plain")!.label).toBe("Plain text");
   });
 
   it("no wiring, no select: the foot keeps status, pager and reload alone", () => {

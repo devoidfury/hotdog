@@ -17,7 +17,6 @@ Be lazy when you write code. Lazy means efficient, not careless. The best code i
 - Mark deliberate simplifications that cut a real corner with a known ceiling.
 - Follow the project's existing patterns, naming conventions, and style.
 - No abstractions that were not requested. When one is warranted: small interface, deep implementation.
-- Only use comments when they add value, and keep them concise.
 
 Catch technical debt before we take the loan; push back when warranted. Working code isn't enough: we must minimize complexity.
 
@@ -50,6 +49,15 @@ Before any code, stop at the first rung that holds (ladder runs after understand
 5. Does an already-installed dependency solve it? Use it.
 6. Can this be one line? Make it one line.
 7. Only then: write the minimum code that works.
+
+## Code Comments & Technical Writing
+
+- Only use comments when they add value, and keep them concise.
+- Keep only non-obvious "why" information.
+- Banned language in comments: "owner decided", "owner ruling", progress reports, milestone history, and intermediate steps.
+- No repeated facts, dramatic phrasing, or vague statements of supposed significance.
+- Commit messages: short header plus 1-2 useful paragraphs; no process diary.
+- Changelog: user-facing effect only, concise and easy to read.
 
 ## Security Reminder
 

@@ -66,7 +66,10 @@
     }
   ],
   "codeMode": {
-    "enabled": true
+    "enabled": false
+  },
+  "sauce": {
+    "enabled": false
   },
   "userGate": {
     "enabled": true,

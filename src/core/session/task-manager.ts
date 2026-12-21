@@ -677,6 +677,7 @@ export class TaskManager {
       profile: profileName,
       parked,
       runDir: options.runDir,
+      ...(options.spawnOrigin ? { spawnOrigin: options.spawnOrigin } : {}),
     });
 
     // Task agents are silent to the UI; only onTaskComplete matters -- unless an
@@ -720,6 +721,10 @@ export class TaskManager {
       // spawns never set it -- the absence IS the discriminator (same
       // posture as SpawnTaskOptions.runDir's TaskInfo ride).
       ...(options.runDir ? { workflowRunDir: options.runDir } : {}),
+      // Cron fires (and any future labeled spawn) carry the origin label:
+      // the session-log extension writes it as a durable session_marker row
+      // at session start. Absent for every unlabeled spawn.
+      ...(options.spawnOrigin ? { spawnOrigin: options.spawnOrigin } : {}),
     };
 
     // Fill the reserved entry with the resolved profile / placement fields.
@@ -962,6 +967,10 @@ export class TaskManager {
       // parentModel chain are not in the sidecar, so a resumed task places
       // like a fresh delegation instead: a known, unstated difference.
       ...(lineage?.profile ? { profile: lineage.profile } : {}),
+      // The recorded spawn origin rides too: the resumed worker's own log
+      // gets its session_marker row (a record predating the field resumes
+      // untagged, like any unlabeled spawn).
+      ...(lineage?.spawnOrigin ? { spawnOrigin: lineage.spawnOrigin } : {}),
     });
     return outcome("resumed");
   }

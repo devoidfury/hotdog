@@ -12,14 +12,16 @@ import { TaskManager } from "@core/session/task-manager.ts";
 import { SessionManager } from "@core/session/index.ts";
 import { createWsServer } from "@extensions/websocket/server.ts";
 import { PlanStatusTool, TaskStatusTool } from "@extensions/subagents/subagents.ts";
-import { createHooks } from "@core/hooks.ts";
+import { createHooks, HOOKS } from "@core/hooks.ts";
+import type { OutputEvent } from "@core/context/output.ts";
+import { create as createSessionLog } from "@extensions/session-log/index.ts";
 import { createToolRegistry } from "@core/extensions/tool-registry.ts";
 import { createServiceRegistry } from "@core/extensions/service-registry.ts";
 import { ConfigRegistry } from "@core/extensions/config.ts";
 import { createSubcommandRegistry } from "@core/extensions/registries.ts";
 import { createCompletionService } from "@core/completion.ts";
 import { ExtensionLoader } from "@core/extensions/extensions.ts";
-import { MockLLMClient } from "../helpers.ts";
+import { MockLLMClient, createFixture, createMockCore } from "../helpers.ts";
 import { createWsMockCore } from "../mocks/websocket.ts";
 import type { AgentLike } from "@core/session/index.ts";
 
@@ -67,6 +69,8 @@ function seedOrphan(opts: {
   agentSessionId?: string;
   /** The recorded worker profile (rides the spawn line when set). */
   profile?: string;
+  /** The spawn-origin label (rides the spawn line when set). */
+  spawnOrigin?: Record<string, unknown>;
 }): void {
   const lines: Array<Record<string, unknown>> = [
     {
@@ -76,6 +80,7 @@ function seedOrphan(opts: {
       desc: `${BRIEF.slice(0, 139)}…`,
       session: opts.managerSession,
       ...(opts.profile ? { profile: opts.profile } : {}),
+      ...(opts.spawnOrigin ? { spawn_origin: opts.spawnOrigin } : {}),
       pid: deadPid(),
       host: hostname(),
     },
@@ -232,6 +237,65 @@ describe("resumeOrphaned: full-brief recovery", () => {
     expect((await manager.resumeOrphaned("tp")).status).toBe("resumed");
     await settle(() => manager.taskStatus("tp") === "completed", "tp completion");
     expect(seen[0]).toEqual(parts);
+  });
+
+  it("carries the recorded spawn origin through to the resumed worker", async () => {
+    writeFileSync(SIDECAR, "");
+    const label = { kind: "cron", task: "nightly", slotMs: 123, stamp: "2026-12-20 09:00" };
+    seedOrphan({ taskId: "t-origin", managerSession: "s-mgr", agentSessionId: "w-origin", spawnOrigin: label });
+    seedWorkerLog("w-origin", BRIEF);
+    // Capture the config the resumed worker is built with: the label must
+    // ride it so the worker's own log stamps its session_marker row.
+    const configs: Array<Record<string, unknown>> = [];
+    // The real chain past the config bag: a real Agent (built with the
+    // captured config) dispatches its first context message over a real
+    // hook bus carrying the session-log extension, whose handler turns
+    // config.spawnOrigin into the durable session_marker row. Asserting the
+    // LOG (not just the config) closes the fix-5 coverage gap: the factory
+    // overlay, agent.config, and the marker writer all have to work.
+    const hooks = createHooks();
+    const logExt = (await createSessionLog(createMockCore() as any)) as any;
+    hooks.on(HOOKS.CONTEXT_MESSAGE, logExt.hooks[HOOKS.CONTEXT_MESSAGE]);
+    const workerSids: string[] = [];
+    const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
+      buildAgent: async (config) => {
+        configs.push(config as Record<string, unknown>);
+        const workerSid = `w-origin-log-${Date.now()}`;
+        workerSids.push(workerSid);
+        const { agent } = createFixture({
+          hooks,
+          sessionId: workerSid,
+          config: config as Record<string, unknown>,
+          sink: (config as { sink?: { emit: (event: OutputEvent) => void } }).sink ?? null,
+        });
+        return agent;
+      },
+      modelRegistry: {},
+      config: {},
+      maxIterations: 3,
+      taskProfile: "default",
+      spawnLogPath: SIDECAR,
+      spawnLogPidAlive: () => false,
+      sessionManager: { getAgent: () => undefined, getBus: () => undefined },
+    });
+
+    expect((await manager.resumeOrphaned("t-origin")).status).toBe("resumed");
+    await settle(() => manager.taskStatus("t-origin") === "completed", "t-origin completion");
+    expect(configs).toHaveLength(1);
+    expect(configs[0]!.spawnOrigin).toEqual(label);
+
+    // The resumed worker's own log carries the marker row.
+    const workerLog = readFileSync(join(SESSIONS, `${workerSids[0]}.jsonl`), "utf8");
+    const marker = workerLog
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as Record<string, unknown>)
+      .find((e) => e.source === "session_marker");
+    expect(marker).toBeDefined();
+    expect(marker!.origin_kind).toBe("cron");
+    expect(marker!.task).toBe("nightly");
+    expect(marker!.slot).toBe("2026-12-20 09:00");
+    expect(marker!.session_id).toBe(workerSids[0]);
   });
 
   it("refuses to re-dispatch a task that already reached a terminal state", async () => {

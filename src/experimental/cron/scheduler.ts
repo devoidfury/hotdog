@@ -15,6 +15,7 @@
 
 import { parseCron, latestSlotAtOrBefore, nextSlotAfter } from "./cron.ts";
 import { dueSlot } from "./debt.ts";
+import { oneLine } from "./surfaces.ts";
 import {
   CronStore,
   MAX_EXPR_CHARS,
@@ -283,7 +284,16 @@ export class CronService {
       if (task.recurring) continue;
       const spec = parseCron(task.expr);
       if (!spec) continue;
-      const first = nextSlotAfter(spec, task.createdAt);
+      if (task.lastDispatch !== null) {
+        // A spent one-shot owes nothing: expire from the slot it consumed,
+        // not from later slots that happen to match the expression.
+        if (task.lastDispatch >= now - Math.max(0, this.#catchupMs)) continue;
+        missed.push(task);
+        continue;
+      }
+      // nextSlotAfter is strict; back up 1ms so creation exactly on a slot
+      // includes that slot, matching dueSlot's >= createdAt anchor.
+      const first = nextSlotAfter(spec, task.createdAt - 1);
       if (first !== null && first > now) continue; // future: the tick will fire it
       const slot = latestSlotAtOrBefore(spec, now, this.#catchupMs);
       if (slot !== null) continue; // still payable: the tick will fire it
@@ -299,10 +309,22 @@ export class CronService {
         throw e;
       }
       for (const task of missed) {
+        // Branch on the completion record, not just the dispatch: a healthy
+        // one-shot records lastRun and must not be reported as never
+        // finished. The record's ok decides done vs failed: a FAILED fire
+        // retires its row with it, and the notice is the only human line
+        // left once the store row is gone. expr is neutralized --
+        // whitespace-y control characters survive parseCron and would break
+        // the log line.
+        const expr = oneLine(task.expr);
         this.#notice(
           task.lastDispatch === null
-            ? `Missed one-shot '${task.id}' (${task.expr}): never fired, removed.`
-            : `One-shot '${task.id}' (${task.expr}): fired, completion never recorded, removed.`,
+            ? `Missed one-shot '${task.id}' (${expr}): never fired, removed.`
+            : task.lastRun
+              ? task.lastRun.ok
+                ? `One-shot '${task.id}' (${expr}): done, removed.`
+                : `One-shot '${task.id}' (${expr}): last run failed, removed.`
+              : `One-shot '${task.id}' (${expr}): fired, completion never recorded, removed.`,
         );
       }
     }

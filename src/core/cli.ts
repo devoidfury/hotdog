@@ -13,8 +13,12 @@ export interface FlagEntry {
   hasValue: boolean;
   structural?: boolean;
   isSubcommand?: boolean;
-  /** See CliFlagDef.trailing: consume only as a trailing `<flag> <value>` pair. */
+  /** Trailing-only: consumed from the tail of argv, as a trailing boolean or
+   *  a trailing `<flag> <value>` pair (see the pre-pass in parseArgs). */
   trailing?: boolean;
+  /** Subcommands that declare this trailing flag; a trailing flag is consumed
+   *  only for those, and is UnknownFlag for any other subcommand. */
+  subcommands?: string[];
   description?: string;
   parse?: (value: string) => unknown;
 }
@@ -57,9 +61,25 @@ const flagSuggestKey = (name: string): string =>
   name.replace(/^-+/, "").toLowerCase().replace(/[-_]/g, "");
 
 /** Suggestions from registered long flags for an unknown one. */
-function suggestFlags(arg: string, flagMap: Map<string, FlagEntry>): string[] {
-  const names = Array.from(flagMap.keys()).filter((k) => k.startsWith("--"));
+function suggestFlags(
+  arg: string,
+  flagMap: Map<string, FlagEntry>,
+  subcommand: string | null = null,
+): string[] {
+  const names = Array.from(flagMap.keys()).filter((k) => {
+    if (!k.startsWith("--")) return false;
+    const def = flagMap.get(k);
+    return def !== undefined && (!def.trailing || trailingOwnedBy(def, subcommand));
+  });
   return suggestCandidates(arg, names, { normalize: flagSuggestKey });
+}
+
+/** A trailing flag is consumed only by the subcommands that declare it; for
+ *  any other subcommand the token is not a known flag (UnknownFlag), so a
+ *  neighboring subcommand never silently swallows it. Absent subcommands =
+ *  global (any command may use it). */
+function trailingOwnedBy(def: FlagEntry, subcommand: string | null): boolean {
+  return !def.subcommands || def.subcommands.includes(subcommand ?? "");
 }
 
 export function parseArgs(
@@ -122,6 +142,87 @@ export function parseArgs(
     }
   }
 
+  const rejectUnownedTrailingFlag = (arg: string, subcommand: string | null): void => {
+    const def = flagMap.get(arg);
+    if (def?.trailing && !trailingOwnedBy(def, subcommand)) {
+      throw CliError.UnknownFlag(arg, suggestFlags(arg, flagMap, subcommand));
+    }
+  };
+
+  // Trailing-only flags (cron's --once, --worker-profile) are consumed from
+  // the END of argv, never from inside it: trailing booleans first, then one
+  // trailing `<flag> <value>` pair, repeated so a boolean and a pair combine
+  // in either order. Everything before the region is positional text, so a
+  // prompt may legitimately contain the token anywhere but the tail.
+  //
+  // Recognized NON-trailing (global) flags do not end the region: the scan
+  // steps over a global boolean, or over a global value flag together with
+  // the one token after it, and keeps lifting. Decision, per the M1 review:
+  // CONSUME wherever the tail stays pure flag syntax -- `p --once --json` is
+  // one-shot + JSON, never a recurring task whose prompt ate "--once". A
+  // token is only ever lifted as a flag when it names a recognized flag; the
+  // first unexplained word ends the region (mid-prompt `--once` untouched),
+  // and a value flag left without its value reports MissingValue instead of
+  // silently swallowing the trailing flag. For a subcommand that does not
+  // own the trailing flag, a lifted token is the usual UnknownFlag error --
+  // error, never a silent fold.
+  let tail = args.length;
+  let leftmostLift = args.length;
+  let sawValuePair = false;
+  let danglingValueIndex = -1;
+  for (;;) {
+    while (tail > 0) {
+      const last = args[tail - 1];
+      const def = last !== undefined ? flagMap.get(last) : undefined;
+      if (def?.trailing && !def.hasValue) {
+        tail--;
+        leftmostLift = tail;
+        continue;
+      }
+      break;
+    }
+    if (tail >= 2) {
+      const def = flagMap.get(args[tail - 2]!);
+      if (def?.trailing && def.hasValue) {
+        tail -= 2;
+        leftmostLift = tail;
+        sawValuePair = true;
+        continue;
+      }
+    }
+    if (tail > 0) {
+      const over = flagMap.get(args[tail - 1]!);
+      if (over && !over.trailing && !over.hasValue) {
+        tail--;
+        continue;
+      }
+    }
+    if (tail >= 2 && !flagMap.has(args[tail - 1]!)) {
+      const over = flagMap.get(args[tail - 2]!);
+      if (over && !over.trailing && over.hasValue) {
+        tail -= 2;
+        continue;
+      }
+    }
+    break;
+  }
+  // Steps over global flags alone create no region: without at least one
+  // lifted trailing flag, tail stays at the end and everything before it is
+  // positional exactly as before.
+  tail = leftmostLift;
+  // If the suffix contains only booleans, a value flag immediately before it
+  // has no value and must remain in the flag region so the main loop reports
+  // MissingValue. If a pair was lifted, the token before the suffix is
+  // positional prompt text instead.
+  if (!sawValuePair && tail > 0) {
+    const index = tail - 1;
+    const def = flagMap.get(args[index]!);
+    if (def?.trailing && def.hasValue) {
+      danglingValueIndex = index;
+      tail--;
+    }
+  }
+
   let i = 0;
   while (i < args.length) {
     const arg = args[i];
@@ -129,13 +230,37 @@ export function parseArgs(
     const flagDef = flagMap.get(arg);
 
     if (flagDef) {
-      // Trailing-only flags (cron's --worker-profile): consumed as a flag ONLY
-      // in the last `<flag> <value>` pair position; anywhere else the token is
-      // positional text, so a prompt may legitimately contain it.
-      if (flagDef.trailing && i < args.length - 2) {
+      // Before a subcommand exists, a scoped trailing flag is not positional
+      // text: reject it instead of appending it to options.args. Once a prompt
+      // has started, keep flag-like tokens outside the trailing region intact.
+      if (!options.subcommand) rejectUnownedTrailingFlag(arg, options.subcommand);
+      // Trailing-only flags: consumed as a flag ONLY inside the trailing
+      // region above; anywhere else the token is positional text.
+      if (flagDef.trailing && i < tail) {
         options.args.push(arg);
         i++;
         continue;
+      }
+      // A trailing flag belongs only to the subcommands that declare it; for
+      // any other subcommand it is not a known flag, so it throws UnknownFlag
+      // exactly as it did before trailing flags existed (no silent loss).
+      if (flagDef.trailing && !trailingOwnedBy(flagDef, options.subcommand)) {
+        throw CliError.UnknownFlag(arg, suggestFlags(arg, flagMap, options.subcommand));
+      }
+      if (i === danglingValueIndex) {
+        throw CliError.MissingValue(arg);
+      }
+      // A value flag must not consume a scoped trailing flag as its value
+      // before the subcommand has been selected (notably --prompt --once).
+      if (flagDef.hasValue && !options.subcommand && i + 1 < args.length) {
+        rejectUnownedTrailingFlag(args[i + 1]!, options.subcommand);
+      }
+      // Do not let an earlier value flag steal a token lifted into the
+      // trailing region; its own value is missing instead. The crossing test
+      // is positional: a value flag the scan walked over (it sits INSIDE the
+      // region, with its own value token beside it) is not a thief.
+      if (flagDef.hasValue && !flagDef.trailing && i < tail && i + 1 >= tail) {
+        throw CliError.MissingValue(arg);
       }
       if (flagDef.isSubcommand) {
         // A flag declared with "isSubcommand" in extension.json also selects
@@ -194,7 +319,7 @@ export function parseArgs(
     if (arg.startsWith("-")) {
       // Fatal, not a warning: a dropped flag means the run proceeds with
       // wrong config and the user never connects the two.
-      throw CliError.UnknownFlag(arg, suggestFlags(arg, flagMap));
+      throw CliError.UnknownFlag(arg, suggestFlags(arg, flagMap, options.subcommand));
     }
 
     if (!options.subcommand) {

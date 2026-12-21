@@ -150,6 +150,7 @@ export const logsHandlers: {
           ? data.oldestIndex
           : data.oldestIndex + (typeof data.epochToken === "number" ? data.epochToken : 0)
         : undefined;
+    ctx.messageList?.setRenderSession?.(data.logId);
     ctx.onLogViewed?.(data.logId, data.entries, fullLogBase);
     // Chip seed (run-state.ts): the viewed log's tail attests its last turn's
     // commit -- a v2 log's clean commit IS a turn_end record carrying status
@@ -229,7 +230,10 @@ export const logsHandlers: {
           ? data.oldestIndex
           : data.oldestIndex + (typeof data.epochToken === "number" ? data.epochToken : held.epochToken ?? 0)
         : undefined;
-    if (data.entries.length > 0) ctx.messageList?.renderOlderEntries(data.entries, base);
+    if (data.entries.length > 0) {
+      ctx.messageList?.setRenderSession?.(held.id);
+      ctx.messageList?.renderOlderEntries(data.entries, base, held.id);
+    }
     ctx.historyWindow =
       data.hasOlder === true && typeof data.oldestIndex === "number"
         ? {

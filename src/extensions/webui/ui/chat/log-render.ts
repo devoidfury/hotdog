@@ -51,9 +51,13 @@ function dbgTree(label: string, tree: MdDocument): void {
 // `content` may be raw content parts (harness messages); flatten via wrapperContentText().
 export interface LogEntry {
   source: string;
+  /** Owning session, present on durable rows and used to reject foreign markers. */
+  session_id?: string;
   /** Entry timestamp (ISO). Legacy entries may lack it -- then no footer. */
   ts?: string;
   content: string | Array<Record<string, unknown>>;
+  /** Full-log position when a page is non-contiguous (leading spawn marker). */
+  entryIndex?: number;
   images?: UiImage[];
   reasoning_content?: string | null;
   /** llm records store the provider wire object ({function:{name,
@@ -79,6 +83,12 @@ export interface LogEntry {
    *  notices, "user" for human input. The cold render path drops "user"
    *  exactly like the live wire seam; anything else rides as attribution. */
   origin?: string;
+  /** session_marker records (spawn-origin banner): kind, task name, fire
+   *  slot ms, and the preformatted stamp. Absent on every other entry. */
+  origin_kind?: string;
+  task?: string;
+  slot_ms?: number;
+  slot?: string;
   /** token_usage records (ctx segment source for the cold-log footer): the
    *  server forwards raw entries, so the same ctxByIndex derivation the
    *  websocket replay runs can run here too. Absent on non-usage entries. */
@@ -188,15 +198,14 @@ export function childCount(container: HTMLElement): number {
   return kids ? kids.length : 0;
 }
 
-/** Stamp the FIRST row entry `i` produced with its FULL-LOG index, so a
- *  deep link can land on it (revealEntryIndex). An entry that renders
- *  nothing (bookkeeping) stamps nothing: the next stamped row is simply the
- *  next one down, and the walk above it still resolves. */
-export function stampEntryRow(container: HTMLElement, from: number, entryIndex: number): void {
+/** Stamp an entry's first row with its FULL-LOG index. Non-contiguous
+ *  marker pages pass `all` so lazy history can move a whole entry as one
+ *  ordered group; ordinary replay keeps the footer unstamped. */
+export function stampEntryRow(container: HTMLElement, from: number, entryIndex: number, all = false): void {
   const kids = (container as unknown as { children?: ArrayLike<HTMLElement> }).children;
   if (!kids) return;
   for (let i = from; i < kids.length; i++) {
     kids[i]!.dataset.entryIndex = String(entryIndex);
-    return;
+    if (!all) return;
   }
 }

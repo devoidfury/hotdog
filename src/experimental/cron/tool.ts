@@ -12,7 +12,7 @@ import type { ToolMetadata } from "@core/extensions/tool-registry.ts";
 import type { ToolContext } from "@core/extensions/types.ts";
 import { formatError } from "@core/error.ts";
 import { formatSlot, parseCron } from "./cron.ts";
-import { renderList, renderTask } from "./surfaces.ts";
+import { oneLine, renderList, renderTask } from "./surfaces.ts";
 import type { CronService } from "./scheduler.ts";
 
 export const CRON_ACTIONS = ["schedule", "list", "get", "delete", "rename", "run"] as const;
@@ -101,7 +101,7 @@ export class CronTool {
     const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
     if (!expr) return Promise.resolve(ToolResult.err("'schedule' is required for action=schedule"));
     if (!parseCron(expr)) {
-      return Promise.resolve(ToolResult.err(`'${expr}' is not a valid 5-field cron expression or @shortcut`));
+      return Promise.resolve(ToolResult.err(`'${oneLine(expr)}' is not a valid 5-field cron expression or @shortcut`));
     }
     if (!prompt) return Promise.resolve(ToolResult.err("'prompt' is required for action=schedule"));
     const profile = typeof args.profile === "string" && args.profile.trim() !== "" ? args.profile.trim() : undefined;
@@ -120,11 +120,11 @@ export class CronTool {
       })
       .then((t) =>
         ToolResult.ok(
-          `Scheduled '${t.id}' (${recurring ? "recurring" : "one-shot"}) at ${expr}; ` +
+          `Scheduled '${t.id}' (${recurring ? "recurring" : "one-shot"}) at ${oneLine(expr)}; ` +
             `next fire ${formatSlot(this.#service.nextFire(t))}.`,
         ),
       )
-      .catch((e: unknown) => ToolResult.err(formatError(e)));
+      .catch((e: unknown) => ToolResult.err(oneLine(formatError(e))));
   }
 
   async #get(args: Record<string, unknown>): Promise<ToolResult> {

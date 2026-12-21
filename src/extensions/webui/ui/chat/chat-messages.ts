@@ -204,6 +204,8 @@ interface SearchResultsMessage {
 
 export interface LogEntry {
   source: string;
+  session_id?: string;
+  entryIndex?: number;
   /** Entry timestamp (ISO) as stored in the log; legacy entries may lack it. */
   ts?: string;
   content: string;
@@ -224,6 +226,10 @@ export interface LogEntry {
    *  notices, "user" for human input. The cold render path drops "user"
    *  exactly like the live wire seam; anything else rides as attribution. */
   origin?: string;
+  origin_kind?: string;
+  task?: string;
+  slot_ms?: number;
+  slot?: string;
 }
 
 interface LogViewedMessage {
@@ -588,7 +594,12 @@ interface SessionStateMessage {
 
 interface SystemMessage {
   type: "systemMessage";
+  sessionId?: string;
   content?: string;
+  files?: Array<{ path: string; content: string }>;
+  spawnOrigin?: boolean;
+  spawnOriginKey?: string;
+  entryIndex?: number;
 }
 
 interface ProfilesMessage {

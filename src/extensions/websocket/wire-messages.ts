@@ -176,6 +176,24 @@ export function s2cContent(
   return { type, sessionId, content };
 }
 
+/** Spawn-origin notices carry an explicit wire tag and a stable identity so
+ *  a live notice and the attach replay can be idempotent at the client. */
+export function s2cSpawnOriginMessage(
+  sessionId: string,
+  content: string,
+  key?: string,
+  entryIndex?: number,
+): Record<string, unknown> {
+  return {
+    ...s2cContent(S2C.SYSTEM_MESSAGE, sessionId, content),
+    spawnOrigin: true,
+    ...(key !== undefined && key !== "" ? { spawnOriginKey: key } : {}),
+    ...(typeof entryIndex === "number" && Number.isSafeInteger(entryIndex) && entryIndex >= 0
+      ? { entryIndex }
+      : {}),
+  };
+}
+
 /**
  * Assistant message frame. `meta` carries the webui footer data only the
  * log attests: completion ts (the entry timestamp, epoch ms), the duration
@@ -605,8 +623,16 @@ export function toS2CMessage(
       };
     case OUTPUT_EVENT.QUESTION:
       return { type: S2C.QUESTION, sessionId, questions: event.questions };
-    case OUTPUT_EVENT.SYSTEM_MESSAGE:
-      return s2cContent(S2C.SYSTEM_MESSAGE, sessionId, event.content);
+    case OUTPUT_EVENT.SYSTEM_MESSAGE: {
+      const marker = event as unknown as Record<string, unknown>;
+      if (marker.spawnOrigin !== true) return s2cContent(S2C.SYSTEM_MESSAGE, sessionId, event.content);
+      return s2cSpawnOriginMessage(
+        sessionId,
+        event.content,
+        typeof marker.spawnOriginKey === "string" ? marker.spawnOriginKey : undefined,
+        typeof marker.entryIndex === "number" ? marker.entryIndex : undefined,
+      );
+    }
     case OUTPUT_EVENT.STREAM_RESET:
       // Payload-free: { type, sessionId } is the whole instruction.
       return { type: S2C.STREAM_RESET, sessionId };

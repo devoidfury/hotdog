@@ -82,6 +82,41 @@ describe("C2S cronOps", () => {
     expect((await reply(ws, 3)).tasks).toEqual([]);
   });
 
+  it("an add with recurring false lands as a one-shot in the store", async () => {
+    const service = await makeService();
+    const ws = await open(service);
+
+    wsServer!.onMessage(
+      ws,
+      JSON.stringify({ type: C2S.CRON_OPS, op: "add", requestId: 1, name: "once", expr: "@daily", prompt: "p", recurring: false }),
+    );
+    const added = await reply(ws, 1);
+    expect(added.error).toBeUndefined();
+    expect(added.tasks[0]).toMatchObject({ id: "once", recurring: false });
+    expect(service.get("once")?.recurring).toBe(false);
+
+    // Absent recurring still defaults to recurring.
+    wsServer!.onMessage(
+      ws,
+      JSON.stringify({ type: C2S.CRON_OPS, op: "add", requestId: 2, name: "rep", expr: "@daily", prompt: "p" }),
+    );
+    expect((await reply(ws, 2)).tasks[1]).toMatchObject({ id: "rep", recurring: true });
+  });
+
+  it("rejects a non-boolean recurring value instead of making the task recurring", async () => {
+    const service = await makeService();
+    const ws = await open(service);
+
+    wsServer!.onMessage(
+      ws,
+      JSON.stringify({ type: C2S.CRON_OPS, op: "add", requestId: 1, name: "bad", expr: "@daily", prompt: "p", recurring: "false" }),
+    );
+    const added = await reply(ws, 1);
+    expect(added.error).toBe("The recurring field must be a boolean.");
+    expect(added.tasks).toEqual([]);
+    expect(service.get("bad")).toBeNull();
+  });
+
   it("refuses an incomplete add, an unknown name and an unknown op, each with the unchanged list", async () => {
     const service = await makeService();
     const ws = await open(service);

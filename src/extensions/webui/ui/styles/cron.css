@@ -34,11 +34,13 @@
 
 .cron-add {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
     padding: 0 14px;
 }
 
-.cron-add input {
+.cron-add input,
+.cron-add textarea {
     flex: 1;
     min-width: 0;
     background: var(--bg-surface-1);
@@ -48,6 +50,85 @@
     padding: 3px 6px;
     font-family: var(--font-mono);
     font-size: 0.85rem;
+}
+
+/* The prompt is the whole point of the form: it takes its own full line at
+   three rows minimum and stays resizable, so a long prompt is readable and
+   editable before it becomes a durable side effect. The selector carries the
+   form class because .cron-add textarea (class + type) outranks a bare
+   .cron-add-prompt and its flex: 1 would collapse the basis back to zero. */
+.cron-add .cron-add-prompt {
+    flex: 0 0 100%;
+    min-height: 4.5em;
+    resize: vertical;
+    line-height: 1.4;
+}
+
+/* The foot line owns its own flex row: profile picker left, the once box
+   beside it, Schedule pushed to the far edge so the row reads as controls
+   with air between them instead of three squished neighbours. */
+.cron-add-foot {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex: 0 0 100%;
+}
+
+.cron-add-foot .settings-btn {
+    margin-left: auto;
+}
+
+.cron-once {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-muted);
+    font-size: 0.85rem;
+    cursor: pointer;
+}
+
+/* The house checkbox: a 14px box in the field chrome, accent face and a
+   rotated tick when checked, the house inset outline on focus. The native
+   box never shows (appearance: none), so no platform face leaks in. The
+   selector carries the form class for the same reason .cron-add-prompt does:
+   .cron-add input (class + type) outranks a bare .cron-once-box and would
+   hand the box flex: 1 (basis 0%, so width: 14px stops sizing it), its
+   padding and its --radius-sm. */
+.cron-add .cron-once-box {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 14px;
+    height: 14px;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    background: var(--bg-surface-1);
+    position: relative;
+    cursor: pointer;
+    flex: 0 0 auto;
+}
+
+.cron-once-box:checked {
+    background: var(--accent);
+    border-color: var(--accent);
+}
+
+.cron-once-box:checked::after {
+    content: "";
+    position: absolute;
+    left: 4px;
+    top: 1px;
+    width: 4px;
+    height: 8px;
+    border-right: 2px solid var(--bg-canvas);
+    border-bottom: 2px solid var(--bg-canvas);
+    transform: rotate(45deg);
+}
+
+.cron-once-box:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
 }
 
 .cron-list {

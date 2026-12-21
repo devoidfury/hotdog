@@ -2,14 +2,18 @@ import { describe, it, expect } from "bun:test";
 import { mkdtemp, rm, readFile, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { HOOKS } from "@core/hooks.ts";
 import { create } from "@experimental/cron/index.ts";
 import { CRON_SERVICE } from "@extensions/websocket/cron.ts";
 import { TASK_MANAGER_SERVICE } from "@extensions/subagents/index.ts";
 import { CRON_DEFAULT_PROFILE } from "@experimental/cron/profiles.ts";
+import { formatSlot } from "@experimental/cron/cron.ts";
 import { CronStore } from "@experimental/cron/store.ts";
 import { ProfileManager } from "@core/config/profiles.ts";
 import { ConfigRegistry } from "@core/extensions/config.ts";
+import { registerExtensionMetadata } from "@core/extensions/extensions.ts";
+import { createSubcommandRegistry } from "@core/extensions/registries.ts";
 import { parseArgs } from "@core/cli.ts";
 import { TaskManager } from "@core/session/task-manager.ts";
 import type { CronTask } from "@experimental/cron/store.ts";
@@ -21,8 +25,10 @@ const REGISTRY = new ConfigRegistry();
 REGISTRY.registerCliFlags([
   { long: "--profile", type: "string", description: "Profile name" },
   // trailing, as the shipped manifest declares it: parseArgs consumes it only
-  // as a last-pair flag, so a prompt may contain the token elsewhere.
-  { long: "--worker-profile", type: "string", description: "Worker profile a cron fire spawns under", trailing: true },
+  // as a last-pair flag, so a prompt may contain the token elsewhere. Both are
+  // scoped to the cron subcommand, as the manifest's subcommands field says.
+  { long: "--worker-profile", type: "string", description: "Worker profile a cron fire spawns under", trailing: true, subcommands: ["cron"] },
+  { long: "--once", type: "boolean", description: "Schedule a one-shot", trailing: true, subcommands: ["cron"] },
 ]);
 
 /** One spawn the fake TaskManager received. */
@@ -32,6 +38,7 @@ interface Spawn {
   profile: string | undefined;
   deliver: boolean | undefined;
   source: string | undefined;
+  spawnOrigin: { kind: string; task: string; slotMs: number; stamp: string } | undefined;
 }
 
 /** Minimal core: the extension reads one config key, registers one tool and
@@ -56,6 +63,7 @@ function makeCore(catchupHours: number, profilesPath?: string) {
         profile: opts.profile as string | undefined,
         deliver: opts.deliver as boolean | undefined,
         source: opts.source as string | undefined,
+        spawnOrigin: opts.spawnOrigin as Spawn["spawnOrigin"],
       });
       return { done: Promise.resolve({ status: "completed", result: "worker done" }) };
     },
@@ -355,15 +363,162 @@ describe("cron extension entry", () => {
     });
   });
 
-  it("the manifest registers --worker-profile as a trailing-only flag", async () => {
+  it("the manifest registers both cron flags as trailing-only", async () => {
     const url = new URL("../../src/experimental/cron/extension.json", import.meta.url);
     const manifest = JSON.parse(await readFile(url, "utf-8")) as {
-      "cli:flags": Array<{ long: string; trailing?: boolean }>;
+      "cli:flags": Array<{ long: string; type?: string; trailing?: boolean; subcommands?: string[] }>;
     };
-    const flag = manifest["cli:flags"].find((f) => f.long === "--worker-profile");
-    expect(flag).toBeTruthy();
-    // trailing is what stops parseArgs eating the token inside a prompt.
-    expect(flag!.trailing).toBe(true);
+    // trailing is what stops parseArgs eating the token inside a prompt; both
+    // flags ride it, and the test-local REGISTRY above mirrors it by hand, so
+    // a manifest that drops it would otherwise stay green. --once's boolean
+    // type is what makes it a flag at all (a dropped type derives hasValue and
+    // throws MissingValue on "hi --once"), so it is pinned here too.
+    for (const long of ["--worker-profile", "--once"]) {
+      const flag = manifest["cli:flags"].find((f) => f.long === long);
+      expect(flag).toBeTruthy();
+      expect(flag!.trailing).toBe(true);
+      expect(flag!.subcommands).toEqual(["cron"]);
+      if (long === "--once") expect(flag!.type).toBe("boolean");
+    }
+  });
+
+  it("forwards cron flag subcommand ownership through metadata registration", async () => {
+    const registry = new ConfigRegistry();
+    const dir = fileURLToPath(new URL("../../src/experimental/cron", import.meta.url));
+    await registerExtensionMetadata(
+      { extensionPaths: [dir] } as any,
+      registry,
+      createSubcommandRegistry(),
+    );
+    const flags = registry.getCliFlags();
+    for (const long of ["--worker-profile", "--once"]) {
+      expect(flags.find((flag) => flag.long === long)).toMatchObject({
+        trailing: true,
+        subcommands: ["cron"],
+      });
+    }
+  });
+
+  it("combines --once and --worker-profile through the CLI handler in either order", async () => {
+    await hermetic(async () => {
+      const { core } = makeCore(24);
+      const ext = create(core);
+      const defs = new Map<string, { handler: (cli: never) => Promise<number> }>();
+      await (ext.hooks as Record<string, (r: unknown) => unknown>)[HOOKS.CLI_SUBCOMMANDS_REGISTER]!(
+        { register: (name: string, def: never) => defs.set(name, def) } as never,
+      );
+      const handler = defs.get("cron")!.handler;
+      const parse = (argv: string[]) => {
+        const orig = process.argv;
+        process.argv = ["bun", "hotdog", ...argv];
+        try {
+          return parseArgs(REGISTRY, ["cron"]);
+        } finally {
+          process.argv = orig;
+        }
+      };
+
+      // Both flags are trailing-only, so the pair must be lifted from the end
+      // in either order: neither flag may eat the other's token or fall into
+      // the prompt.
+      const pairFirst = parse(["cron", "add", "pair-a", "@daily", "hi", "--worker-profile", "fixer", "--once"]);
+      expect(pairFirst.once).toBe(true);
+      expect(pairFirst.workerProfile).toBe("fixer");
+      expect(pairFirst.args).toEqual(["add", "pair-a", "@daily", "hi"]);
+      expect(await handler(pairFirst as never)).toBe(0);
+
+      const boolFirst = parse(["cron", "add", "pair-b", "@daily", "hi", "--once", "--worker-profile", "fixer"]);
+      expect(boolFirst.once).toBe(true);
+      expect(boolFirst.workerProfile).toBe("fixer");
+      expect(boolFirst.args).toEqual(["add", "pair-b", "@daily", "hi"]);
+      expect(await handler(boolFirst as never)).toBe(0);
+
+      const tasks = await new CronStore().load();
+      expect(tasks.map((t) => t.id)).toEqual(["pair-a", "pair-b"]);
+      for (const t of tasks) {
+        expect(t.recurring).toBe(false);
+        expect(t.profile).toBe("fixer");
+        expect(t.prompt).toBe("hi");
+      }
+    });
+  });
+
+  it("rejects add-only flags through the CLI handler for list and delete", async () => {
+    await hermetic(async () => {
+      const store = new CronStore();
+      await store.save([
+        { id: "n", expr: "@daily", prompt: "p", recurring: true, createdAt: 0, lastDispatch: null },
+      ]);
+      const { core } = makeCore(24);
+      const ext = create(core);
+      const defs = new Map<string, { handler: (cli: never) => Promise<number> }>();
+      await (ext.hooks as Record<string, (r: unknown) => unknown>)[HOOKS.CLI_SUBCOMMANDS_REGISTER]!(
+        { register: (name: string, def: never) => defs.set(name, def) } as never,
+      );
+      const handler = defs.get("cron")!.handler;
+      const parse = (argv: string[]) => {
+        const orig = process.argv;
+        process.argv = ["bun", "hotdog", ...argv];
+        try {
+          return parseArgs(REGISTRY, ["cron"]);
+        } finally {
+          process.argv = orig;
+        }
+      };
+
+      for (const argv of [
+        ["cron", "list", "--once"],
+        ["cron", "delete", "n", "--once"],
+        ["cron", "list", "--worker-profile", "fixer"],
+        ["cron", "delete", "n", "--worker-profile", "fixer"],
+      ]) {
+        expect(await handler(parse(argv) as never)).toBe(1);
+      }
+      expect((await store.load()).map((task) => task.id)).toEqual(["n"]);
+    });
+  });
+
+  it("an unrelated subcommand's trailing --once throws UnknownFlag, not silent loss", async () => {
+    // --once is scoped to the cron subcommand, so on the prompt subcommand it
+    // is not a known flag: the token throws as it did before trailing flags
+    // existed, instead of being silently swallowed into the prompt args.
+    const orig = process.argv;
+    process.argv = ["bun", "hotdog", "prompt", "deploy", "now", "--once"];
+    try {
+      expect(() => parseArgs(REGISTRY, ["prompt", "cron"])).toThrow(/Unknown flag: --once/);
+    } finally {
+      process.argv = orig;
+    }
+  });
+
+  it("manual run stamps the marker with the actual fire time, not 'never'", async () => {
+    await hermetic(async () => {
+      const store = new CronStore();
+      await store.save([
+        { id: "m", expr: "* * * * *", prompt: "manual fire", recurring: true, createdAt: 0, lastDispatch: null },
+      ]);
+      const { core, tools, spawns } = makeCore(24);
+      const ext = create(core);
+      const hooks = ext.hooks as Record<string, (p: never) => unknown>;
+      const panels = new Map<string, unknown>();
+      hooks[HOOKS.SERVICES_REGISTER]!({ register: (n: string, impl: unknown) => panels.set(n, impl) } as never);
+      // The eager preload is fire-and-forget: settle it so run() finds the task.
+      await (panels.get(CRON_SERVICE) as { reload: () => Promise<void> }).reload();
+      await hooks[HOOKS.TOOLS_REGISTER]!({ register: (n: string, t: unknown) => tools.set(n, t) } as never);
+
+      const tool = tools.get("cron") as { execute: (input: unknown) => Promise<unknown> };
+      const before = Date.now();
+      await tool.execute({ action: "run", name: "m" });
+      expect(spawns).toHaveLength(1);
+      // A manual run has no slot: the marker must still agree with itself,
+      // stamping the actual fire time instead of "never".
+      const origin = spawns[0]!.spawnOrigin;
+      expect(origin).toBeDefined();
+      expect(origin!.stamp).toBe(formatSlot(origin!.slotMs));
+      expect(origin!.stamp).not.toBe("never");
+      expect(origin!.slotMs).toBeGreaterThanOrEqual(before);
+      expect(origin!.slotMs).toBeLessThanOrEqual(Date.now());
+    });
   });
 
   it("reports the configured catchupHours (trusted as-is, no schema fallback)", async () => {
@@ -415,6 +570,14 @@ describe("cron extension entry", () => {
       expect(spawns[0]!.deliver).toBe(false);
       // Model-authored prompt rides source "model", not "user" or "harness".
       expect(spawns[0]!.source).toBe("model");
+      // The origin label names the fire: kind, task, and the slot's
+      // preformatted panel stamp.
+      const origin = spawns[0]!.spawnOrigin;
+      expect(origin).toBeDefined();
+      expect(origin!.kind).toBe("cron");
+      expect(origin!.task).toBe("t");
+      expect(typeof origin!.slotMs).toBe("number");
+      expect(origin!.stamp).toBe(formatSlot(origin!.slotMs));
       await hooks[HOOKS.SHUTDOWN_CLEANUP]!(undefined as never);
     });
   });

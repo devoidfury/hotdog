@@ -63,8 +63,9 @@ export function cronPanelService(service: CronService): CronPanelService {
       })),
     remove: (id) => service.remove(id),
     add: async (input) => {
-      // The panel is a human surface: its prompt is human-authored.
-      await service.add({ ...input, recurring: true, origin: "user" });
+      // The panel is a human surface: its prompt is human-authored. The
+      // "fires once" pick rides as optional recurring; absent = recurring.
+      await service.add({ ...input, recurring: input.recurring !== false, origin: "user" });
     },
   };
 }
@@ -138,11 +139,25 @@ export function create(core: CoreContext, opts: { tickMs?: number } = {}): Exten
             `cron fires spawn workers, so it is refused.`,
         );
       }
-      const handle = await tm.spawnTask(`cron-${task.id}-${slot ?? Date.now()}`, task.prompt, {
+      // One clock for the whole fire: a scheduled tick carries its slot, a
+      // manual `cron run` carries null and fires now. slotMs and stamp must
+      // agree (the stamp is slotMs preformatted), so both derive from this.
+      const slotMs = slot ?? Date.now();
+      const handle = await tm.spawnTask(`cron-${task.id}-${slotMs}`, task.prompt, {
         profile,
         // Result routing is NOWHERE: the worker's durable log is the record.
         deliver: false,
         source: task.origin ?? "model",
+        // The origin label rides the spawn: the session-log extension stamps
+        // it as a durable session_marker row at session start. The stamp is
+        // the panel's own format (formatSlot), carried so renderers never
+        // re-derive it.
+        spawnOrigin: {
+          kind: "cron",
+          task: task.id,
+          slotMs,
+          stamp: formatSlot(slotMs),
+        },
       });
       // The completion seam the subagent path already has: the handle's done
       // promise settles terminal. The task records the outcome; nothing is
@@ -210,13 +225,13 @@ export function create(core: CoreContext, opts: { tickMs?: number } = {}): Exten
         service.stop();
       },
 
-      // `hotdog cron list | delete <name> | add <name> <expr> [prompt...] [--worker-profile <name>]`.
+      // `hotdog cron list | delete <name> | add <name> <expr> [prompt...] [--once] [--worker-profile <name>]`.
       [HOOKS.CLI_SUBCOMMANDS_REGISTER]: async (registry: {
         register: (name: string, def: { description: string; handler: (cli: CliArgv) => Promise<number> }) => void;
       }) => {
         registry.register("cron", {
           description:
-            "Scheduled tasks: 'cron list' | 'cron delete <name>' | 'cron add <name> <expr> <prompt...> [--worker-profile <name>]'",
+            "Scheduled tasks: 'cron list' | 'cron delete <name>' | 'cron add <name> <expr> <prompt...> [--once] [--worker-profile <name>]'",
           handler: async (cli: CliArgv) => {
             const argv = ((cli as { args?: unknown }).args as string[]) ?? [];
             // --worker-profile, not --profile: the core session-profile flag
@@ -224,13 +239,16 @@ export function create(core: CoreContext, opts: { tickMs?: number } = {}): Exten
             // trailing-only, so parseArgs lifts it ONLY as a trailing
             // `<flag> <value>` pair and a prompt may contain the token
             // elsewhere; the usage text must advertise the CLI's flag name.
+            // --once is the same trailing discipline, boolean (no value).
             const workerProfile =
               typeof (cli as { workerProfile?: unknown }).workerProfile === "string"
                 ? ((cli as { workerProfile: string }).workerProfile as string)
                 : undefined;
+            const once = (cli as { once?: unknown }).once === true;
             const outcome = await runCronVerbs(service, argv, {
               flagName: "--worker-profile",
               ...(workerProfile !== undefined ? { profile: workerProfile } : {}),
+              ...(once ? { once: true } : {}),
             });
             for (const line of outcome.out) console.log(line);
             for (const line of outcome.err) console.error(line);

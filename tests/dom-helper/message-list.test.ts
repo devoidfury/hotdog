@@ -70,6 +70,138 @@ describe("user / assistant messages", () => {
     expect(bubbles[1]!.querySelector(".prompt-origin")).toBeNull();
   });
 
+  it("renders a session_marker row as a spawn-origin banner", () => {
+    // The durable row the session-log extension writes at a cron fire's
+    // session start: kind, task and the preformatted slot stamp all ride.
+    ml.setRenderSession?.("s");
+    ml.renderLogEntries([
+      {
+        source: "session_marker",
+        session_id: "s",
+        content: "",
+        origin_kind: "cron",
+        task: "nightly",
+        slot_ms: 123,
+        slot: "2026-12-20 09:00",
+      },
+    ]);
+    const banner = container.querySelector(".message.system-message")!;
+    expect(banner.textContent).toContain("started by cron");
+    expect(banner.textContent).toContain('task "nightly"');
+    expect(banner.textContent).toContain("2026-12-20 09:00");
+  });
+
+  it("uses an explicit full-log index on a non-contiguous history page", () => {
+    ml.setRenderSession?.("s");
+    ml.renderLogEntries(
+      [
+        {
+          source: "session_marker",
+          session_id: "s",
+          content: "",
+          origin_kind: "cron",
+          task: "nightly",
+          slot_ms: 123,
+          slot: "2026-12-20 09:00",
+          entryIndex: 0,
+        },
+        { source: "input", content: "later", entryIndex: 7 },
+      ],
+      3,
+    );
+    expect(container.querySelector(".message.system-message")!.getAttribute("data-entry-index")).toBe("0");
+    expect(container.querySelector(".message.user")!.getAttribute("data-entry-index")).toBe("7");
+    expect(ml.revealEntryIndex(7)).toBe(true);
+  });
+
+  it("keeps initial and older rows in entry-index order", () => {
+    ml.setRenderSession?.("s");
+    ml.renderLogEntries([
+      {
+        source: "session_marker",
+        session_id: "s",
+        ts: "2026-12-20T09:00:00.000Z",
+        content: "",
+        origin_kind: "cron",
+        task: "nightly",
+        slot_ms: 123,
+        slot: "2026-12-20 09:00",
+        entryIndex: 0,
+      },
+      { source: "input", content: "newer", entryIndex: 2 },
+    ], 0, "s");
+    ml.renderOlderEntries([
+      { source: "input", content: "older", entryIndex: 1 },
+    ], 1, "s");
+    const rows = Array.from(container.children) as HTMLElement[];
+    expect(rows.map((row) => row.dataset.entryIndex)).toEqual(["0", "1", "2"]);
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringContaining("started by cron"),
+      expect.stringContaining("older"),
+      expect.stringContaining("newer"),
+    ]);
+  });
+
+  it("rejects a marker from a different session at render time", () => {
+    ml.renderLogEntries([
+      {
+        source: "session_marker",
+        session_id: "another-session",
+        content: "",
+        origin_kind: "cron",
+        task: "wrong",
+        slot_ms: 123,
+        slot: "2026-12-20 09:00",
+      },
+      { source: "input", content: "still here" },
+    ], 0, "s");
+    expect(container.querySelector(".message.system-message")).toBeNull();
+    expect(container.querySelector(".message.user")!.textContent).toContain("still here");
+  });
+
+  it("dedupes a delayed live notice against attach replay", () => {
+    ml.setRenderSession?.("s");
+    ml.handleSystemMessage({
+      content: "This session was started by cron",
+      spawnOrigin: true,
+      spawnOriginKey: "s:2026-12-20T09:00:00.000Z",
+    });
+    ml.renderLogEntries([
+      {
+        source: "session_marker",
+        session_id: "s",
+        ts: "2026-12-20T09:00:00.000Z",
+        content: "",
+        origin_kind: "cron",
+        task: "nightly",
+        slot_ms: 123,
+        slot: "2026-12-20 09:00",
+        entryIndex: 0,
+      },
+    ], 0, "s");
+    expect(container.querySelectorAll(".message.system-message")).toHaveLength(1);
+    expect(container.querySelector(".message.system-message")!.getAttribute("data-entry-index")).toBe("0");
+  });
+
+  it("inserts older live history after the replayed marker", () => {
+    ml.handleSystemMessage({
+      content: "This session was started by cron",
+      spawnOrigin: true,
+      spawnOriginKey: "s:2026-12-20T09:00:00.000Z",
+      entryIndex: 0,
+    });
+    ml.handleUserMessage({ content: "newer" });
+    ml.renderOlderEntries([
+      { source: "input", content: "older", entryIndex: 1 },
+    ], 1, "s");
+    const rows = Array.from(container.children) as HTMLElement[];
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringContaining("started by cron"),
+      expect.stringContaining("older"),
+      expect.stringContaining("newer"),
+    ]);
+  });
+
   it("renders user-message attachments as collapsible boxes inline, content escaped", () => {
     ml.handleUserMessage({
       content: "look at this",

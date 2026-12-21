@@ -161,6 +161,7 @@ export async function attachLiveSession(
     start,
     agent?.toolRegistry,
     registry.modelPricing(),
+    !replayDelta,
   );
 
   // Flush in-flight chunks that haven't reached the log yet (their LLM

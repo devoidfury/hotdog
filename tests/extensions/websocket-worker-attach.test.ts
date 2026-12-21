@@ -339,6 +339,41 @@ describe("worker attach: windowed replay, cursor, working, subagent fields", () 
       cleanup(h);
     }
   });
+
+  it("replays a leading spawn marker on a windowed worker attach", async () => {
+    const h = await makeHarness();
+    try {
+      const lines = [
+        JSON.stringify({
+          ts: "2024-01-01T00:00:00Z",
+          session_id: h.workerSid,
+          source: "session_marker",
+          content: "",
+          origin_kind: "cron",
+          task: "nightly",
+          slot_ms: 1,
+          slot: "2024-01-01 00:00",
+        }),
+        ...Array.from({ length: 6 }, (_, i) =>
+          JSON.stringify({
+            ts: `2024-01-01T00:00:0${i + 1}Z`,
+            session_id: h.workerSid,
+            source: "input",
+            content: `message ${i}`,
+          }),
+        ),
+      ];
+      writeFileSync(join(SESSIONS_DIR, `${h.workerSid}.jsonl`), lines.join("\n") + "\n");
+
+      const w = await watchWorker(h);
+      const banners = byType(w, S2C.SYSTEM_MESSAGE).filter((m) => m.sessionId === h.workerSid);
+      expect(banners).toHaveLength(1);
+      expect(banners[0]!.content).toContain("started by cron");
+      expect(banners[0]!.content).toContain("nightly");
+    } finally {
+      cleanup(h);
+    }
+  });
 });
 
 // ── The queue box on a worker row ────────────────────────────────────────────

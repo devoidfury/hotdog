@@ -199,6 +199,218 @@ describe("parseArgs", () => {
   });
 });
 
+describe("trailing boolean flag (cron's --once)", () => {
+  const registry = {
+    buildDefaults: () => ({}),
+    getCliFlags: () => [
+      { long: "--once", type: "boolean", trailing: true, subcommands: ["cron"], description: "" },
+      { long: "--worker-profile", type: "string", trailing: true, subcommands: ["cron"], description: "" },
+      { long: "--prompt", short: "-p", type: "string", isSubcommand: true, description: "" },
+    ],
+  } as any;
+
+  it("consumes only in trailing position; a mid-sentence token stays positional", () => {
+    withArgs(["cron", "add", "n", "@daily", "hi", "--once"], () => {
+      const r = parseArgs(registry, ["cron"]);
+      expect(r.once).toBe(true);
+      expect(r.args).toEqual(["add", "n", "@daily", "hi"]);
+    });
+    withArgs(["cron", "add", "n", "@daily", "document", "the", "--once", "flag", "in", "README"], () => {
+      const r = parseArgs(registry, ["cron"]);
+      expect(r.once).toBeUndefined();
+      expect(r.args).toEqual(["add", "n", "@daily", "document", "the", "--once", "flag", "in", "README"]);
+    });
+  });
+
+  it("a mid-sentence --once is never a flag, with one, two or three tokens after it", () => {
+    // The review's repro: the prompt's second-to-last token is not a flag
+    // position, so neither --once nor the prompt text moves.
+    withArgs(["cron", "add", "n", "@daily", "please", "use", "--once", "mode"], () => {
+      const r = parseArgs(registry, ["cron"]);
+      expect(r.once).toBeUndefined();
+      expect(r.args).toEqual(["add", "n", "@daily", "please", "use", "--once", "mode"]);
+    });
+    withArgs(["cron", "add", "n", "@daily", "hi", "--once", "mode"], () => {
+      const r = parseArgs(registry, ["cron"]);
+      expect(r.once).toBeUndefined();
+      expect(r.args).toEqual(["add", "n", "@daily", "hi", "--once", "mode"]);
+    });
+    withArgs(["cron", "add", "n", "@daily", "hi", "--once", "a", "b"], () => {
+      const r = parseArgs(registry, ["cron"]);
+      expect(r.once).toBeUndefined();
+      expect(r.args).toEqual(["add", "n", "@daily", "hi", "--once", "a", "b"]);
+    });
+    withArgs(["cron", "add", "n", "@daily", "hi", "--once", "a", "b", "c"], () => {
+      const r = parseArgs(registry, ["cron"]);
+      expect(r.once).toBeUndefined();
+      expect(r.args).toEqual(["add", "n", "@daily", "hi", "--once", "a", "b", "c"]);
+    });
+  });
+
+  it("combines --once and --worker-profile in either order", () => {
+    withArgs(["cron", "add", "n", "@daily", "hi", "--worker-profile", "fixer", "--once"], () => {
+      const r = parseArgs(registry, ["cron"]);
+      expect(r.once).toBe(true);
+      expect(r.workerProfile).toBe("fixer");
+      expect(r.args).toEqual(["add", "n", "@daily", "hi"]);
+    });
+    withArgs(["cron", "add", "n", "@daily", "hi", "--once", "--worker-profile", "fixer"], () => {
+      const r = parseArgs(registry, ["cron"]);
+      expect(r.once).toBe(true);
+      expect(r.workerProfile).toBe("fixer");
+      expect(r.args).toEqual(["add", "n", "@daily", "hi"]);
+    });
+  });
+
+  it("reports a missing value before trailing booleans", () => {
+    withArgs(["cron", "add", "n", "@daily", "hi", "--worker-profile", "--once"], () => {
+      expect(() => parseArgs(registry, ["cron"])).toThrow(/--worker-profile requires a value/);
+    });
+  });
+
+  it("does not let an earlier value flag consume the trailing region", () => {
+    withArgs(["cron", "add", "n", "@daily", "hi", "--model", "--once"], () => {
+      expect(() => parseArgs(registry, ["cron"])).toThrow(/--model requires a value/);
+    });
+    withArgs(["cron", "add", "n", "@daily", "hi", "--model", "--worker-profile", "fixer"], () => {
+      expect(() => parseArgs(registry, ["cron"])).toThrow(/--model requires a value/);
+    });
+  });
+
+  it("still parses a value before the trailing region", () => {
+    withArgs(["cron", "add", "n", "@daily", "hi", "--model", "fixer", "--once"], () => {
+      const r = parseArgs(registry, ["cron"]);
+      expect(r.model).toBe("fixer");
+      expect(r.once).toBe(true);
+      expect(r.args).toEqual(["add", "n", "@daily", "hi"]);
+    });
+  });
+
+  it("keeps unowned flags positional outside the trailing region", () => {
+    withArgs(["prompt", "document", "the", "--worker-profile", "flag", "in", "README"], () => {
+      const r = parseArgs(registry, ["prompt", "cron"]);
+      expect(r.args).toEqual(["document", "the", "--worker-profile", "flag", "in", "README"]);
+      expect(r.workerProfile).toBeUndefined();
+    });
+    withArgs(["prompt", "document", "the", "--once", "flag"], () => {
+      const r = parseArgs(registry, ["prompt", "cron"]);
+      expect(r.args).toEqual(["document", "the", "--once", "flag"]);
+      expect(r.once).toBeUndefined();
+    });
+  });
+
+  it("does not suggest an unowned flag", () => {
+    withArgs(["prompt", "deploy", "now", "--once"], () => {
+      expect(() => parseArgs(registry, ["prompt", "cron"])).toThrow(
+        /Unknown flag: --once\nRun hotdog --help/,
+      );
+    });
+  });
+
+  it("rejects scoped trailing flags before the prompt subcommand", () => {
+    withArgs(["--once", "prompt", "deploy now"], () => {
+      expect(() => parseArgs(registry, ["prompt", "cron"])).toThrow(/Unknown flag: --once/);
+    });
+    withArgs(["--worker-profile", "fixer", "prompt", "deploy now"], () => {
+      expect(() => parseArgs(registry, ["prompt", "cron"])).toThrow(/Unknown flag: --worker-profile/);
+    });
+  });
+
+  it("rejects scoped trailing flags around the --prompt form without dropping them", () => {
+    for (const argv of [
+      ["--once", "--prompt", "deploy now"],
+      ["--prompt", "--once", "deploy now"],
+      ["--prompt", "--once"],
+      ["--prompt", "deploy now", "--once"],
+    ]) {
+      withArgs(argv, () => {
+        expect(() => parseArgs(registry, ["prompt", "cron"])).toThrow(/Unknown flag: --once/);
+      });
+    }
+  });
+
+  it("lifts trailing flags even when recognized global flags follow them", () => {
+    // The M1 probe: a trailing GLOBAL flag after --once must not demote the
+    // one-shot to recurring (nor fold the flag token into the prompt).
+    withArgs(["cron", "add", "mixed", "@daily", "hello", "--once", "--json"], () => {
+      const r = parseArgs(registry, ["cron"]);
+      expect(r.once).toBe(true);
+      expect(r.wantsJson).toBe(true);
+      expect(r.args).toEqual(["add", "mixed", "@daily", "hello"]);
+    });
+    withArgs(["cron", "add", "mixed2", "@daily", "hi", "--worker-profile", "fixer", "--json"], () => {
+      const r = parseArgs(registry, ["cron"]);
+      expect(r.once).toBeUndefined();
+      expect(r.workerProfile).toBe("fixer");
+      expect(r.wantsJson).toBe(true);
+      expect(r.args).toEqual(["add", "mixed2", "@daily", "hi"]);
+    });
+    // Value flags cross too: their value token rides with the flag name.
+    withArgs(
+      ["cron", "add", "n", "@daily", "hi", "--worker-profile", "fixer", "--model", "fast", "--once"],
+      () => {
+        const r = parseArgs(registry, ["cron"]);
+        expect(r.once).toBe(true);
+        expect(r.workerProfile).toBe("fixer");
+        expect(r.model).toBe("fast");
+        expect(r.args).toEqual(["add", "n", "@daily", "hi"]);
+      },
+    );
+    withArgs(["cron", "add", "n", "@daily", "p", "--once", "--model", "fixer"], () => {
+      const r = parseArgs(registry, ["cron"]);
+      expect(r.once).toBe(true);
+      expect(r.model).toBe("fixer");
+      expect(r.args).toEqual(["add", "n", "@daily", "p"]);
+    });
+  });
+
+  it("mirrors: a global flag BEFORE a trailing flag consumes both", () => {
+    withArgs(["cron", "add", "n", "@daily", "hi", "--json", "--once"], () => {
+      const r = parseArgs(registry, ["cron"]);
+      expect(r.once).toBe(true);
+      expect(r.wantsJson).toBe(true);
+      expect(r.args).toEqual(["add", "n", "@daily", "hi"]);
+    });
+  });
+
+  it("errors, never silently folds, a trailing flag the region cannot lift", () => {
+    // Dangling value flag after crossing: loud MissingValue, like the pinned
+    // dangling-before-booleans case.
+    withArgs(["cron", "add", "n", "@daily", "hi", "--once", "--model"], () => {
+      expect(() => parseArgs(registry, ["cron"])).toThrow(/--model requires a value/);
+    });
+    // Unowned subcommand: --once after a global flag is still not prompt text
+    // for a command that never declares it -- UnknownFlag, as bare `prompt x
+    // --once` already answers today.
+    withArgs(["prompt", "hello", "--once", "--json"], () => {
+      expect(() => parseArgs(registry, ["prompt", "cron"])).toThrow(/Unknown flag: --once/);
+    });
+  });
+
+  it("uses the last repeated worker-profile pair", () => {
+    withArgs(
+      ["cron", "add", "n", "@daily", "hi", "--worker-profile", "first", "--worker-profile", "second"],
+      () => {
+        const r = parseArgs(registry, ["cron"]);
+        expect(r.workerProfile).toBe("second");
+        expect(r.args).toEqual(["add", "n", "@daily", "hi"]);
+      },
+    );
+  });
+
+  it("keeps a value flag before a lifted pair positional", () => {
+    withArgs(
+      ["cron", "add", "n", "@daily", "hi", "--worker-profile", "--worker-profile", "fixer", "--once"],
+      () => {
+        const r = parseArgs(registry, ["cron"]);
+        expect(r.args).toEqual(["add", "n", "@daily", "hi", "--worker-profile"]);
+        expect(r.workerProfile).toBe("fixer");
+        expect(r.once).toBe(true);
+      },
+    );
+  });
+});
+
 describe("subcommand flags (isSubcommand)", () => {
   const registry = {
     buildDefaults: () => ({}),

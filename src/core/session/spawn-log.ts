@@ -37,6 +37,7 @@ import { parseJsonLines } from "@utils/json-lines.ts";
 import { logger } from "@utils/logger.ts";
 import { pidAlive } from "@utils/process-group.ts";
 import { formatError } from "../error.ts";
+import type { SpawnOriginLabel } from "./task-types.ts";
 
 /** A task spawned by a process lifetime that ended without a terminal record. */
 export interface OrphanedTask {
@@ -77,7 +78,47 @@ export interface LineageRecord {
    * render without a profile segment -- nothing is invented).
    */
   profile: string | null;
+  /**
+   * The spawn-origin label (cron fires): persisted so a resumed worker gets
+   * its own marker row -- without it the resume transcript reads untagged.
+   * Null when the spawn line predates the field or the stored label is
+   * malformed (an honest absence is never re-imagined).
+   */
+  spawnOrigin: SpawnOriginLabel | null;
   observedAt: number;
+}
+
+/** Read a persisted spawn-origin label; malformed shapes read as absent
+ *  (same skip rule as every other optional line field). Mirrors the shape
+ *  gate the session-log marker writer applies to agent.config.spawnOrigin,
+ *  plus the read-time bounds a hand-edited or corrupted sidecar cannot
+ *  exceed: the kind is allowlisted (cron fires are the only labeled spawns
+ *  today) and the strings are capped at sane multiples of the cron store's
+ *  own validation caps (TASK_NAME_RE's 64-char name bound; the stamp is the
+ *  panel's formatted slot, far shorter than 256). A violation is an honest
+ *  absent origin -- warn, never crash resume, never invent a provenance. */
+const ORIGIN_KINDS = new Set(["cron"]);
+/** Cron task ids are TASK_NAME_RE-bounded (<= 64); a longer string is not one. */
+const MAX_ORIGIN_TASK_CHARS = 64;
+const MAX_ORIGIN_STAMP_CHARS = 256;
+
+function parseSpawnOriginLine(value: unknown, taskId: string): SpawnOriginLabel | null {
+  if (value === undefined || value === null) return null; // pre-field record: silence
+  const bad = (why: string): null => {
+    logger.warn(`[task-log] spawn sidecar: dropping malformed spawn_origin for '${taskId}': ${why}`);
+    return null;
+  };
+  if (typeof value !== "object" || Array.isArray(value)) return bad("not an object");
+  const o = value as Record<string, unknown>;
+  if (typeof o.kind !== "string" || !ORIGIN_KINDS.has(o.kind)) return bad("unknown origin kind");
+  if (typeof o.task !== "string" || o.task.length > MAX_ORIGIN_TASK_CHARS) {
+    return bad("task field too long or not a string");
+  }
+  if (typeof o.stamp !== "string" || o.stamp.length > MAX_ORIGIN_STAMP_CHARS) {
+    return bad("stamp field too long or not a string");
+  }
+  if (typeof o.slotMs !== "number" || !Number.isFinite(o.slotMs)) return bad("slotMs not a finite number");
+  return { kind: o.kind, task: o.task, stamp: o.stamp, slotMs: o.slotMs };
 }
 
 /** Upper bound on the orphan list handed to status surfaces (plan_status stays small). */
@@ -124,6 +165,9 @@ export class SpawnLog {
     parked?: boolean;
     /** The engine run dir (reveal target for workflow rows). */
     runDir?: string | null;
+    /** Spawn-origin label (cron fires); rides the spawn line when set, so a
+     *  resumed worker re-stamps its origin marker. */
+    spawnOrigin?: SpawnOriginLabel;
   }): void {
     this.#liveSpawnSession.set(rec.taskId, rec.sessionId);
     this.#append({
@@ -134,6 +178,7 @@ export class SpawnLog {
       // Omit-when-absent: a spawn without a profile writes the same bytes as
       // before the field existed (old readers and old records both ignore it).
       ...(typeof rec.profile === "string" && rec.profile !== "" ? { profile: rec.profile } : {}),
+      ...(rec.spawnOrigin !== undefined ? { spawn_origin: rec.spawnOrigin } : {}),
       ...(rec.parked === true ? { parked: true } : {}),
       ...(typeof rec.runDir === "string" && rec.runDir !== "" ? { run: rec.runDir } : {}),
       pid: process.pid,
@@ -370,6 +415,7 @@ export class SpawnLog {
             // Pre-profile records read null: the row renders without a
             // profile segment (honest absence, never an invented name).
             profile: typeof ev.profile === "string" && ev.profile !== "" ? ev.profile : null,
+            spawnOrigin: parseSpawnOriginLine(ev.spawn_origin, ev.id),
             observedAt,
           },
           pid: typeof ev.pid === "number" ? ev.pid : undefined,

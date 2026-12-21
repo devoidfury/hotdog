@@ -2,7 +2,7 @@
 
 import { access } from "node:fs/promises";
 import { getSessionEnrichRow, searchSessionCorpora } from "@core/session/session-index.ts";
-import { deleteSessionLog, listSessionLogs, readSessionEntries, trySessionPath } from "@core/session/session-log.ts";
+import { deleteSessionLog, listSessionLogs, readSessionEntries, trySessionPath, isSpawnMarkerEntry, LOG_SOURCE } from "@core/session/session-log.ts";
 import { formatError } from "@core/error.ts";
 import { logger } from "@utils/logger.ts";
 import {
@@ -422,21 +422,36 @@ export async function handleLoadLog(ctx: RouteContext): Promise<void> {
  *  lives in the cursor's append-only space (stable across appends AND
  *  RESETs), not the epoch-relative slice the windowing cuts. Additive
  *  per-call fields only -- hintless tools and non-call entries ride
- *  untouched, so the TEXT entry shape is unchanged and the windowing above
- *  this seam never touches a field. */
+ *  untouched, so the TEXT entry shape is unchanged on ordinary pages.
+ *  `indexEntries` is reserved for non-contiguous spawn-marker pages, where
+ *  each row needs its real full-log position. */
 function capViewedLogEntries(
   entries: LogEntry[],
   toolRegistry: ToolRegistry | undefined,
   entryBase: number,
+  sessionId: string,
+  indexEntries = false,
 ): Array<Record<string, unknown>> {
   const toolDisplay = registryDisplay(toolRegistry);
   const headerKeys = registryHeaderKeys(toolRegistry);
   const argDisplay = registryArgDisplay(toolRegistry);
-  return entries.map((entry, i) => {
-    const stubs = wireImageStubs(entry.images, entryBase + i);
+  const invalidMarker = entries.some(
+    (entry) => entry.source === LOG_SOURCE.SESSION_MARKER && !isSpawnMarkerEntry(entry, sessionId),
+  );
+  const indexAll = indexEntries || invalidMarker;
+  const capped: Array<Record<string, unknown>> = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    if (entry.source === LOG_SOURCE.SESSION_MARKER && !isSpawnMarkerEntry(entry, sessionId)) continue;
+    const absoluteIndex = entryBase + i;
+    const stubs = wireImageStubs(entry.images, absoluteIndex);
     const calls = entry.tool_calls;
     const withImages = entry.images ? { ...entry, images: stubs } : entry;
-    if (!Array.isArray(calls) || calls.length === 0) return withImages;
+    const indexed = indexAll ? { entryIndex: absoluteIndex } : {};
+    if (!Array.isArray(calls) || calls.length === 0) {
+      capped.push({ ...withImages, ...indexed });
+      continue;
+    }
     let touched = false;
     const wired = calls.map((raw) => {
       const call = raw as {
@@ -464,8 +479,79 @@ function capViewedLogEntries(
           : {}),
       };
     });
-    return touched ? { ...withImages, tool_calls: wired } : withImages;
+    capped.push(touched ? { ...withImages, ...indexed, tool_calls: wired } : { ...withImages, ...indexed });
+  }
+  return capped;
+}
+
+function epochStartAt(entries: LogEntry[], index: number): number {
+  let start = 0;
+  for (let i = 0; i <= index && i < entries.length; i++) {
+    if (entries[i]!.source === LOG_SOURCE.RESET) start = i + 1;
+  }
+  return start;
+}
+
+function latestSpawnMarkerBefore(
+  entries: LogEntry[],
+  end: number,
+  epochStart: number,
+  sessionId: string,
+): number {
+  for (let i = Math.min(end, entries.length) - 1; i >= epochStart; i--) {
+    if (isSpawnMarkerEntry(entries[i]!, sessionId)) return i;
+  }
+  return -1;
+}
+
+/** The initial page carries one valid marker. A marker before the window is
+ *  pinned ahead of it; a marker inside the window stays at its log position.
+ *  Every row on a marker-bearing page gets its absolute index so the client
+ *  can merge older pages without losing log order. */
+function capInitialHistoryPage(
+  full: LogEntry[],
+  start: number,
+  end: number,
+  epochStart: number,
+  sessionId: string,
+  toolRegistry: ToolRegistry | undefined,
+): Array<Record<string, unknown>> {
+  const markerIndex = latestSpawnMarkerBefore(full, end, epochStart, sessionId);
+  const pinned = markerIndex >= 0 && markerIndex < start;
+  const hasMarker = full.slice(epochStart, end).some(
+    (entry) => entry.source === LOG_SOURCE.SESSION_MARKER,
+  );
+  const capped = capViewedLogEntries(
+    full.slice(start, end),
+    toolRegistry,
+    start,
+    sessionId,
+    markerIndex >= 0 || hasMarker,
+  );
+  const rest = capped.filter((entry) => {
+    if (entry.source !== LOG_SOURCE.SESSION_MARKER) return true;
+    return !pinned && entry.entryIndex === markerIndex;
   });
+  return pinned
+    ? [{ ...full[markerIndex]!, entryIndex: markerIndex }, ...rest]
+    : rest;
+}
+
+/** Markers are session metadata on the initial page, not another history
+ *  page to repeat while scrolling backwards. Marker-bearing logs still stamp
+ *  every row, including pages where the marker itself was filtered out. */
+function capOlderHistoryPage(
+  entries: LogEntry[],
+  start: number,
+  end: number,
+  fullBase: number,
+  sessionId: string,
+  toolRegistry: ToolRegistry | undefined,
+): Array<Record<string, unknown>> {
+  const page = entries.slice(start, end);
+  const hasMarker = entries.some((entry) => entry.source === LOG_SOURCE.SESSION_MARKER);
+  const capped = capViewedLogEntries(page, toolRegistry, fullBase + start, sessionId, hasMarker);
+  return hasMarker ? capped.filter((entry) => entry.source !== LOG_SOURCE.SESSION_MARKER) : capped;
 }
 
 export async function handleViewLog(ctx: RouteContext): Promise<void> {
@@ -547,7 +633,14 @@ export async function handleViewLog(ctx: RouteContext): Promise<void> {
         SessionRegistry.sendSafe(ws, {
           type: S2C.LOG_VIEWED,
           logId: msg.logId,
-          entries: capViewedLogEntries(full.slice(head, at + 1), core?.toolRegistry, head),
+          entries: capInitialHistoryPage(
+            full,
+            start + win.start,
+            at + 1,
+            epochStartAt(full, at),
+            logId,
+            core?.toolRegistry,
+          ),
           // ALWAYS attested here (unlike the epoch view, where the pair rides
           // only while older history exists): a position view's oldestIndex is
           // the FULL-LOG base its rows are stamped with, whether or not the
@@ -567,11 +660,13 @@ export async function handleViewLog(ctx: RouteContext): Promise<void> {
       // session that fits the window ships everything with NONE of the
       // additive fields -- byte-identical to the pre-windowing wire.
       const win = windowOlderThan(entries, entries.length, HISTORY_WINDOW_MESSAGES);
-      const capped = capViewedLogEntries(
-        entries.slice(win.start),
-        core?.toolRegistry,
-        // Stub coordinates count the FULL log (the cursor's space).
+      const capped = capInitialHistoryPage(
+        full,
         epochStart + win.start,
+        full.length,
+        epochStart,
+        logId,
+        core?.toolRegistry,
       );
       SessionRegistry.sendSafe(ws, {
         type: S2C.LOG_VIEWED,
@@ -672,10 +767,13 @@ export async function handleLoadOlder(ctx: RouteContext): Promise<void> {
           type: S2C.LOAD_OLDER_RESULT,
           requestId,
           logId: id,
-          entries: capViewedLogEntries(
-            full.slice(start + page.start, atFull),
+          entries: capOlderHistoryPage(
+            full.slice(start),
+            page.start,
+            atFull - start,
+            start,
+            id,
             core?.toolRegistry,
-            start + page.start,
           ),
           // FULL-LOG index of the page's oldest entry: hand it back as the
           // next request's atIndex.
@@ -700,11 +798,13 @@ export async function handleLoadOlder(ctx: RouteContext): Promise<void> {
         return refuse(`olderThan ${upper} is beyond log ${JSON.stringify(id)} (${entries.length} entries).`);
       }
       const page = windowOlderThan(entries, upper, pageSize);
-      const capped = capViewedLogEntries(
-        entries.slice(page.start, upper),
+      const capped = capOlderHistoryPage(
+        entries,
+        page.start,
+        upper,
+        epochStart,
+        id,
         core?.toolRegistry,
-        // Stub coordinates count the FULL log (the cursor's space).
-        epochStart + page.start,
       );
       SessionRegistry.sendSafe(ws, {
         type: S2C.LOAD_OLDER_RESULT,

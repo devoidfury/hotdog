@@ -102,15 +102,133 @@ describe("CronService tick", () => {
       await svc.tick();
       expect(fires).toHaveLength(1);
       expect(svc.get("y")!.lastDispatch).not.toBeNull();
-      // A day later the slot is outside the 24h window: removed, with a notice
-      // that names it as fired (not "never fired").
+      // A day later the slot is outside the 24h window: removed, with a
+      // notice naming the MISSING completion record (no recordLastRun ever
+      // landed here -- distinct from the "done" wording).
       const notes: string[] = [];
       const svc2 = service(store, [], { now: () => at(2026, 1, 2, 1, 0), notice: (m) => notes.push(m) });
       await svc2.surfaceMissedOneShots();
       expect(svc2.get("y")).toBeNull();
-      expect(notes.join("\n")).toContain("fired");
+      expect(notes.join("\n")).toContain("fired, completion never recorded");
       svc.stop();
       svc2.stop();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("removes a fired every-minute one-shot after its dispatch leaves the catchup window", async () => {
+    const root = await tempRoot();
+    try {
+      const store = new CronStore({ root });
+      const created = at(2026, 3, 1, 10, 0);
+      let now = created;
+      await store.save([
+        task("once", { expr: "* * * * *", recurring: false, origin: "model", createdAt: created }),
+      ]);
+      const fires: Array<{ id: string; slot: number | null }> = [];
+      const notes: string[] = [];
+      const svc = service(store, fires, { now: () => now, notice: (m) => notes.push(m) });
+      await svc.tick();
+      expect(fires).toHaveLength(1);
+      const dispatched = fires[0]!.slot!;
+      now = dispatched + 24 * HOUR + MIN;
+      const missed = await svc.surfaceMissedOneShots();
+      expect(missed.map((t) => t.id)).toEqual(["once"]);
+      expect(svc.get("once")).toBeNull();
+      // Fired but never completed: the notice must say the completion record
+      // is missing (the "done" wording belongs to the recorded path only).
+      expect(notes.join("\n")).toContain("fired, completion never recorded");
+      expect(fires).toHaveLength(1);
+      svc.stop();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("retires a completed one-shot with a done notice, and neutralizes the expr", async () => {
+    const root = await tempRoot();
+    try {
+      const store = new CronStore({ root });
+      await store.save([
+        task("done", {
+          // CR/LF as field separators survive parseCron (the store accepts
+          // them); the prune notice must not carry them raw.
+          expr: "0 9 *\r*\n*",
+          recurring: false,
+          origin: "model",
+          createdAt: at(2026, 1, 1, 0, 0),
+          lastDispatch: at(2026, 2, 28, 9, 0),
+          lastRun: { atMs: at(2026, 2, 28, 9, 2), ok: true },
+        }),
+      ]);
+      const notes: string[] = [];
+      const svc = service(store, [], { now: () => at(2026, 3, 1, 10, 30), notice: (m) => notes.push(m) });
+      const missed = await svc.surfaceMissedOneShots();
+      expect(missed.map((t) => t.id)).toEqual(["done"]);
+      expect(notes).toHaveLength(1);
+      expect(notes[0]).toContain("done, removed");
+      expect(notes[0]!).not.toContain("never recorded");
+      expect(notes[0]!).not.toMatch(/[\r\n]/);
+      expect(notes[0]!).toContain("[U+000D]");
+      svc.stop();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("retires a FAILED one-shot with a failed notice, never the done wording", async () => {
+    const root = await tempRoot();
+    try {
+      const store = new CronStore({ root });
+      await store.save([
+        task("failed", {
+          recurring: false,
+          origin: "model",
+          createdAt: at(2026, 1, 1, 0, 0),
+          lastDispatch: at(2026, 2, 28, 9, 0),
+          // recordLastRun stores ok:false with the worker error; the prune
+          // notice must report the failure, not claim completion.
+          lastRun: { atMs: at(2026, 2, 28, 9, 2), ok: false, error: "boom" },
+        }),
+      ]);
+      const notes: string[] = [];
+      const svc = service(store, [], { now: () => at(2026, 3, 1, 10, 30), notice: (m) => notes.push(m) });
+      const missed = await svc.surfaceMissedOneShots();
+      expect(missed.map((t) => t.id)).toEqual(["failed"]);
+      expect(notes).toHaveLength(1);
+      expect(notes[0]!).toContain("last run failed, removed");
+      expect(notes[0]!).not.toContain("done, removed");
+      expect(notes[0]!).not.toContain("never recorded");
+      svc.stop();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("removes an exact-created-slot one-shot after downtime instead of firing a later slot", async () => {
+    const root = await tempRoot();
+    try {
+      const store = new CronStore({ root });
+      const created = at(2026, 1, 1, 0, 0);
+      let now = created;
+      await store.save([
+        task("exact", { expr: "0 0 1 1 *", recurring: false, origin: "model", createdAt: created }),
+      ]);
+      const fires: Array<{ id: string; slot: number | null }> = [];
+      const notes: string[] = [];
+      const svc = service(store, fires, { now: () => now, notice: (m) => notes.push(m) });
+      await svc.surfaceMissedOneShots();
+      expect(svc.get("exact")).not.toBeNull();
+      now = at(2026, 1, 2, 1, 0);
+      const missed = await svc.surfaceMissedOneShots();
+      expect(missed.map((t) => t.id)).toEqual(["exact"]);
+      expect(svc.get("exact")).toBeNull();
+      expect(notes.join("\n")).toContain("never fired");
+      now = at(2027, 1, 1, 0, 0);
+      await svc.tick();
+      expect(fires).toHaveLength(0);
+      svc.stop();
     } finally {
       await rm(root, { recursive: true, force: true });
     }

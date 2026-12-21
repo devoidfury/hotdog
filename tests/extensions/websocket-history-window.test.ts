@@ -383,6 +383,47 @@ describe("viewLog ships the trailing window", () => {
     expect((page.entries as Array<Record<string, unknown>>).pop()).toEqual(entries[0]);
   });
 
+  it("keeps a leading spawn marker without repeating it on older pages", async () => {
+    const logId = "spawn-window";
+    const lines = [
+      JSON.stringify({
+        ts: "2024-01-01T00:00:00Z",
+        session_id: logId,
+        source: LOG_SOURCE.SESSION_MARKER,
+        content: "",
+        origin_kind: "cron",
+        task: "nightly",
+        slot_ms: 1,
+        slot: "2024-01-01 00:00",
+      }),
+      ...Array.from({ length: 6 }, (_, i) =>
+        JSON.stringify({
+          ts: `2024-01-01T00:00:0${i + 1}Z`,
+          session_id: logId,
+          source: LOG_SOURCE.INPUT,
+          content: `message ${i}`,
+        }),
+      ),
+    ];
+    writeFileSync(join(SESSIONS_DIR, `${logId}.jsonl`), lines.join("\n") + "\n");
+
+    const [viewed] = await send({ type: C2S.VIEW_LOG, logId });
+    const entries = viewed!.entries as Array<Record<string, unknown>>;
+    expect(entries[0]).toMatchObject({ source: LOG_SOURCE.SESSION_MARKER, entryIndex: 0 });
+    expect(entries[1]).toMatchObject({ entryIndex: 2 });
+    expect(wireCountable(entries)).toBe(HISTORY_WINDOW_MESSAGES);
+
+    const [page] = await send({
+      type: C2S.LOAD_OLDER,
+      requestId: 991,
+      logId,
+      olderThan: viewed!.oldestIndex,
+    });
+    const older = page!.entries as Array<Record<string, unknown>>;
+    expect(older.some((entry) => entry.source === LOG_SOURCE.SESSION_MARKER)).toBe(false);
+    expect(older[0]).toMatchObject({ source: LOG_SOURCE.INPUT, entryIndex: 1 });
+  });
+
   it("windowed pages carry no image payloads (ruling C: honest stub, zero base64)", async () => {
     // Every history image ships a stub (over-cap or not): the page is
     // byte-honest and the fetch path answers the cap
@@ -791,6 +832,70 @@ describe("viewLog atIndex: a sub-session view", () => {
     expect(zero[0]!.error).toBeDefined();
     const text = await send({ type: C2S.LOAD_OLDER, requestId: 5, logId: "sub-bad2", atIndex: "6" });
     expect(text[0]!.error).toBeDefined();
+  });
+});
+
+describe("spawn markers in position views", () => {
+  const marker = (logId: string, ts: string, sessionId = logId) => JSON.stringify({
+    ts,
+    session_id: sessionId,
+    source: LOG_SOURCE.SESSION_MARKER,
+    content: "",
+    origin_kind: "cron",
+    task: "nightly",
+    slot_ms: 1,
+    slot: "2024-01-01 00:00",
+  });
+  const input = (logId: string, content: string, i: number) => JSON.stringify({
+    ts: new Date(Date.parse("2024-01-01T00:00:00Z") + i * 1000).toISOString(),
+    session_id: logId,
+    source: LOG_SOURCE.INPUT,
+    content,
+  });
+
+  it("finds an earlier valid marker across a checkpoint compaction boundary", async () => {
+    const logId = "spawn-checkpoint";
+    const lines = [
+      marker(logId, "2024-01-01T00:00:00Z"),
+      input(logId, "before", 1),
+      JSON.stringify({ ts: "2024-01-01T00:00:02Z", session_id: logId, source: LOG_SOURCE.COMPACTION, content: "", checkpoint: true }),
+      ...Array.from({ length: 7 }, (_, i) => input(logId, `m${i}`, i + 3)),
+    ];
+    writeFileSync(join(SESSIONS_DIR, `${logId}.jsonl`), lines.join("\n") + "\n");
+    const [viewed] = await send({ type: C2S.VIEW_LOG, logId, atIndex: 9 });
+    const entries = viewed!.entries as Array<Record<string, unknown>>;
+    expect(entries[0]).toMatchObject({ source: LOG_SOURCE.SESSION_MARKER, entryIndex: 0 });
+    expect(entries.filter((entry) => entry.source === LOG_SOURCE.SESSION_MARKER)).toHaveLength(1);
+    expect(entries[entries.length - 1]!.content).toBe("m6");
+  });
+
+  it("does not carry a marker across a RESET epoch boundary", async () => {
+    const logId = "spawn-reset-position";
+    const lines = [
+      marker(logId, "2024-01-01T00:00:00Z"),
+      input(logId, "before", 1),
+      JSON.stringify({ ts: "2024-01-01T00:00:02Z", session_id: logId, source: LOG_SOURCE.RESET, content: "" }),
+      marker(logId, "2024-01-01T00:00:03Z"),
+      ...Array.from({ length: 6 }, (_, i) => input(logId, `m${i}`, i + 4)),
+    ];
+    writeFileSync(join(SESSIONS_DIR, `${logId}.jsonl`), lines.join("\n") + "\n");
+    const [viewed] = await send({ type: C2S.VIEW_LOG, logId, atIndex: 9 });
+    const entries = viewed!.entries as Array<Record<string, unknown>>;
+    expect(entries[0]).toMatchObject({ source: LOG_SOURCE.SESSION_MARKER, entryIndex: 3 });
+    expect(entries.some((entry) => entry.entryIndex === 0)).toBe(false);
+  });
+
+  it("filters a marker whose session id does not match the viewed log", async () => {
+    const logId = "spawn-wrong-view";
+    const lines = [
+      marker(logId, "2024-01-01T00:00:00Z", "another-session"),
+      ...Array.from({ length: 6 }, (_, i) => input(logId, `m${i}`, i + 1)),
+    ];
+    writeFileSync(join(SESSIONS_DIR, `${logId}.jsonl`), lines.join("\n") + "\n");
+    const [viewed] = await send({ type: C2S.VIEW_LOG, logId });
+    const entries = viewed!.entries as Array<Record<string, unknown>>;
+    expect(entries.some((entry) => entry.source === LOG_SOURCE.SESSION_MARKER)).toBe(false);
+    expect(entries.length).toBeGreaterThan(0);
   });
 });
 

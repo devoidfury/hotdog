@@ -234,9 +234,31 @@ export interface TaskManagerSessionManager {
   getBus?: (sessionId: string) => TaskResultBus | undefined;
 }
 
+/** Spawn origin label: what kind of fire started the worker, and the fire's
+ *  identity. The session-log extension stamps it as a durable session_marker
+ *  log row at session start, so a reloaded or replayed log still says who
+ *  started the session. `stamp` is the preformatted host wall-clock string
+ *  (the cron panel's stamp grammar), carried so renderers never re-derive it. */
+export interface SpawnOriginLabel {
+  /** Fire kind (e.g. "cron"). */
+  kind: string;
+  /** Task name the fire belongs to. */
+  task: string;
+  /** Fire slot, host wall clock ms. */
+  slotMs: number;
+  /** Preformatted local stamp of slotMs (cron panel format). */
+  stamp: string;
+}
+
 export interface SpawnTaskOptions {
   workerModel?: string;
   profile?: string;
+  /**
+   * Spawn origin label (cron fires): stamped onto the worker's agentConfig
+   * and written as a durable session_marker log row at session start.
+   * Absent = no marker (every non-cron spawn).
+   */
+  spawnOrigin?: SpawnOriginLabel;
   /** Explicit model pin, validated against the catalog, locked for the task's lifetime. Supersedes workerModel. */
   pin?: SpawnPin;
   /** Capability requirements resolved against the catalog when no pin is given; loaded-model preference via /running. */

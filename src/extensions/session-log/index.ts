@@ -2,13 +2,16 @@
 // Append-only JSONL audit trail for observability.
 
 import { readFile, access, mkdir } from "node:fs/promises";
+import { closeSync, openSync, readFileSync, readSync } from "node:fs";
 import { HOOKS, hookDispatchSeq, type GateAction } from "@core/hooks.ts";
+import { OUTPUT_EVENT, type OutputEvent } from "@core/context/output.ts";
 import { stripNulls } from "@utils/objects.ts";
 import { CoreContext, ExtensionInstance } from "@core/extensions/types.ts";
 import { isWrapperPart, isToolResultPart } from "@core/context/wrappers.ts";
 import { formatError } from "@core/error.ts";
 import { logger } from "@utils/logger.ts";
 import { applyContentFilter } from "@core/content-filter.ts";
+import { spawnOriginKey, spawnOriginText } from "@utils/spawn-origin.ts";
 
 import {
   drainWrites,
@@ -18,7 +21,7 @@ import {
   queuedFsyncAppend,
 } from "./record-count.ts";
 
-import { LOG_SOURCE, LOG_VERSION, MAX_CONSECUTIVE_AUTO_RESUMES, isCountedLogEntry, sessionPath, sessionsDir, type LogEntry } from "@core/session/session-log.ts";
+import { LOG_SOURCE, LOG_VERSION, MAX_CONSECUTIVE_AUTO_RESUMES, isCountedLogEntry, isSpawnMarkerEntry, sessionPath, sessionsDir, type LogEntry } from "@core/session/session-log.ts";
 import {
   reconcileSessionIndex,
   syncSessionFromLog,
@@ -144,6 +147,20 @@ function messageToLogEntry(
  */
 let reconciledDir: string | null = null;
 
+type SpawnMarkerSink = { emit: (event: OutputEvent) => void };
+
+interface SpawnMarkerWrite {
+  entry: LogEntry;
+  promise: Promise<void>;
+  sinks: Set<SpawnMarkerSink>;
+  onCommitted: Set<(entry: LogEntry) => void>;
+}
+
+// Extension instances share the process-wide append queue. Coordinate the
+// marker itself here too: two instances dispatching the first message must
+// join one write, rather than enqueueing two identical origin rows.
+const spawnMarkerWrites = new Map<string, SpawnMarkerWrite>();
+
 /**
  * Create the session log extension.
  * Uses the current agent's session ID (from the hook context) for the log file.
@@ -206,6 +223,18 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
   // /model rebuild, profile switch) or after a rewind checkpoint (the map
   // entry drops so the post-reset slice carries the prompt again).
   const loggedPrompts = new Map<string, string>();
+  // Spawn-origin marker entries keyed by session. Retained so a rewind can
+  // re-emit the row below a RESET; dropped at SESSION_END like the other caches.
+  const spawnMarkers = new Map<string, LogEntry>();
+  // Sessions the rewind path has PROVEN marker-free on disk (negative cache,
+  // keyed by session beside spawnMarkers and reclaimed with it at
+  // SESSION_END -- the reclaim trace: live-session deletion fires SESSION_END
+  // (SessionManager.deleteSession / websocket teardown), CLI deletes run in
+  // another process, and a removed log can never be rewound (no live agent),
+  // so a same-id revive with a later marker is outside this cache's life).
+  // Invalidated wherever a marker can appear: a committed marker write drops
+  // the entry, and a labeled rewind agent bypasses the cache entirely.
+  const spawnMarkerAbsent = new Set<string>();
   // Track the most recent session ID so readEntries/getLogPath work correctly.
   let lastSessionId: string | null = null;
 
@@ -331,6 +360,195 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
     return queuedAppend(sessionId, logPath, serializeEntry(entry, LOG_SOURCE.SYSTEM_PROMPT, sessionId), LOG_SOURCE.SYSTEM_PROMPT, dispatchSeq);
   };
 
+  /**
+   * Spawn-origin marker: written at the session's FIRST context message,
+   * above the system_prompt and input rows of the same dispatch. Workers never
+   * fire SESSION_CREATE (they skip the SessionManager), so the session_start
+   * header has no worker seam to ride. Checkpoints re-emit the row below RESET
+   * so the current epoch retains the origin. The initial write is a plain audit
+   * append and emits a live notice for already-attached sockets; a checkpoint
+   * uses fsync when the marker is the tail record.
+   */
+  const recordSpawnMarker = (agent: {
+    sessionId?: string;
+    config?: Record<string, unknown> | null;
+    sink?: SpawnMarkerSink | null;
+  }, dispatchSeq?: number): Promise<void> | undefined => {
+    const sessionId = agent.sessionId || "unknown";
+    if (spawnMarkers.has(sessionId)) return;
+    const origin = agent.config?.spawnOrigin;
+    if (origin === null || typeof origin !== "object") return;
+    const { kind, task, stamp, slotMs } = origin as Record<string, unknown>;
+    if (
+      typeof kind !== "string" ||
+      typeof task !== "string" ||
+      typeof stamp !== "string" ||
+      typeof slotMs !== "number" ||
+      !Number.isFinite(slotMs)
+    ) {
+      return;
+    }
+    const logPath = resolveLogPath(sessionId);
+    if (!logPath) return;
+
+    const inFlight = spawnMarkerWrites.get(logPath);
+    if (inFlight) {
+      if (agent.sink) inFlight.sinks.add(agent.sink);
+      inFlight.onCommitted.add((entry) => spawnMarkers.set(sessionId, entry));
+      return inFlight.promise;
+    }
+
+    const existing = readSpawnMarkerFromDisk(logPath, sessionId);
+    if (existing) {
+      spawnMarkers.set(sessionId, existing);
+      spawnMarkerAbsent.delete(sessionId);
+      return;
+    }
+    const entry: LogEntry = {
+      ts: new Date().toISOString(),
+      session_id: sessionId,
+      source: LOG_SOURCE.SESSION_MARKER,
+      v: LOG_VERSION,
+      content: "",
+      origin_kind: kind,
+      task,
+      slot_ms: slotMs,
+      slot: stamp,
+    };
+    const state: SpawnMarkerWrite = {
+      entry,
+      promise: Promise.resolve(),
+      sinks: new Set(agent.sink ? [agent.sink] : []),
+      onCommitted: new Set([(committed) => {
+        spawnMarkers.set(sessionId, committed);
+        spawnMarkerAbsent.delete(sessionId);
+      }]),
+    };
+    // Enqueue synchronously, before any suspension, then commit only after
+    // the append settles. A failed write leaves no committed entry behind.
+    const append = queuedAppend(
+      sessionId,
+      logPath,
+      serializeEntry(entry, LOG_SOURCE.SESSION_MARKER, sessionId),
+      LOG_SOURCE.SESSION_MARKER,
+      dispatchSeq,
+    );
+    state.promise = append.then(
+      () => {
+        spawnMarkerWrites.delete(logPath);
+        for (const committed of state.onCommitted) committed(entry);
+        const key = spawnOriginKey(entry);
+        // The house live path (Agent.emitOutput) runs every ui.event through
+        // the content:filter chain before the sink; these are raw sinks, so
+        // filter explicitly here -- unfiltered, the live banner leaks what
+        // the persisted row and every replay frame scrub.
+        let notice: Record<string, unknown>;
+        try {
+          const filtered = applyContentFilter(
+            core.hooks,
+            "ui.event",
+            {
+              content: spawnOriginText(entry),
+              spawnOrigin: true,
+              ...(key !== undefined ? { spawnOriginKey: key } : {}),
+            },
+            // EventName string, like every other ui.event filter call site
+            // (Agent.emitOutput); the numeric OUTPUT_EVENT id here would be
+            // a trap for a filter branching on meta.type.
+            { type: "system_message" },
+          );
+          if (!filtered || typeof filtered !== "object" || Array.isArray(filtered)) {
+            throw new Error("[content:filter] ui.event handler returned a non-object value");
+          }
+          notice = filtered as Record<string, unknown>;
+        } catch (err) {
+          logger.error(`[session-log] spawn marker notice failed: ${formatError(err)}`);
+          return;
+        }
+        for (const sink of state.sinks) {
+          try {
+            sink.emit({ type: OUTPUT_EVENT.SYSTEM_MESSAGE, ...notice } as OutputEvent);
+          } catch (err) {
+            logger.error(`[session-log] spawn marker notice failed: ${formatError(err)}`);
+          }
+        }
+      },
+      (err: unknown) => {
+        spawnMarkerWrites.delete(logPath);
+        throw err;
+      },
+    );
+    spawnMarkerWrites.set(logPath, state);
+    // The hook waits on this promise through allSettled. This side handler
+    // also covers a fire-and-forget dispatch whose message append failed first.
+    state.promise.catch(() => {});
+    return state.promise;
+  };
+
+  // Fast-path the usual first-line marker. If a failed earlier write left the
+  // marker elsewhere in the log, fall back to a full scan so a reload never
+  // appends a second origin. No await occurs before checkpoint enqueueing.
+  const readSpawnMarkerFromDisk = (logPath: string, sessionId: string): LogEntry | undefined => {
+    const normalize = (entry: LogEntry): LogEntry => ({
+      ts: entry.ts,
+      session_id: sessionId,
+      source: LOG_SOURCE.SESSION_MARKER,
+      v: LOG_VERSION,
+      content: "",
+      origin_kind: entry.origin_kind,
+      task: entry.task,
+      slot_ms: entry.slot_ms,
+      slot: entry.slot,
+    });
+    try {
+      const fd = openSync(logPath, "r");
+      try {
+        const buf = Buffer.alloc(64 * 1024);
+        const bytesRead = readSync(fd, buf, 0, buf.length, 0);
+        const firstLine = buf.subarray(0, bytesRead).toString("utf8").split("\n", 1)[0];
+        if (firstLine) {
+          try {
+            const entry = JSON.parse(firstLine) as LogEntry;
+            if (isSpawnMarkerEntry(entry, sessionId)) return normalize(entry);
+          } catch {}
+        }
+        let latest: LogEntry | undefined;
+        for (const line of readFileSync(logPath, "utf8").split("\n")) {
+          if (!line) continue;
+          try {
+            const entry = JSON.parse(line) as LogEntry;
+            if (isSpawnMarkerEntry(entry, sessionId)) latest = normalize(entry);
+          } catch {}
+        }
+        return latest;
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      return;
+    }
+  };
+
+  // Bounded probe (the fix-4 approach): read the log's first 64 KB and look
+  // for the serialized marker source. A miss lets the rewind cache the
+  // session negative; a false positive only costs the full scan this gate
+  // exists to avoid, never correctness. Unreadable/missing file: nothing to
+  // find (the rewind itself creates the log).
+  const headContainsMarkerSource = (logPath: string): boolean => {
+    try {
+      const fd = openSync(logPath, "r");
+      try {
+        const buf = Buffer.alloc(64 * 1024);
+        const bytesRead = readSync(fd, buf, 0, buf.length, 0);
+        return buf.subarray(0, bytesRead).toString("utf8").includes(`"${LOG_SOURCE.SESSION_MARKER}"`);
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      return false;
+    }
+  };
+
   return {
     hooks: {
       [HOOKS.SESSION_CREATE]: async (payload: {
@@ -379,6 +597,8 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
         if (typeof sessionId !== "string" || sessionId === "") return;
         openTurns.delete(sessionId);
         loggedPrompts.delete(sessionId);
+        spawnMarkers.delete(sessionId);
+        spawnMarkerAbsent.delete(sessionId);
         restoringSessions.delete(sessionId);
         for (const [key, rec] of barrierFailures) {
           if (rec.sessionId === sessionId) barrierFailures.delete(key);
@@ -407,6 +627,8 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
           profileName?: string;
           reasoningStatus?: { effort?: string };
           context?: { getSystemPrompt?: () => string | null };
+          config?: Record<string, unknown> | null;
+          sink?: { emit: (event: OutputEvent) => void } | null;
         };
       }) => {
         const { message, agent } = payload;
@@ -414,12 +636,19 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
         // Skip logging this session's replayed entries (never another
         // session's: the suppression set is keyed per session).
         if (agent?.sessionId && restoringSessions.has(agent.sessionId)) return;
-        // Both records enter the write queue synchronously (prompt first);
-        // awaiting before the message enqueue would break dispatch-order
-        // serialization for floating dispatches.
+        // All three records enter the write queue synchronously (marker
+        // first, then prompt); awaiting before an enqueue would break
+        // dispatch-order serialization for floating dispatches.
+        const markerWrite = recordSpawnMarker(agent, seq);
         const promptWrite = recordSystemPrompt(agent, seq);
-        await appendMessageEntry(agent, message, false, seq);
-        if (promptWrite) await promptWrite;
+        const messageWrite = appendMessageEntry(agent, message, false, seq);
+        const settled = await Promise.allSettled(
+          [markerWrite, promptWrite, messageWrite].filter(
+            (write): write is Promise<void> => write !== undefined,
+          ),
+        );
+        const failure = settled.find((result) => result.status === "rejected");
+        if (failure?.status === "rejected") throw failure.reason;
         // Confirm-before-mirror (owner decision): a switch reaches the row
         // only once a conversation entry proves it real; mirrored
         // unconditionally it would stick forever under the rebuild's COALESCE.
@@ -473,6 +702,30 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
         // records the prompt again below the checkpoint.
         loggedPrompts.delete(sessionId);
 
+        const inFlightMarker = spawnMarkerWrites.get(logPath)?.entry;
+        // Disk lookup gate (M2): an ordinary session's rewind must not
+        // synchronously read (let alone full-parse) the log. Labeled spawns
+        // keep the recovery scan; unlabeled ones fall back to it only when
+        // the 64 KB head still shows a marker (the reload belt), and a head
+        // without one is cached negative so repeated rewinds read nothing.
+        let spawnMarker = spawnMarkers.get(sessionId) ?? inFlightMarker;
+        if (spawnMarker === undefined && !spawnMarkerAbsent.has(sessionId)) {
+          const labeled =
+            (agent as { config?: Record<string, unknown> | null } | undefined)?.config?.spawnOrigin != null;
+          if (labeled || headContainsMarkerSource(logPath)) {
+            spawnMarker = readSpawnMarkerFromDisk(logPath, sessionId);
+          } else {
+            spawnMarkerAbsent.add(sessionId);
+          }
+        }
+        // Re-emit with the ORIGINAL ts: spawnOriginKey (session_id:ts) is the
+        // identity shared by the live banner and replayed frames, so a fresh
+        // ts would mint a second key for one origin. The row attests its
+        // re-position by its log index below RESET, not by its timestamp.
+        const spawnMarkerEntry: LogEntry | undefined = spawnMarker
+          ? { ...spawnMarker }
+          : undefined;
+
         const resetEntry = stripNulls({
           ts: new Date().toISOString(),
           session_id: sessionId,
@@ -496,12 +749,20 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
         const keptMessages = (newContext || []).filter((m) => m.role !== "system");
         const openKind = openTurns.get(sessionId);
         let done: Promise<void>;
-        // Tail determination: marker if re-emitted, else last kept message,
-        // else the reset entry alone.
-        if (keptMessages.length === 0 && openKind === undefined) {
+        // Tail determination: a re-emitted spawn marker, the last kept message,
+        // or the reset entry alone. The spawn marker leads the new epoch, below
+        // RESET and above kept history; if it is the only following record, it
+        // becomes the fsync tail so the RESET remains durable.
+        if (keptMessages.length === 0 && openKind === undefined && !spawnMarkerEntry) {
           done = queuedFsyncAppend(sessionId, logPath, serializeEntry(resetEntry, LOG_SOURCE.RESET, sessionId), LOG_SOURCE.RESET, seq);
         } else {
           done = queuedAppend(sessionId, logPath, serializeEntry(resetEntry, LOG_SOURCE.RESET, sessionId), LOG_SOURCE.RESET, seq);
+          if (spawnMarkerEntry) {
+            const isTail = keptMessages.length === 0 && openKind === undefined;
+            done = isTail
+              ? queuedFsyncAppend(sessionId, logPath, serializeEntry(spawnMarkerEntry, LOG_SOURCE.SESSION_MARKER, sessionId), LOG_SOURCE.SESSION_MARKER, seq)
+              : queuedAppend(sessionId, logPath, serializeEntry(spawnMarkerEntry, LOG_SOURCE.SESSION_MARKER, sessionId), LOG_SOURCE.SESSION_MARKER, seq);
+          }
           for (let i = 0; i < keptMessages.length; i++) {
             // appendMessageEntry queues synchronously before its first await.
             const isTail = openKind === undefined && i === keptMessages.length - 1;
@@ -523,6 +784,7 @@ export async function create(core: CoreContext): Promise<ExtensionInstance> {
           done = queuedFsyncAppend(sessionId, logPath, serializeEntry(marker, LOG_SOURCE.TURN_STARTED, sessionId), LOG_SOURCE.TURN_STARTED, seq);
         }
         await done;
+        if (spawnMarkerEntry) spawnMarkers.set(sessionId, spawnMarkerEntry);
         // The reset moved the replay window and wiped all durability facts:
         // rebuild the row (and drop open_calls) from the checkpointed log.
         await safeIndex("rewind", () => syncSessionFromLog(sessionId));

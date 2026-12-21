@@ -51,7 +51,7 @@ function render(opts: {
   error?: string | null;
   adding?: boolean;
   onDelete?: (name: string) => void;
-  onAdd?: (name: string, expr: string, prompt: string, profile: string | undefined) => void;
+  onAdd?: (name: string, expr: string, prompt: string, profile: string | undefined, recurring: boolean) => void;
   onAdding?: (open: boolean) => void;
 } = {}): HTMLElement {
   const host = document.createElement("div");
@@ -120,8 +120,8 @@ describe("cron panel controller", () => {
     deleteCronTask("nightly");
     expect(wire.ops[1]).toEqual({ requestId: 2, op: "delete", name: "nightly" });
 
-    addCronTask("n", "0 9 * * *", "p", undefined);
-    expect(wire.ops[2]).toEqual({ requestId: 3, op: "add", name: "n", expr: "0 9 * * *", prompt: "p" });
+    addCronTask("n", "0 9 * * *", "p", undefined, true);
+    expect(wire.ops[2]).toEqual({ requestId: 3, op: "add", name: "n", expr: "0 9 * * *", prompt: "p", recurring: true });
     // The round trip is in flight: the form stays open so a refusal cannot
     // discard the typed text.
     expect(cronAtom().adding).toBe(true);
@@ -189,42 +189,75 @@ describe("cron panel view", () => {
   });
 
   it("the add form submits name, expr and prompt, and refuses an incomplete one", () => {
-    const seen: Array<[string, string, string, string | undefined]> = [];
+    const seen: Array<[string, string, string, string | undefined, boolean]> = [];
     const root = render({ adding: true, onAdd: (...a) => seen.push(a) });
     const form = root.querySelector(".cron-add") as unknown as HTMLFormElement;
-    // The dom-helper selector grammar has no quoted attribute values, so the
-    // three fields are addressed by their declaration order.
-    const inputs = form.querySelectorAll("input") as unknown as Array<{ value: string }>;
-    const set = (i: number, value: string): void => {
-      inputs[i]!.value = value;
-    };
+    // Addressed by name, not declaration order: the once-checkbox is a third
+    // <input> inside this form now.
+    const name = form.querySelector('[name="name"]') as unknown as { value: string };
+    const expr = form.querySelector('[name="expr"]') as unknown as { value: string };
+    const ta = form.querySelector("textarea") as unknown as { value: string; rows: number };
+    // The prompt is a textarea on its own line: readable and editable before
+    // it becomes a durable side effect.
+    expect(ta).toBeTruthy();
     form.dispatchEvent(new Event("submit"));
     expect(seen).toEqual([]);
 
-    set(0, "n");
-    set(1, "0 9 * * *");
-    set(2, "p");
+    name.value = "n";
+    expr.value = "0 9 * * *";
+    ta.value = "p";
     form.dispatchEvent(new Event("submit"));
-    expect(seen).toEqual([["n", "0 9 * * *", "p", undefined]]);
+    expect(seen).toEqual([["n", "0 9 * * *", "p", undefined, true]]);
   });
 
   it("the add form's profile combobox leads with the cron default and submits the pick", () => {
-    const seen: Array<[string, string, string, string | undefined]> = [];
+    const seen: Array<[string, string, string, string | undefined, boolean]> = [];
     const root = render({ adding: true, profiles: ["fixer", "explorer"], onAdd: (...a) => seen.push(a) });
     const form = root.querySelector(".cron-add") as unknown as HTMLFormElement;
     const trigger = form.querySelector("#cron-profile-select") as unknown as HTMLElement;
     // Placeholder first: an unpicked form reads as the cron default.
     expect(trigger.textContent).toBe(CRON_DEFAULT_PROFILE_LABEL);
-    const inputs = form.querySelectorAll("input") as unknown as Array<{ value: string }>;
-    inputs[0]!.value = "n";
-    inputs[1]!.value = "0 9 * * *";
-    inputs[2]!.value = "p";
+    const name = form.querySelector('[name="name"]') as unknown as { value: string };
+    const expr = form.querySelector('[name="expr"]') as unknown as { value: string };
+    const ta = form.querySelector("textarea") as unknown as { value: string };
+    name.value = "n";
+    expr.value = "0 9 * * *";
+    ta.value = "p";
     form.dispatchEvent(new Event("submit"));
-    expect(seen).toEqual([["n", "0 9 * * *", "p", undefined]]);
+    expect(seen).toEqual([["n", "0 9 * * *", "p", undefined, true]]);
     // The pick rides the panel atom (the trigger is a button, not a field).
     cronAtom({ ...cronAtom(), profile: "fixer" });
     form.dispatchEvent(new Event("submit"));
-    expect(seen[1]).toEqual(["n", "0 9 * * *", "p", "fixer"]);
+    expect(seen[1]).toEqual(["n", "0 9 * * *", "p", "fixer", true]);
+  });
+
+  it("the fires-once checkbox rides the atom and submits recurring false/true", () => {
+    const seen: Array<[string, string, string, string | undefined, boolean]> = [];
+    const root = render({ adding: true, onAdd: (...a) => seen.push(a) });
+    const form = root.querySelector(".cron-add") as unknown as HTMLFormElement;
+    // Addressed by name, not declaration order: the once-checkbox is a third
+    // <input> inside this form now.
+    const name = form.querySelector('[name="name"]') as unknown as { value: string };
+    const expr = form.querySelector('[name="expr"]') as unknown as { value: string };
+    const ta = form.querySelector("textarea") as unknown as { value: string };
+    name.value = "n";
+    expr.value = "0 9 * * *";
+    ta.value = "p";
+    // Checkbox off: the op carries recurring true.
+    form.dispatchEvent(new Event("submit"));
+    expect(seen).toEqual([["n", "0 9 * * *", "p", undefined, true]]);
+    // The checkbox itself toggles the atom (a change event off the input).
+    const box = form.querySelector(".cron-once-box") as unknown as HTMLInputElement;
+    box.checked = true;
+    box.dispatchEvent(new Event("change"));
+    expect(cronAtom().once).toBe(true);
+    // Checkbox on: the op carries recurring false.
+    form.dispatchEvent(new Event("submit"));
+    expect(seen[1]).toEqual(["n", "0 9 * * *", "p", undefined, false]);
+    // A fresh form resets the pick: no stale one-shot rides into the next add.
+    setCronAdding(false);
+    setCronAdding(true);
+    expect(cronAtom().once).toBe(false);
   });
 
   it("the last-run stamp renders the wire value verbatim (no client re-derivation)", () => {

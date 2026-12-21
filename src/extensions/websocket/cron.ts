@@ -21,6 +21,7 @@ export interface CronPanelService {
   rows(): CronTaskWire[];
   /** Remove one task by name. False when no such task. */
   remove(id: string): Promise<boolean>;
-  /** Schedule one recurring task; `name` and `profile` are optional. */
-  add(input: { expr: string; prompt: string; name?: string; profile?: string }): Promise<void>;
+  /** Schedule one task; `name`, `profile` and `recurring` are optional
+   *  (recurring absent = true). */
+  add(input: { expr: string; prompt: string; name?: string; profile?: string; recurring?: boolean }): Promise<void>;
 }

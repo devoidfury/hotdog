@@ -12,6 +12,7 @@ import { HOOKS } from "../hooks.ts";
 import { parseJsonLines } from "@utils/json-lines.ts";
 import { logger } from "@utils/logger.ts";
 import { spoofSafe } from "@utils/spoof.ts";
+import { isSpawnMarkerEntry as isSpawnMarkerFields, SPAWN_MARKER_SOURCE } from "@utils/spawn-origin.ts";
 import { isSafeSessionId } from "./session-id.ts";
 // The cycle with session-index (it imports this module too) is call-time
 // only -- neither side touches the other's bindings during module evaluation.
@@ -72,6 +73,17 @@ export const LOG_SOURCE = {
   NESTED_TOOL_RESULT: "nested_tool_result",
   /** Session header: initial model and profile. Survives index loss. Never replayed. */
   SESSION_START: "session_start",
+  /**
+   * Spawn-origin marker: written at session start for a worker spawned with a
+   * spawn-origin label (cron fires), and re-emitted below RESET checkpoints so
+   * the current epoch retains it. Carries `origin_kind`, `task`, `slot_ms` and
+   * the preformatted `slot` stamp. Workers never fire SESSION_CREATE (they skip
+   * the SessionManager), so the session_start header has no worker seam to ride.
+   * Never counted (outside MESSAGE_LOG_SOURCES) and never replayed into the
+   * model context as conversation; replay.ts paints it as a system notice at
+   * its log position on attach/reconnect.
+   */
+  SESSION_MARKER: SPAWN_MARKER_SOURCE,
   /** Runtime profile switch (via /profile). Records from/to. Never replayed. */
   PROFILE_SWITCH: "profile_switch",
   /**
@@ -157,6 +169,19 @@ export interface LogEntry {
   role?: string;
   result?: string;
   [key: string]: unknown;
+}
+
+export interface SpawnMarkerEntry extends LogEntry {
+  origin_kind: string;
+  task: string;
+  slot: string;
+  slot_ms: number;
+}
+
+/** Validate the durable shape shared by the writer's reload path and the
+ *  sessions list, including the file's own session identity. */
+export function isSpawnMarkerEntry(value: unknown, sessionId: string): value is SpawnMarkerEntry {
+  return isSpawnMarkerFields(value, sessionId);
 }
 
 /**

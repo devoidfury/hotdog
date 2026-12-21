@@ -6,6 +6,7 @@
 
 import { describe, it, expect } from "bun:test";
 import { HOOKS } from "@core/hooks.ts";
+import { OUTPUT_EVENT } from "@core/context/output.ts";
 import { AgentError, LlmError } from "@core/error.ts";
 import type { Message } from "@core/context/message.ts";
 import { buildStreamResponse, createFixture, MockLLMClient, MockTool, simpleTool } from "../helpers.ts";
@@ -60,6 +61,35 @@ function toolCallSeq(name: string, id: string): Record<string, unknown>[] {
 const emptySeq = () => buildStreamResponse({ usage: { total_tokens: 5 } });
 
 describe("Agent run-loop driver", () => {
+  it("awaits first-message hooks before the live user echo", async () => {
+    const events: string[] = [];
+    let release!: () => void;
+    let started!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const hookStarted = new Promise<void>((resolve) => { started = resolve; });
+    const { agent, hooks } = createFixture({
+      sink: {
+        emit(event) {
+          if (event.type === OUTPUT_EVENT.USER_MESSAGE) events.push("user");
+        },
+      },
+    });
+    let markerSeen = false;
+    hooks.on(HOOKS.CONTEXT_MESSAGE, async () => {
+      if (markerSeen) return;
+      markerSeen = true;
+      started();
+      await gate;
+      events.push("marker");
+    });
+    const running = agent.run("go");
+    await hookStarted;
+    expect(events).not.toContain("user");
+    release();
+    await running;
+    expect(events).toEqual(["marker", "user"]);
+  });
+
   // ── Iteration cap / wrap-up (driver-owned bounds) ─────────────────────────
 
   it("reaches the cap, makes one tools-off wrap-up call, and returns its summary", async () => {

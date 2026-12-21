@@ -64,11 +64,17 @@ export interface CliFlagDef {
   hasValue?: boolean;               // derived from type if not provided
   /** Also selects the subcommand named after this flag's long form. */
   isSubcommand?: boolean;
-  /** Consume this flag ONLY as a trailing `<flag> <value>` pair: anywhere
-   *  else in argv the token is positional text (a prompt may legitimately
-   *  contain it). Cron's --worker-profile rides this so parseArgs does not
-   *  eat the token inside a prompt. */
+  /** Consume this flag ONLY from the tail of argv: a trailing boolean, or a
+   *  trailing `<flag> <value>` pair. Anywhere else in argv the token is
+   *  positional text (a prompt may legitimately contain it). Cron's
+   *  --worker-profile and --once ride this so parseArgs does not eat the
+   *  tokens inside a prompt. */
   trailing?: boolean;
+  /** Subcommands that declare this trailing flag. A trailing flag is consumed
+   *  only when the command being parsed is one of these; for any other
+   *  subcommand the token is an unknown flag (UnknownFlag), so a neighboring
+   *  subcommand never silently loses it. Absent = global (any command). */
+  subcommands?: string[];
   default?: unknown;                // extension defaults
   parse?: (value: string) => unknown;  // custom parser
 }

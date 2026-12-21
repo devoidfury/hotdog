@@ -9,15 +9,24 @@
       "long": "--worker-profile",
       "type": "string",
       "trailing": true,
+      "subcommands": ["cron"],
       "description": "Worker profile a `cron add` fire spawns under (default: the cron-default fallback). Namespaced away from the core --profile session flag, and trailing-only: parseArgs consumes it as a flag only in the last pair position, so a prompt may contain the token elsewhere"
+    },
+    {
+      "long": "--once",
+      "type": "boolean",
+      "trailing": true,
+      "subcommands": ["cron"],
+      "description": "Make `cron add` a one-shot: it fires once, keeps its row (and its lastRun) until its slot leaves the catchup window, then is removed. Trailing-only like --worker-profile, so a prompt may contain the token elsewhere; a boolean, so it never consumes a following token"
     }
   ],
   "cli:subcommands": [
     {
       "name": "cron",
-      "description": "Scheduled tasks: 'cron list' | 'cron delete <name>' | 'cron add <name> <expr> <prompt...> [--worker-profile <name>]'",
+      "description": "Scheduled tasks: 'cron list' | 'cron delete <name>' | 'cron add <name> <expr> <prompt...> [--once] [--worker-profile <name>]'",
       "options": [
-        { "name": "--worker-profile", "type": "string", "description": "Worker profile the fire spawns under (absent = the cron-default fallback)" }
+        { "name": "--worker-profile", "type": "string", "description": "Worker profile the fire spawns under (absent = the cron-default fallback)" },
+        { "name": "--once", "type": "boolean", "description": "Schedule a one-shot: fires once, then is removed once its slot leaves the catchup window" }
       ]
     }
   ],

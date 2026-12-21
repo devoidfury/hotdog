@@ -15,6 +15,8 @@ import {
 import { LOG_SOURCE, type LogEntry } from "@core/session/session-log.ts";
 import type { ToolRegistry } from "@core/extensions/tool-registry.ts";
 import { MAX_WIRE_IMAGE_BASE64_BYTES, S2C } from "@extensions/websocket/protocol.ts";
+import { toS2CMessage } from "@extensions/websocket/wire-messages.ts";
+import { OUTPUT_EVENT } from "@core/context/output.ts";
 import type { AgentLike } from "@core/session/index.ts";
 import { Message, type ImageAttachment } from "@core/context/message.ts";
 import type { WebSocketQuestionBridge } from "@extensions/websocket/question-input.ts";
@@ -1062,5 +1064,137 @@ describe("origin attribution across replay", () => {
     const out = received(ws);
     expect(out[0]).toMatchObject({ type: S2C.USER_MESSAGE, content: "typed" });
     expect("origin" in out[0]!).toBe(false);
+  });
+});
+
+describe("replayLogSlice session_marker", () => {
+  const marker = (over: Record<string, unknown>) =>
+    ({
+      ts: "2026-10-20T00:00:00.000Z",
+      session_id: "s1",
+      source: LOG_SOURCE.SESSION_MARKER,
+      content: "",
+      origin_kind: "cron fire",
+      task: "nightly",
+      slot_ms: 1792108800000,
+      slot: "2026-10-20 00:00",
+      ...over,
+    }) as unknown as LogEntry;
+
+  it("replays the spawn banner as a system notice, at its log position", () => {
+    const ws = createWsMockWs();
+    replayLogSlice(
+      ws,
+      "s1",
+      [
+        marker({}),
+        { ts: "2026-10-20T00:00:01.000Z", session_id: "s1", source: LOG_SOURCE.INPUT, content: "go" },
+      ] as unknown as LogEntry[],
+      0,
+    );
+    const out = received(ws);
+    expect(out[0]).toMatchObject({
+      type: S2C.SYSTEM_MESSAGE,
+      sessionId: "s1",
+      content: 'This session was started by cron fire -- task "nightly" @ 2026-10-20 00:00',
+      spawnOrigin: true,
+      spawnOriginKey: "s1:2026-10-20T00:00:00.000Z",
+      entryIndex: 0,
+    });
+    expect(out[1]).toMatchObject({ type: S2C.USER_MESSAGE, content: "go" });
+  });
+
+  it("degrades to the bare kind when the row carries no task or stamp", () => {
+    const ws = createWsMockWs();
+    replayLogSlice(ws, "s1", [marker({ task: "", slot: "" })], 0);
+    expect(received(ws)[0]).toMatchObject({
+      type: S2C.SYSTEM_MESSAGE,
+      content: "This session was started by cron fire",
+    });
+  });
+
+  it("includes a leading marker when a full replay starts after the history window", () => {
+    const ws = createWsMockWs();
+    const entries = [
+      marker({}),
+      ...Array.from({ length: 6 }, (_, i) => ({
+        ts: `2026-10-20T00:00:0${i + 1}.000Z`,
+        session_id: "s",
+        source: i % 2 === 0 ? LOG_SOURCE.INPUT : LOG_SOURCE.LLM,
+        content: `message ${i}`,
+      })),
+    ] as unknown as LogEntry[];
+    replayLogSlice(ws, "s1", entries, 2, undefined, undefined, true);
+    const out = received(ws);
+    expect(out[0]).toMatchObject({
+      type: S2C.SYSTEM_MESSAGE,
+      content: 'This session was started by cron fire -- task "nightly" @ 2026-10-20 00:00',
+    });
+    expect(out.filter((frame) => frame.type === S2C.SYSTEM_MESSAGE)).toHaveLength(1);
+  });
+
+  it("does not replay leading markers into a delta", () => {
+    const ws = createWsMockWs();
+    const entries = [marker({}), { ts: "2026-10-20T00:00:01.000Z", session_id: "s", source: LOG_SOURCE.INPUT, content: "go" }] as unknown as LogEntry[];
+    replayLogSlice(ws, "s1", entries, 1);
+    expect(received(ws).some((frame) => frame.type === S2C.SYSTEM_MESSAGE)).toBe(false);
+  });
+
+  it("uses the same additive metadata for live marker frames", () => {
+    const frame = toS2CMessage({
+      type: OUTPUT_EVENT.SYSTEM_MESSAGE,
+      content: "This session was started by cron",
+      spawnOrigin: true,
+      spawnOriginKey: "s1:2026-10-20T00:00:00.000Z",
+    } as any, "s1");
+    expect(frame).toMatchObject({
+      type: S2C.SYSTEM_MESSAGE,
+      spawnOrigin: true,
+      spawnOriginKey: "s1:2026-10-20T00:00:00.000Z",
+    });
+  });
+
+  it("rejects a marker owned by another session", () => {
+    const ws = createWsMockWs();
+    replayLogSlice(ws, "s1", [
+      marker({ session_id: "another-session" }),
+      { ts: "2026-10-20T00:00:01.000Z", session_id: "s1", source: LOG_SOURCE.INPUT, content: "go" },
+    ] as unknown as LogEntry[], 0);
+    const out = received(ws);
+    expect(out.some((frame) => frame.type === S2C.SYSTEM_MESSAGE)).toBe(false);
+    expect(out[0]).toMatchObject({ type: S2C.USER_MESSAGE, content: "go" });
+  });
+
+  it("keeps only the latest marker in a full replay", () => {
+    const ws = createWsMockWs();
+    replayLogSlice(ws, "s1", [
+      marker({ task: "older", ts: "2026-10-20T00:00:00.000Z" }),
+      marker({ task: "latest", ts: "2026-10-20T00:00:01.000Z" }),
+      { ts: "2026-10-20T00:00:02.000Z", session_id: "s1", source: LOG_SOURCE.INPUT, content: "go" },
+    ] as unknown as LogEntry[], 0, undefined, undefined, true);
+    const banners = received(ws).filter((frame) => frame.type === S2C.SYSTEM_MESSAGE);
+    expect(banners).toHaveLength(1);
+    expect(banners[0]).toMatchObject({ entryIndex: 1, content: expect.stringContaining("latest") });
+  });
+
+  it("uses only the latest valid marker before a windowed replay", () => {
+    const ws = createWsMockWs();
+    const entries = [
+      marker({ task: "older", ts: "2026-10-20T00:00:00.000Z" }),
+      marker({ task: "latest", ts: "2026-10-20T00:00:01.000Z" }),
+      ...Array.from({ length: 6 }, (_, i) => ({
+        ts: `2026-10-20T00:00:0${i + 2}.000Z`,
+        session_id: "s1",
+        source: LOG_SOURCE.INPUT,
+        content: `message ${i}`,
+      })),
+    ] as unknown as LogEntry[];
+    replayLogSlice(ws, "s1", entries, 3, undefined, undefined, true);
+    const banners = received(ws).filter((frame) => frame.type === S2C.SYSTEM_MESSAGE);
+    expect(banners).toHaveLength(1);
+    expect(banners[0]).toMatchObject({
+      content: 'This session was started by cron fire -- task "latest" @ 2026-10-20 00:00',
+      entryIndex: 1,
+    });
   });
 });

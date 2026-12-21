@@ -318,6 +318,26 @@ describe("TaskManager", () => {
       expect([TASK_STATUS.RUNNING, TASK_STATUS.COMPLETED]).toContain(handle.status as typeof TASK_STATUS.RUNNING | typeof TASK_STATUS.COMPLETED);
     });
 
+    it("stamps a spawn-origin label onto the built agent's config, and only when given", async () => {
+      const seen: Array<Record<string, unknown> | null> = [];
+      const buildAgent = async (config: Record<string, unknown>) => {
+        seen.push(config);
+        return { context: [], run: async () => "done", notifyCompletion: () => {} } as any;
+      };
+      const manager = new TaskManager({ healthCheckTimeoutSecs: 5,
+        buildAgent,
+        modelRegistry: {} as any,
+        config: {} as any,
+        maxIterations: 100,
+        taskProfile: "default",
+      });
+      const label = { kind: "cron", task: "t", slotMs: 123, stamp: "2026-12-20 09:00" };
+      await manager.spawnTask("origin-1", "go", { spawnOrigin: label });
+      await manager.spawnTask("origin-2", "go");
+      expect(seen[0]!.spawnOrigin).toEqual(label);
+      expect("spawnOrigin" in seen[1]!).toBe(false);
+    });
+
     it("refuses to reuse a live task id", async () => {
       let release!: () => void;
       const buildAgent = async (_config: Record<string, unknown>) => ({

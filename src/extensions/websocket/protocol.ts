@@ -491,6 +491,8 @@ export const S2C = {
   TOKEN_USAGE: "tokenUsage",
   COMPACTION_RESULT: "compactionResult",
   SESSION_STATE: "sessionState",
+  // Spawn-origin notices add spawnOrigin: true, plus spawnOriginKey for
+  // live/replay dedupe and entryIndex for ordered history rendering.
   SYSTEM_MESSAGE: "systemMessage",
 
   // Voice transcription reply (correlated to a C2S transcribe by id)
@@ -1496,7 +1498,16 @@ export interface CronLastRunWire {
 export type CronOpWire =
   | { requestId: number; op: "list" }
   | { requestId: number; op: "delete"; name: string }
-  | { requestId: number; op: "add"; name: string; expr: string; prompt: string; profile?: string };
+  | {
+      requestId: number;
+      op: "add";
+      name: string;
+      expr: string;
+      prompt: string;
+      profile?: string;
+      /** False = one-shot; absent = recurring (the server-side default). */
+      recurring?: boolean;
+    };
 
 export type CronListedWire = {
   type: "cronListed";

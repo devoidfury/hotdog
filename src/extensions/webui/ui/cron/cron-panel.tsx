@@ -11,7 +11,7 @@
 import type { Ref } from "@utils/jsx";
 import { IconReload } from "../icons.tsx";
 import { Combobox } from "../combobox.tsx";
-import { cronAtom, setCronProfile, CRON_DEFAULT_PROFILE_LABEL } from "./cron.ts";
+import { cronAtom, setCronProfile, setCronOnce, CRON_DEFAULT_PROFILE_LABEL } from "./cron.ts";
 import type { CronTaskWire } from "@extensions/websocket/protocol.ts";
 
 export interface CronPanelProps {
@@ -26,7 +26,7 @@ export interface CronPanelProps {
   onRefresh: () => void;
   onAdding: (open: boolean) => void;
   onDelete: (name: string) => void;
-  onAdd: (name: string, expr: string, prompt: string, profile: string | undefined) => void;
+  onAdd: (name: string, expr: string, prompt: string, profile: string | undefined, recurring: boolean) => void;
 }
 
 export function CronPanel({
@@ -105,24 +105,39 @@ export function CronPanel({
             // The profile rides the panel atom, not a form field: the
             // combobox trigger is a button, so the form's value grammar does
             // not reach it. The placeholder label maps back to no profile.
+            // The "fires once" pick rides the atom too (like the profile).
             const profile = cronAtom().profile;
             if (!name || !expr || !prompt) return;
-            onAdd(name, expr, prompt, profile === CRON_DEFAULT_PROFILE_LABEL ? undefined : profile);
+            onAdd(name, expr, prompt, profile === CRON_DEFAULT_PROFILE_LABEL ? undefined : profile, !cronAtom().once);
           }}
         >
           <input name="name" type="text" placeholder="name" aria-label="Task name" />
           <input name="expr" type="text" placeholder="0 9 * * *" aria-label="Cron expression" />
-          <input name="prompt" type="text" placeholder="prompt" aria-label="Prompt" />
-          <Combobox
-            id="cron-profile-select"
-            label="Worker profile"
-            value={cronAtom().profile}
-            options={[CRON_DEFAULT_PROFILE_LABEL, ...profiles]}
-            onSelect={setCronProfile}
-          />
-          <button type="submit" className="settings-btn" disabled={pending}>
-            Schedule
-          </button>
+          <textarea name="prompt" rows={3} placeholder="prompt" aria-label="Prompt" className="cron-add-prompt" />
+          <div className="cron-add-foot">
+            <Combobox
+              id="cron-profile-select"
+              label="Worker profile"
+              value={cronAtom().profile}
+              options={[CRON_DEFAULT_PROFILE_LABEL, ...profiles]}
+              onSelect={setCronProfile}
+            />
+            <label className="cron-once">
+              <input
+                type="checkbox"
+                className="cron-once-box"
+                checked={cronAtom().once}
+                aria-label="Fires once"
+                onChange={(e: Event) =>
+                  setCronOnce(((e as { target?: unknown }).target as HTMLInputElement | null)?.checked === true)
+                }
+              />
+              once
+            </label>
+            <button type="submit" className="settings-btn" disabled={pending}>
+              Schedule
+            </button>
+          </div>
         </form>
       ) : null}
 
@@ -139,7 +154,7 @@ export function CronPanel({
               <span className="cron-kind">{t.recurring ? "recurring" : "one-shot"}</span>
               <span className="cron-next">next {t.nextFire}</span>
               <span className="cron-last">last {t.lastDispatch}</span>
-              <span className="cron-profile">profile {t.profile ?? "cron default"}</span>
+              <span className="cron-profile">profile {t.profile ?? CRON_DEFAULT_PROFILE_LABEL}</span>
               <span className="cron-lastrun">
                 {/* The stamp rides the wire pre-formatted from the host clock
                     (CronLastRunWire.at, same format as nextFire/lastDispatch):

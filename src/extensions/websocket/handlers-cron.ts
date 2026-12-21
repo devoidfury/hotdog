@@ -55,10 +55,14 @@ export async function handleCronOps(ctx: RouteContext): Promise<void> {
       const prompt = typeof msg.prompt === "string" ? msg.prompt.trim() : "";
       const profile = typeof msg.profile === "string" ? msg.profile.trim() : "";
       if (!name || !expr || !prompt) return reply(ctx, service, "Name, expression and prompt are all required.");
+      if (msg.recurring !== undefined && typeof msg.recurring !== "boolean") {
+        return reply(ctx, service, "The recurring field must be a boolean.");
+      }
       await service.add({
         expr,
         prompt,
         name,
+        recurring: msg.recurring ?? true,
         ...(profile !== "" ? { profile } : {}),
       });
       return reply(ctx, service, undefined);

@@ -219,6 +219,13 @@ export function createAgentFactory(
     // absent for every non-engine spawn (the absence IS the discriminator).
     const workflowRunDir =
       typeof agentConfig.workflowRunDir === "string" ? (agentConfig.workflowRunDir as string) : undefined;
+    // Spawn origin label (cron fires): TaskManager stamps it from
+    // SpawnTaskOptions.spawnOrigin; the session-log extension writes it as
+    // a durable session_marker row at session start. Absent otherwise.
+    const spawnOrigin =
+      agentConfig.spawnOrigin !== undefined && agentConfig.spawnOrigin !== null
+        ? (agentConfig.spawnOrigin as Record<string, unknown>)
+        : undefined;
     const agentConfigView = store
       ? (liveAgentConfig(store, {
           // profile pin: resolved/profile-derived filter (applyProfile writes
@@ -240,6 +247,8 @@ export function createAgentFactory(
           // move mid-agent); absent for non-engine spawns (no undefined
           // own-prop on every other agent's overlay).
           ...(workflowRunDir !== undefined ? { workflowRunDir } : {}),
+          // spawn-origin label, frozen with the build like the run dir.
+          ...(spawnOrigin !== undefined ? { spawnOrigin } : {}),
         }) as NonNullable<Agent["config"]>)
       : {
           ...baseConfig,
@@ -258,6 +267,7 @@ export function createAgentFactory(
           workspaceRoots: workspaceRootsPin,
           workspaceDeny: workspaceDenyPin,
           ...(workflowRunDir !== undefined ? { workflowRunDir } : {}),
+          ...(spawnOrigin !== undefined ? { spawnOrigin } : {}),
         };
 
     const agent = new Agent({

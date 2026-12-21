@@ -26,6 +26,7 @@ import { mountUserPromptRow, userPromptRowFor, type UserPromptRow } from "./rows
 import { mountQuestionRow, questionRowFor } from "./rows/question-form.tsx";
 import { mountAssistantRow, type AssistantRow } from "./rows/assistant-row.tsx";
 import type { DomNode } from "@utils/jsx";
+import { isSpawnMarkerEntry, SPAWN_MARKER_SOURCE, spawnOriginKey as spawnOriginEntryKey, spawnOriginText } from "@utils/spawn-origin.ts";
 
 // Image payload on the wire (see wireImages in @extensions/websocket/
 // protocol.ts): base64 without data: prefix; oversized images arrive as
@@ -292,17 +293,26 @@ export interface MessageListManager {
   /** Turn boundary from the session's "working" state (live turn clock). */
   noteWorking: (active: boolean) => void;
   clear: () => void;
+  /** Identify the durable log whose entries are about to be rendered. */
+  setRenderSession?: (sessionId: string) => void;
   /** Append a system notice (e.g. profile switched). Input must be a trusted display name. */
   addSystemMessage: (text: string) => void;
   /** Render a server system message (profile switched, tool-call repair notices, ...). */
-  handleSystemMessage: (data: { content?: string; files?: Array<{ path: string; content: string }> }) => void;
+  handleSystemMessage: (data: {
+    sessionId?: string;
+    content?: string;
+    files?: Array<{ path: string; content: string }>;
+    spawnOrigin?: boolean;
+    spawnOriginKey?: string;
+    entryIndex?: number;
+  }) => void;
   /** Detach the container's scroll listener. The #message-list div outlives the chat across logins, so the owner must call this before dropping the manager. */
   destroy: () => void;
   /** Render a batch of session log entries (for viewing cold session logs).
    *  `entryBase` is the FULL-LOG index of entries[0]; rows are stamped with
    *  it so a deep link can land on one (revealEntryIndex). Omitted for a view
    *  with no position to stamp -- the transcript is identical either way. */
-  renderLogEntries: (entries: LogEntry[], entryBase?: number) => void;
+  renderLogEntries: (entries: LogEntry[], entryBase?: number, sessionId?: string) => void;
   /** Lazy history: whether older entries exist above what is on screen.
    *  Drives the scroll-up trigger only -- never the render, never a count. */
   setHasOlder: (hasOlder: boolean) => void;
@@ -311,7 +321,7 @@ export interface MessageListManager {
    *  detached mirror, splice the finished nodes in above the current
    *  content, then restore `scrollTop += heightDelta` and mark the restore
    *  so the scroll listener never reads it as the user scrolling. */
-  renderOlderEntries: (entries: LogEntry[], entryBase?: number) => void;
+  renderOlderEntries: (entries: LogEntry[], entryBase?: number, sessionId?: string) => void;
   /** Search peek seam: scroll the FIRST user/assistant row whose
    *  rendered text contains `needle` (case-insensitive -- the search
    *  corpus's own rule) into view and flash it (`.search-flash`, removed
@@ -358,6 +368,7 @@ export function createMessageList(
   // Worker-view question surface (see setQuestionReadOnly); every attach
   // rewrites it from the sessionCreated kind.
   let questionReadOnly = false;
+  let renderSessionId: string | undefined;
 
   // ── Live activity: the "Thinking" row and the in-flight tool bubbles ─────
   // Both are LIVE transcript state: cold logs never paint them (they render
@@ -1723,7 +1734,11 @@ export function createMessageList(
     pendingToolResults = 0;
   }
 
-  function renderLogEntries(entries: LogEntry[], entryBase?: number): void {
+  function renderLogEntries(entries: LogEntry[], entryBase?: number, sessionId?: string): void {
+    const inferredSessionId = entries.find(
+      (entry) => entry.source !== SPAWN_MARKER_SOURCE && typeof entry.session_id === "string",
+    )?.session_id;
+    const currentSessionId = sessionId ?? renderSessionId ?? inferredSessionId;
     // Footer data for the replay path: each entry's own ts is its completion
     // time, the v2 turn markers give the turn's wall-clock total to the
     // response that CLOSED the turn and nothing to the rounds before it
@@ -1741,7 +1756,8 @@ export function createMessageList(
     const derivedCalls = deriveCallDurationsByIndex(entries);
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i]!;
-      const stampBase = entryBase === undefined ? null : entryBase + i;
+      if (entry.source === SPAWN_MARKER_SOURCE && !isSpawnMarkerEntry(entry, currentSessionId ?? "")) continue;
+      const stampBase = entry.entryIndex ?? (entryBase === undefined ? null : entryBase + i);
       const rowsBefore = stampBase === null ? -1 : childCount(container);
       // content may be raw parts (harness messages); flatten once per entry.
       const isTool = entry.source === "tool_result";
@@ -1844,8 +1860,18 @@ export function createMessageList(
         case "compaction":
           handleCompacting({ message: content });
           break;
+        case SPAWN_MARKER_SOURCE: {
+          handleSystemMessage({
+            sessionId: currentSessionId,
+            content: spawnOriginText(entry),
+            spawnOrigin: true,
+            spawnOriginKey: spawnOriginEntryKey(entry),
+            ...(stampBase !== null ? { entryIndex: stampBase } : {}),
+          });
+          break;
+        }
       }
-      if (stampBase !== null) stampEntryRow(container, rowsBefore, stampBase);
+      if (stampBase !== null) stampEntryRow(container, rowsBefore, stampBase, entry.entryIndex !== undefined);
     }
     scrollBottom();
   }
@@ -1865,49 +1891,93 @@ export function createMessageList(
    * their destroy set is the mirror's). The mirror's scroll listener dies
    * with its detached scratch node.
    */
-  function renderOlderEntries(entries: LogEntry[], entryBase?: number): void {
+  function renderOlderEntries(entries: LogEntry[], entryBase?: number, sessionId?: string): void {
     const prevScrollTop = container.scrollTop;
     const prevScrollHeight = container.scrollHeight;
     const scratch = document.createElement("div");
-    // The mirror renders the SAME pipeline, including the image-stub fetch
-    // seam: the spliced-in boxes (already live DOM by the time a reply
-    // lands) resolve into real pixels just like the first page's.
+    const currentSessionId = sessionId ?? renderSessionId;
     const mirror = createMessageList(scratch, {
       hideThinking: hideThinkingValue,
       onQuestionAnswer,
       onFetchImage,
     });
-    mirror.renderLogEntries(entries, entryBase);
-    const first = container.firstChild;
+    if (currentSessionId !== undefined) mirror.setRenderSession?.(currentSessionId);
+    mirror.renderLogEntries(entries, entryBase, currentSessionId);
+
+    const readIndex = (el: HTMLElement): number | null => {
+      const raw = el.dataset.entryIndex;
+      if (raw === undefined || !/^\d+$/.test(raw)) return null;
+      const index = Number(raw);
+      return Number.isSafeInteger(index) ? index : null;
+    };
+    const groups: Array<{ index: number | null; nodes: HTMLElement[] }> = [];
     for (const node of [...scratch.childNodes]) {
-      // Chrome never splices into the live list: the mirror gets no jump
-      // host by construction, and this keeps it that way even if one did.
-      if ((node as { classList?: { contains(name: string): boolean } }).classList?.contains("jump-to-bottom")) continue;
-      if (first) container.insertBefore(node, first);
-      else appendRow(node as HTMLElement);
+      const el = node as HTMLElement;
+      if (el.classList.contains("jump-to-bottom")) continue;
+      const index = readIndex(el);
+      const previous = groups[groups.length - 1];
+      if (previous?.index === index) previous.nodes.push(el);
+      else groups.push({ index, nodes: [el] });
     }
-    // Registry handoff: the mirror's mounts were made inside `scratch`
-    // (row hosts at top level, strip mounts inside them) and the splice
-    // just moved all of them into THIS container, so every registration the
-    // mirror holds belongs here. transferAllTo REFILES each one -- live map
-    // plus keyed index; handles close over their home and the home moves
-    // with the host (copying handle OBJECTS would deregister from the dead
-    // registry and leave a stale forever-answering entry here). After this
-    // line the mirror's registry is EMPTY and can never tear a transferred
-    // tree down; nothing speaks to the mirror either (function-local, only
-    // ever the synchronous renderLogEntries above). Its async survivors
-    // (pending strip settles) address RowHandle closures that now answer to
-    // THIS registry: clear() drops them and a late settle paints nothing
-    // (row-mount's drop indicator).
-    registryByContainer.get(scratch)?.transferAllTo(rowMounts);
+    const existingRows = (Array.from(container.children) as HTMLElement[]).filter(
+      (row) => !row.classList.contains("jump-to-bottom"),
+    );
+    const existingIndices = new Set<number>();
+    for (const row of existingRows) {
+      const index = readIndex(row);
+      if (index !== null) existingIndices.add(index);
+    }
+    const discarded: HTMLElement[] = [];
+    const sorted = groups.every((group) => group.index !== null)
+      && existingRows.every((row) => readIndex(row) !== null);
+
+    if (sorted) {
+      // Cold marker pages carry absolute indexes on every row. Merge by that
+      // coordinate, rather than blindly prepending ahead of a pinned marker.
+      for (const group of groups) {
+        const index = group.index!;
+        if (existingIndices.has(index)) {
+          discarded.push(...group.nodes);
+          continue;
+        }
+        const anchor = existingRows.find((row) => readIndex(row)! > index) ?? null;
+        for (const node of group.nodes) {
+          if (anchor) container.insertBefore(node, anchor);
+          else appendRow(node);
+        }
+        existingRows.push(...group.nodes);
+        existingIndices.add(index);
+      }
+    } else {
+      // Live replay rows predate the durable index stamps. Keep its marker as
+      // the header and insert the older page immediately after that header.
+      const marker = existingRows.find((row) => row.dataset.spawnOrigin === "true");
+      const first = marker ? marker.nextSibling : container.firstChild;
+      for (const group of groups) {
+        if (group.index !== null && existingIndices.has(group.index)) {
+          discarded.push(...group.nodes);
+          continue;
+        }
+        for (const node of group.nodes) {
+          if (first) container.insertBefore(node, first);
+          else appendRow(node);
+        }
+        if (group.index !== null) existingIndices.add(group.index);
+      }
+    }
+
+    const mirrorRegistry = registryByContainer.get(scratch);
+    for (const node of discarded) {
+      if (mirrorRegistry) mirrorRegistry.removeRow(node);
+      else node.remove();
+    }
+    // Registry handoff: every surviving mirror host moved into THIS container.
+    mirrorRegistry?.transferAllTo(rowMounts);
     const delta = container.scrollHeight - prevScrollHeight;
     if (delta > 0) {
       container.scrollTop = prevScrollTop + delta;
       jump.markRestore(prevScrollTop + delta);
     }
-    // Re-sync the trigger zone by hand: the restore moved scrollTop down past
-    // the page height, so the next genuine scroll-up INTO the zone edges --
-    // the restore itself never counts (see the restoreTarget guard).
     jump.resyncNearTop();
   }
 
@@ -2005,11 +2075,39 @@ export function createMessageList(
   /** Append a system notice bubble from a server system message. The old
    *  innerHTML template (sanitize'd content) is gone: mount renders the
    *  text node directly, so there is no raw-HTML input left on this path. */
-  function handleSystemMessage(data: { content?: string }): void {
-    rowMounts.mountRow({
+  function setRenderSession(sessionId: string): void {
+    renderSessionId = sessionId;
+  }
+
+  function handleSystemMessage(data: {
+    sessionId?: string;
+    content?: string;
+    files?: Array<{ path: string; content: string }>;
+    spawnOrigin?: boolean;
+    spawnOriginKey?: string;
+    entryIndex?: number;
+  }): void {
+    const key = data.spawnOrigin === true ? data.spawnOriginKey : undefined;
+    if (key !== undefined) {
+      for (const row of rows()) {
+        if (row.dataset.spawnOrigin !== "true" || row.dataset.spawnOriginKey !== key) continue;
+        if (typeof data.entryIndex === "number" && Number.isSafeInteger(data.entryIndex)) {
+          row.dataset.entryIndex = String(data.entryIndex);
+        }
+        return;
+      }
+    }
+    const row = rowMounts.mountRow({
       className: "message system-message",
       node: SystemRow({ content: data.content }),
     });
+    if (data.spawnOrigin === true) {
+      row.host.dataset.spawnOrigin = "true";
+      if (key !== undefined) row.host.dataset.spawnOriginKey = key;
+    }
+    if (typeof data.entryIndex === "number" && Number.isSafeInteger(data.entryIndex)) {
+      row.host.dataset.entryIndex = String(data.entryIndex);
+    }
     scrollBottom();
   }
 
@@ -2071,6 +2169,7 @@ export function createMessageList(
     finalizeAssistant,
     noteWorking,
     clear,
+    setRenderSession,
     addSystemMessage,
     handleSystemMessage,
     destroy,

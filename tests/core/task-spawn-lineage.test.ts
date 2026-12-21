@@ -234,3 +234,45 @@ describe("TaskManager.lineageTasks", () => {
     manager.stop();
   });
 });
+
+describe("SpawnLog.lineage spawn_origin read gate", () => {
+  const goodLabel = { kind: "cron", task: "nightly", slotMs: 123, stamp: "2026-12-20 09:00" };
+
+  async function originOf(spawnOrigin: unknown): Promise<unknown> {
+    const path = writeSidecar([
+      {
+        t: "2026-11-13T10:00:00.000Z",
+        ev: "spawn", id: "t-o", desc: "d", session: "mgr",
+        spawn_origin: spawnOrigin,
+        pid: 111, host: "box",
+      },
+    ]);
+    const recs = await new SpawnLog(path, () => false).lineage();
+    return recs[0]!.spawnOrigin;
+  }
+
+  it("carries a well-formed cron label through untouched", async () => {
+    expect(await originOf(goodLabel)).toEqual(goodLabel);
+  });
+
+  it("drops a label whose task field exceeds the task-name cap", async () => {
+    expect(await originOf({ ...goodLabel, task: "x".repeat(65) })).toBeNull();
+    // The cap boundary stays readable.
+    expect(await originOf({ ...goodLabel, task: "x".repeat(64) })).toEqual({ ...goodLabel, task: "x".repeat(64) });
+  });
+
+  it("drops a label whose stamp field exceeds the slot-string cap", async () => {
+    expect(await originOf({ ...goodLabel, stamp: "s".repeat(257) })).toBeNull();
+  });
+
+  it("allowlists the origin kind: a bogus source reads as absent", async () => {
+    expect(await originOf({ ...goodLabel, kind: "user" })).toBeNull();
+    expect(await originOf({ ...goodLabel, kind: "" })).toBeNull();
+  });
+
+  it("rejects wrong field types instead of inventing an origin", async () => {
+    expect(await originOf({ ...goodLabel, task: 42 })).toBeNull();
+    expect(await originOf({ ...goodLabel, slotMs: "123" })).toBeNull();
+    expect(await originOf("cron")).toBeNull();
+  });
+});

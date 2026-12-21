@@ -61,11 +61,18 @@ hotdog desktop https://host[:port]
 hotdog cron list               # The workspace's scheduled tasks: name, expression,
                                  # kind, next fire, last dispatch, last-run status, profile, prompt
 hotdog cron delete <name>      # Remove one task
-hotdog cron add <name> <expr> <prompt...> [--worker-profile <name>]
-                                 # Schedule a recurring task. --worker-profile names the worker
-                                 # profile the fire spawns under; absent = the cron default
+hotdog cron add <name> <expr> <prompt...> [--once] [--worker-profile <name>]
+                                 # Schedule a task; --once makes it a ONE-SHOT (fires once, keeps
+                                 # its row and lastRun until its slot leaves the catchup window,
+                                 # then is removed); absent = recurring. --worker-profile names the
+                                 # worker profile the fire spawns under; absent = the cron default
                                  # (a copy of the task-default skeleton). Namespaced away from
-                                 # the core --profile session flag, which parseArgs consumes first
+                                 # the core --profile session flag, which parseArgs consumes first.
+                                 # Both flags are trailing-only, so a prompt may contain the tokens
+                                 # elsewhere; --once is a boolean and never consumes a following token.
+                                 # They are valid only with cron add: list and delete reject them.
+                                 # A scoped flag before any subcommand is rejected; inside an already-started
+                                 # prompt, non-trailing flag-like tokens remain prompt text.
 hotdog workflow validate <f> [--param key=value]...
                                  # Validate a .workflow.yaml graph (errors + warnings, exit code).
                                  # --param values resolve {{params.x}} refs
@@ -197,8 +204,9 @@ instead of silently accepting a payload the schema would reject.
 /reasoning <level> Set reasoning effort (none/minimal/low/medium/high/xhigh/max/unset). The override outranks the active profile's `reasoningEffort` pin and the model's `reasoning_effort`. With no argument it reports the effective effort and the rung supplying it -- `(set with /reasoning)`, `(profile pin)`, or `(from the model)`. `unset` falls back to them, and its reply names what now applies instead of claiming "omitted" under a pin or a model effort
 /cron                List the workspace's scheduled tasks
 /cron delete <name>  Remove one task
-/cron add <name> <expr> <prompt>
-                   Schedule a recurring task; each fire spawns its own worker session
+/cron add <name> <expr> <prompt> [--once] [--profile <name>]
+                   Schedule a task; --once makes it fire once, else recurring; each fire spawns its own worker session.
+                   Both flags are trailing-only and valid only with add; repeated profile pairs use the last value.
 /fence on|off|status  Runtime exec-fence toggle for THIS session (worker plane)
 ```
 

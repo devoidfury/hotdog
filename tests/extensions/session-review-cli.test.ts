@@ -89,6 +89,114 @@ describe("Session Review CLI - listSessions", () => {
     expect(output).toContain(TEST_SESSION_ID);
   });
 
+  it("tags a cron-fired session in the list, text and JSON", async () => {
+    // Marker row first (its on-disk position at session start), then two
+    // conversation rows so the session passes the list's count gate.
+    writeFileSync(
+      join(sessionsDirPath, `${TEST_SESSION_ID}.jsonl`),
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        session_id: TEST_SESSION_ID,
+        source: "session_marker",
+        v: 2,
+        content: "",
+        origin_kind: "cron",
+        task: "nightly",
+        slot_ms: 123,
+        slot: "2026-12-20 09:00",
+      }) + "\n" +
+      JSON.stringify({ ts: new Date().toISOString(), session_id: TEST_SESSION_ID, source: "input", v: 2, content: "a" }) + "\n" +
+      JSON.stringify({ ts: new Date().toISOString(), session_id: TEST_SESSION_ID, source: "input", v: 2, content: "b" }) + "\n",
+    );
+
+    const text = await captureConsole(() =>
+      runHandler({ sessionId: null, wantsJson: false, toolIndex: false, colors: false, theme: "dark", args: ["show"] }));
+    expect(text.result).toBe(0);
+    expect(text.output).toContain("[started by cron: nightly @ 2026-12-20 09:00]");
+
+    const json = await captureConsole(() =>
+      runHandler({ sessionId: null, wantsJson: true, toolIndex: false, colors: false, theme: "dark", args: ["show"] }));
+    const parsed = JSON.parse(json.output.trim());
+    const row = parsed.find((s: { id: string }) => s.id === TEST_SESSION_ID);
+    expect(row.spawn_origin).toEqual({ kind: "cron", task: "nightly", stamp: "2026-12-20 09:00" });
+  });
+
+  it("finds a marker displaced off the first line (retried write) within the head", async () => {
+    // A failed first append can leave the marker below the first row; the
+    // bounded head scan still tags the session -- no full-log parse.
+    writeFileSync(
+      join(sessionsDirPath, `${TEST_SESSION_ID}.jsonl`),
+      JSON.stringify({ ts: new Date().toISOString(), session_id: TEST_SESSION_ID, source: "input", v: 2, content: "a" }) + "\n" +
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        session_id: TEST_SESSION_ID,
+        source: "session_marker",
+        v: 2,
+        content: "",
+        origin_kind: "cron",
+        task: "retried",
+        slot_ms: 123,
+        slot: "2026-12-20 09:00",
+      }) + "\n" +
+      JSON.stringify({ ts: new Date().toISOString(), session_id: TEST_SESSION_ID, source: "input", v: 2, content: "b" }) + "\n",
+    );
+    const json = await captureConsole(() =>
+      runHandler({ sessionId: null, wantsJson: true, toolIndex: false, colors: false, theme: "dark", args: ["show"] }));
+    const parsed = JSON.parse(json.output.trim());
+    const row = parsed.find((s: { id: string }) => s.id === TEST_SESSION_ID);
+    expect(row.spawn_origin).toEqual({ kind: "cron", task: "retried", stamp: "2026-12-20 09:00" });
+  });
+
+  it("ignores a spawn marker whose session id does not match the log", async () => {
+    writeFileSync(
+      join(sessionsDirPath, `${TEST_SESSION_ID}.jsonl`),
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        session_id: "another-session",
+        source: "session_marker",
+        v: 2,
+        content: "",
+        origin_kind: "cron",
+        task: "wrong-origin",
+        slot_ms: 123,
+        slot: "2026-12-20 09:00",
+      }) + "\n" +
+      JSON.stringify({ ts: new Date().toISOString(), session_id: TEST_SESSION_ID, source: "input", v: 2, content: "a" }) + "\n" +
+      JSON.stringify({ ts: new Date().toISOString(), session_id: TEST_SESSION_ID, source: "input", v: 2, content: "b" }) + "\n",
+    );
+
+    const json = await captureConsole(() =>
+      runHandler({ sessionId: null, wantsJson: true, toolIndex: false, colors: false, theme: "dark", args: ["show"] }));
+    const parsed = JSON.parse(json.output.trim());
+    const row = parsed.find((s: { id: string }) => s.id === TEST_SESSION_ID);
+    expect(row).toBeDefined();
+    expect(row.spawn_origin).toBeUndefined();
+  });
+
+  it("folds hostile spawn marker fields in the text list", async () => {
+    writeFileSync(
+      join(sessionsDirPath, `${TEST_SESSION_ID}.jsonl`),
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        session_id: TEST_SESSION_ID,
+        source: "session_marker",
+        v: 2,
+        content: "",
+        origin_kind: "cron\u202e\nforged",
+        task: "nightly\tfake",
+        slot_ms: 123,
+        slot: "2026-12-20 09:00\ninjected",
+      }) + "\n" +
+      JSON.stringify({ ts: new Date().toISOString(), session_id: TEST_SESSION_ID, source: "input", v: 2, content: "a" }) + "\n" +
+      JSON.stringify({ ts: new Date().toISOString(), session_id: TEST_SESSION_ID, source: "input", v: 2, content: "b" }) + "\n",
+    );
+    const { output } = await captureConsole(() =>
+      runHandler({ sessionId: null, wantsJson: false, toolIndex: false, colors: false, theme: "dark", args: ["show"] }));
+    expect(output).toContain("[U+202E]");
+    expect(output.split("\n").filter((line) => line.includes("forged"))).toHaveLength(1);
+    expect(output.split("\n").filter((line) => line.includes("injected"))).toHaveLength(1);
+  });
+
   it("filters out sessions with only 1 entry", async () => {
     const singleEntryId = `test-single-entry-${Date.now()}`;
     await setupSession(singleEntryId, [{ type: "input", content: "hello" }]);
@@ -153,6 +261,101 @@ describe("Session Review CLI - reviewSession", () => {
     const parsed = JSON.parse(output.trim());
     expect(Array.isArray(parsed)).toBe(true);
     expect(parsed.length).toBe(2);
+  });
+
+  it("shows the spawn-origin marker banner for a cron-fired session", async () => {
+    // The durable row the session-log extension writes at a cron fire's
+    // session start, verbatim on-disk shape.
+    writeFileSync(
+      join(sessionsDirPath, `${TEST_SESSION_ID}.jsonl`),
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        session_id: TEST_SESSION_ID,
+        source: "session_marker",
+        v: 2,
+        content: "",
+        origin_kind: "cron",
+        task: "nightly",
+        slot_ms: 123,
+        slot: "2026-12-20 09:00",
+      }) + "\n" +
+      JSON.stringify({ ts: new Date().toISOString(), session_id: TEST_SESSION_ID, source: "input", v: 2, content: "go" }) + "\n",
+    );
+
+    const cli = { sessionId: TEST_SESSION_ID, wantsJson: false, toolIndex: false, colors: false, theme: "dark", args: ["show"] };
+    const { output, result: exitCode } = await captureConsole(() => runHandler(cli));
+    expect(exitCode).toBe(0);
+    expect(output).toContain("started by cron");
+    expect(output).toContain('task "nightly"');
+    expect(output).toContain("2026-12-20 09:00");
+  });
+
+  it("sanitizes and folds hostile spawn marker fields", async () => {
+    writeFileSync(
+      join(sessionsDirPath, `${TEST_SESSION_ID}.jsonl`),
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        session_id: TEST_SESSION_ID,
+        source: "session_marker",
+        v: 2,
+        content: "",
+        origin_kind: "cron\u202e\nforged",
+        task: "nightly\tfake",
+        slot_ms: 123,
+        slot: "2026-12-20 09:00\ninjected",
+      }) + "\n" +
+      JSON.stringify({ ts: new Date().toISOString(), session_id: TEST_SESSION_ID, source: "input", v: 2, content: "go" }) + "\n",
+    );
+    const { output } = await captureConsole(() => runHandler({
+      sessionId: TEST_SESSION_ID,
+      wantsJson: false,
+      toolIndex: false,
+      colors: false,
+      theme: "dark",
+      args: ["show"],
+    }));
+    expect(output).toContain("[U+202E]");
+    expect(output.split("\n").filter((line) => line.includes("forged"))).toHaveLength(1);
+    expect(output.split("\n").filter((line) => line.includes("injected"))).toHaveLength(1);
+    expect(output.split("\n").some((line) => line.startsWith("[SPAWN] forged"))).toBe(false);
+  });
+
+  it("does not render a spawn marker owned by another session", async () => {
+    writeFileSync(
+      join(sessionsDirPath, `${TEST_SESSION_ID}.jsonl`),
+      JSON.stringify({
+        ts: new Date().toISOString(),
+        session_id: "another-session",
+        source: "session_marker",
+        v: 2,
+        content: "",
+        origin_kind: "cron",
+        task: "wrong-origin",
+        slot_ms: 123,
+        slot: "2026-12-20 09:00",
+      }) + "\n" +
+      JSON.stringify({ ts: new Date().toISOString(), session_id: TEST_SESSION_ID, source: "input", v: 2, content: "go" }) + "\n",
+    );
+    const { output } = await captureConsole(() => runHandler({
+      sessionId: TEST_SESSION_ID,
+      wantsJson: false,
+      toolIndex: false,
+      colors: false,
+      theme: "dark",
+      args: ["show"],
+    }));
+    expect(output).not.toContain("started by cron");
+    expect(output).not.toContain("wrong-origin");
+    const json = await captureConsole(() => runHandler({
+      sessionId: TEST_SESSION_ID,
+      wantsJson: true,
+      toolIndex: false,
+      colors: false,
+      theme: "dark",
+      args: ["show"],
+    }));
+    const parsed = JSON.parse(json.output) as Array<Record<string, unknown>>;
+    expect(parsed.some((entry) => entry.source === "session_marker")).toBe(false);
   });
 
   it("reviews session with text output showing different source types", async () => {

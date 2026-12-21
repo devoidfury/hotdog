@@ -80,6 +80,8 @@ export interface ExtensionMetadata {
     isSubcommand: boolean;
     /** Consume only as a trailing `<flag> <value>` pair (see CliFlagDef.trailing). */
     trailing: boolean;
+    /** Subcommands that declare this trailing flag (see CliFlagDef.subcommands). */
+    subcommands?: string[];
   }>;
   services: Record<string, unknown[]>;
   requires: Record<string, unknown[]>;

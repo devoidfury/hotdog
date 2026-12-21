@@ -37,6 +37,7 @@ function rec(over: Partial<LineageRecord> & { taskId: string }): LineageRecord {
     outcome: null,
     runDir: null,
     profile: null,
+    spawnOrigin: null,
     observedAt: END,
     ...over,
   };

@@ -6,13 +6,15 @@
 
 import { describe, it, expect, beforeAll, afterAll } from "bun:test";
 import { create } from "@extensions/session-log/index.ts";
-import { countSessionLogEntries, readSessionEntries, LOG_SOURCE } from "@core/session/session-log.ts";
+import { countSessionLogEntries, readSessionEntries, replayEntriesIntoContext, LOG_SOURCE } from "@core/session/session-log.ts";
 import { seedRecordCount, getRecordCount, dropRecordCount } from "@extensions/session-log/record-count.ts";
 import { Message, type ImageAttachment } from "@core/context/message.ts";
 import { resolveMessageCut } from "@core/context/rewind.ts";
 import { HOOKS } from "@core/hooks.ts";
-import { createMockCore, TMP_PARENT } from "../helpers.ts";
-import { mkdtempSync, mkdirSync, rmSync, readFileSync } from "node:fs";
+import { OUTPUT_EVENT } from "@core/context/output.ts";
+import { createMockCore, createFixture, TMP_PARENT } from "../helpers.ts";
+import { spawnOriginKey } from "@utils/spawn-origin.ts";
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const SESSIONS_DIR = mkdtempSync(join(TMP_PARENT, "hotdog-sessions-ext-"));
@@ -578,6 +580,487 @@ describe("write ordering serialization", () => {
       expect(startEntry).toBeDefined();
       expect(startEntry!.model).toBe("prov/my-model");
       expect(startEntry!.profile).toBe("coder");
+    } finally {
+      cleanupTestFile(sessionId);
+    }
+  });
+
+  it("CONTEXT_MESSAGE writes a durable session_marker row for a spawn-origin session, once, above the first message", async () => {
+    const sessionId = `test-spawn-marker-${Date.now()}`;
+    try {
+      const ext = await create(createMockCore() as any) as any;
+      const hook = ext.hooks[HOOKS.CONTEXT_MESSAGE] as (ctx: any) => Promise<void>;
+      const emitted: Array<Record<string, unknown>> = [];
+      const agent = {
+        sessionId,
+        config: { spawnOrigin: { kind: "cron", task: "t", slotMs: 5, stamp: "2026-12-20 09:00" } },
+        sink: { emit: (event: { type: number; content: string }) => emitted.push(event) },
+      };
+      await hook({ message: { sessionId, role: "user", content: "go" }, agent });
+      // A second message must not re-write the marker (one row per log life).
+      await hook({ message: { sessionId, role: "user", content: "again" }, agent });
+
+      const entries = await readSessionEntries(sessionId);
+      expect(entries[0]!.source).toBe(LOG_SOURCE.SESSION_MARKER);
+      const markers = entries.filter((e) => e.source === LOG_SOURCE.SESSION_MARKER);
+      expect(markers).toHaveLength(1);
+      expect(markers[0]!.origin_kind).toBe("cron");
+      expect(markers[0]!.task).toBe("t");
+      expect(markers[0]!.slot_ms).toBe(5);
+      expect(markers[0]!.slot).toBe("2026-12-20 09:00");
+      expect(emitted).toHaveLength(1);
+      expect(emitted[0]).toMatchObject({
+        type: OUTPUT_EVENT.SYSTEM_MESSAGE,
+        content: 'This session was started by cron -- task "t" @ 2026-12-20 09:00',
+        spawnOrigin: true,
+      });
+      expect(emitted[0]!.spawnOriginKey).toBeString();
+
+      // Reload: the row rides the file itself, not a live atom.
+      const reloaded = await readSessionEntries(sessionId, { full: true });
+      expect(reloaded.filter((e) => e.source === LOG_SOURCE.SESSION_MARKER)).toHaveLength(1);
+
+      // Replay: the marker is bookkeeping -- never a message.
+      const messages: Array<{ role: string }> = [];
+      const result = replayEntriesIntoContext(
+        { addMessage: (m: { role: string }) => messages.push(m), sessionId, isRestoring: false } as any,
+        entries,
+      );
+      expect(result.replayed).toBe(2);
+      expect(messages.map((m) => m.role)).toEqual(["user", "user"]);
+    } finally {
+      cleanupTestFile(sessionId);
+    }
+  });
+
+  it("scrubs the live spawn-origin notice through the ui.event content filter", async () => {
+    const sessionId = `test-spawn-marker-scrub-${Date.now()}`;
+    try {
+      const core = createMockCore() as any;
+      // Stub filter in secret-scrub's shape, ui.event-only: if the live
+      // notice reaches the sink unfiltered, the secret stands in the banner.
+      core.hooks.on(
+        HOOKS.CONTENT_FILTER,
+        (payload: { channel: string; value: unknown }) => ({
+          value:
+            payload.channel === "ui.event"
+              ? JSON.parse(JSON.stringify(payload.value).replaceAll("sk-SECRET42", "[REDACTED]"))
+              : payload.value,
+        }),
+        { source: "test-scrub" },
+      );
+      const ext = await create(core) as any;
+      const hook = ext.hooks[HOOKS.CONTEXT_MESSAGE] as (ctx: any) => Promise<void>;
+      const emitted: Array<Record<string, unknown>> = [];
+      await hook({
+        message: { sessionId, role: "user", content: "go" },
+        agent: {
+          sessionId,
+          config: { spawnOrigin: { kind: "cron", task: "sk-SECRET42", slotMs: 5, stamp: "2026-12-20 09:00" } },
+          sink: { emit: (event: Record<string, unknown>) => emitted.push(event) },
+        },
+      });
+      const notices = emitted.filter((event) => event.spawnOrigin === true);
+      expect(notices).toHaveLength(1);
+      expect(String(notices[0]!.content)).toContain("[REDACTED]");
+      expect(String(notices[0]!.content)).not.toContain("sk-SECRET42");
+    } finally {
+      cleanupTestFile(sessionId);
+    }
+  });
+
+  it("passes the ui.event meta type as the EventName string, not the numeric id", async () => {
+    const sessionId = `test-spawn-marker-meta-${Date.now()}`;
+    try {
+      const core = createMockCore() as any;
+      const metas: Array<Record<string, unknown> | undefined> = [];
+      core.hooks.on(
+        HOOKS.CONTENT_FILTER,
+        (payload: { channel: string; value: unknown; meta?: Record<string, unknown> }) => {
+          if (payload.channel === "ui.event") metas.push(payload.meta);
+          return { value: payload.value };
+        },
+        { source: "test-meta" },
+      );
+      const ext = await create(core) as any;
+      const hook = ext.hooks[HOOKS.CONTEXT_MESSAGE] as (ctx: any) => Promise<void>;
+      await hook({
+        message: { sessionId, role: "user", content: "go" },
+        agent: {
+          sessionId,
+          config: { spawnOrigin: { kind: "cron", task: "t", slotMs: 5, stamp: "2026-12-20 09:00" } },
+          sink: { emit: () => {} },
+        },
+      });
+      expect(metas.length).toBeGreaterThan(0);
+      // Every other ui.event filter caller (Agent.emitOutput) passes the
+      // EventName string; a third-party filter branching on meta.type must
+      // not see the raw numeric OUTPUT_EVENT id here.
+      for (const meta of metas) expect(meta!.type).toBe("system_message");
+    } finally {
+      cleanupTestFile(sessionId);
+    }
+  });
+
+  it("does not duplicate a spawn marker after a reload", async () => {
+    const sessionId = `test-spawn-marker-reload-${Date.now()}`;
+    try {
+      const agent = {
+        sessionId,
+        config: { spawnOrigin: { kind: "cron", task: "t", slotMs: 5, stamp: "2026-12-20 09:00" } },
+      };
+      const first = await create(createMockCore() as any) as any;
+      const firstHook = first.hooks[HOOKS.CONTEXT_MESSAGE] as (ctx: any) => Promise<void>;
+      await firstHook({ message: { sessionId, role: "user", content: "before" }, agent });
+
+      const second = await create(createMockCore() as any) as any;
+      const secondHook = second.hooks[HOOKS.CONTEXT_MESSAGE] as (ctx: any) => Promise<void>;
+      await secondHook({ message: { sessionId, role: "user", content: "after" }, agent });
+
+      const entries = await readSessionEntries(sessionId, { full: true });
+      expect(entries.map((e) => e.source)).toEqual([
+        LOG_SOURCE.SESSION_MARKER,
+        LOG_SOURCE.INPUT,
+        LOG_SOURCE.INPUT,
+      ]);
+      expect(entries.filter((e) => e.source === LOG_SOURCE.SESSION_MARKER)).toHaveLength(1);
+    } finally {
+      cleanupTestFile(sessionId);
+    }
+  });
+
+  it("delivers the spawn marker before the first live user message", async () => {
+    const sessionId = `test-spawn-marker-live-order-${Date.now()}`;
+    try {
+      const ext = await create(createMockCore() as any) as any;
+      const emitted: Array<Record<string, unknown>> = [];
+      const { agent, hooks } = createFixture({
+        sessionId,
+        config: { spawnOrigin: { kind: "cron", task: "t", slotMs: 5, stamp: "2026-12-20 09:00" } },
+        sink: { emit: (event) => emitted.push(event as unknown as Record<string, unknown>) },
+      });
+      hooks.on(HOOKS.CONTEXT_MESSAGE, ext.hooks[HOOKS.CONTEXT_MESSAGE] as any);
+      await agent.run("go");
+      const markerAt = emitted.findIndex((event) => event.spawnOrigin === true);
+      const userAt = emitted.findIndex((event) => event.type === OUTPUT_EVENT.USER_MESSAGE);
+      expect(markerAt).toBeGreaterThanOrEqual(0);
+      expect(userAt).toBeGreaterThan(markerAt);
+    } finally {
+      cleanupTestFile(sessionId);
+    }
+  });
+
+  it("shares an in-flight spawn marker write across extension instances", async () => {
+    const sessionId = `test-spawn-marker-concurrent-${Date.now()}`;
+    try {
+      const first = await create(createMockCore() as any) as any;
+      const second = await create(createMockCore() as any) as any;
+      const firstHook = first.hooks[HOOKS.CONTEXT_MESSAGE] as (ctx: any) => Promise<void>;
+      const secondHook = second.hooks[HOOKS.CONTEXT_MESSAGE] as (ctx: any) => Promise<void>;
+      const emitted: Array<Record<string, unknown>> = [];
+      const agent = {
+        sessionId,
+        config: { spawnOrigin: { kind: "cron", task: "t", slotMs: 5, stamp: "2026-12-20 09:00" } },
+        sink: { emit: (event: Record<string, unknown>) => emitted.push(event) },
+      };
+      await Promise.all([
+        firstHook({ message: { sessionId, role: "user", content: "one" }, agent }),
+        secondHook({ message: { sessionId, role: "user", content: "two" }, agent }),
+      ]);
+      const entries = await readSessionEntries(sessionId, { full: true });
+      expect(entries.filter((entry) => entry.source === LOG_SOURCE.SESSION_MARKER)).toHaveLength(1);
+      expect(emitted.filter((event) => event.spawnOrigin === true)).toHaveLength(1);
+    } finally {
+      cleanupTestFile(sessionId);
+    }
+  });
+
+  it("retries a failed marker append without an unhandled rejection", async () => {
+    const sessionId = `test-spawn-marker-retry-${Date.now()}`;
+    const logPath = join(SESSIONS_DIR, `${sessionId}.jsonl`);
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      mkdirSync(logPath);
+      const ext = await create(createMockCore() as any) as any;
+      const hook = ext.hooks[HOOKS.CONTEXT_MESSAGE] as (ctx: any) => Promise<void>;
+      const agent = {
+        sessionId,
+        config: { spawnOrigin: { kind: "cron", task: "t", slotMs: 5, stamp: "2026-12-20 09:00" } },
+      };
+      await expect(hook({ message: { sessionId, role: "user", content: "first" }, agent })).rejects.toBeDefined();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+      rmSync(logPath, { recursive: true, force: true });
+      await hook({ message: { sessionId, role: "user", content: "retry" }, agent });
+      const entries = await readSessionEntries(sessionId, { full: true });
+      expect(entries.filter((entry) => entry.source === LOG_SOURCE.SESSION_MARKER)).toHaveLength(1);
+      expect(entries[0]!.source).toBe(LOG_SOURCE.SESSION_MARKER);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      rmSync(logPath, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses non-finite spawn slot timestamps", async () => {
+    for (const [suffix, slotMs] of [["nan", Number.NaN], ["infinite", Number.POSITIVE_INFINITY]] as const) {
+      const sessionId = `test-spawn-marker-slot-${suffix}-${Date.now()}`;
+      try {
+        const ext = await create(createMockCore() as any) as any;
+        const hook = ext.hooks[HOOKS.CONTEXT_MESSAGE] as (ctx: any) => Promise<void>;
+        await hook({
+          message: { sessionId, role: "user", content: "go" },
+          agent: {
+            sessionId,
+            config: { spawnOrigin: { kind: "cron", task: "t", slotMs, stamp: "2026-12-20 09:00" } },
+          },
+        });
+        const entries = await readSessionEntries(sessionId, { full: true });
+        expect(entries.some((entry) => entry.source === LOG_SOURCE.SESSION_MARKER)).toBe(false);
+      } finally {
+        cleanupTestFile(sessionId);
+      }
+    }
+  });
+
+  it("re-emits a spawn marker below RESET, including after a reload", async () => {
+    const sessionId = `test-spawn-marker-rewind-${Date.now()}`;
+    try {
+      const first = await create(createMockCore() as any) as any;
+      const msgHook = first.hooks[HOOKS.CONTEXT_MESSAGE] as (ctx: any) => Promise<void>;
+      const agent = {
+        sessionId,
+        config: { spawnOrigin: { kind: "cron", task: "t", slotMs: 5, stamp: "2026-12-20 09:00" } },
+      };
+      await msgHook({ message: { sessionId, role: "user", content: "before" }, agent });
+
+      // A fresh extension instance has no in-memory marker and must recover it
+      // from the durable log before writing the checkpoint.
+      const second = await create(createMockCore() as any) as any;
+      const rewindHook = second.hooks[HOOKS.CONTEXT_REWOUND] as (ctx: any) => Promise<void>;
+      await rewindHook({
+        agent: { sessionId },
+        newContext: [{ role: "user", content: "kept" }],
+      });
+
+      const entries = await readSessionEntries(sessionId);
+      expect(entries.map((e) => e.source)).toEqual([
+        LOG_SOURCE.SESSION_MARKER,
+        LOG_SOURCE.INPUT,
+      ]);
+      expect(entries[0]).toMatchObject({
+        origin_kind: "cron",
+        task: "t",
+        slot_ms: 5,
+        slot: "2026-12-20 09:00",
+      });
+      const full = await readSessionEntries(sessionId, { full: true });
+      expect(full.filter((e) => e.source === LOG_SOURCE.SESSION_MARKER)).toHaveLength(2);
+
+      // The marker remains UI bookkeeping, never model conversation.
+      const messages: Array<{ role: string }> = [];
+      replayEntriesIntoContext(
+        { addMessage: (m: { role: string }) => messages.push(m), sessionId, isRestoring: false } as any,
+        entries,
+      );
+      expect(messages.map((m) => m.role)).toEqual(["user"]);
+    } finally {
+      cleanupTestFile(sessionId);
+    }
+  });
+
+  it("keeps the spawn-origin dedupe key stable across a rewind re-emission", async () => {
+    const sessionId = `test-spawn-marker-rewind-key-${Date.now()}`;
+    try {
+      const ext = await create(createMockCore() as any) as any;
+      const msgHook = ext.hooks[HOOKS.CONTEXT_MESSAGE] as (ctx: any) => Promise<void>;
+      const rewindHook = ext.hooks[HOOKS.CONTEXT_REWOUND] as (ctx: any) => Promise<void>;
+      const agent = {
+        sessionId,
+        config: { spawnOrigin: { kind: "cron", task: "t", slotMs: 5, stamp: "2026-12-20 09:00" } },
+      };
+      await msgHook({ message: { sessionId, role: "user", content: "before" }, agent });
+      await rewindHook({ agent: { sessionId }, newContext: [] });
+
+      const full = await readSessionEntries(sessionId, { full: true });
+      const markers = full.filter((e) => e.source === LOG_SOURCE.SESSION_MARKER);
+      expect(markers).toHaveLength(2);
+      // One origin, one identity: the re-emitted row keeps the original ts,
+      // so the client dedupe key (session_id:ts) never mints a second banner.
+      const keys = markers.map((e) => spawnOriginKey(e));
+      expect(keys[0]).toBeString();
+      expect(keys[1]).toBe(keys[0]);
+    } finally {
+      cleanupTestFile(sessionId);
+    }
+  });
+
+  it("carries an in-flight spawn marker through an immediate checkpoint", async () => {
+    const sessionId = `test-spawn-marker-inflight-checkpoint-${Date.now()}`;
+    try {
+      const ext = await create(createMockCore() as any) as any;
+      const msgHook = ext.hooks[HOOKS.CONTEXT_MESSAGE] as (ctx: any) => Promise<void>;
+      const rewindHook = ext.hooks[HOOKS.CONTEXT_REWOUND] as (ctx: any) => Promise<void>;
+      const agent = {
+        sessionId,
+        config: { spawnOrigin: { kind: "cron", task: "t", slotMs: 5, stamp: "2026-12-20 09:00" } },
+      };
+      const message = msgHook({ message: { sessionId, role: "user", content: "before" }, agent });
+      const checkpoint = rewindHook({ agent: { sessionId }, newContext: [] });
+      await Promise.all([message, checkpoint]);
+      const current = await readSessionEntries(sessionId);
+      expect(current.map((entry) => entry.source)).toEqual([LOG_SOURCE.SESSION_MARKER]);
+      const full = await readSessionEntries(sessionId, { full: true });
+      expect(full.filter((entry) => entry.source === LOG_SOURCE.SESSION_MARKER)).toHaveLength(2);
+    } finally {
+      cleanupTestFile(sessionId);
+    }
+  });
+
+  it("keeps a spawn marker as the only epoch entry after clear", async () => {
+    const sessionId = `test-spawn-marker-clear-${Date.now()}`;
+    try {
+      const ext = await create(createMockCore() as any) as any;
+      const msgHook = ext.hooks[HOOKS.CONTEXT_MESSAGE] as (ctx: any) => Promise<void>;
+      const rewindHook = ext.hooks[HOOKS.CONTEXT_REWOUND] as (ctx: any) => Promise<void>;
+      const agent = {
+        sessionId,
+        config: { spawnOrigin: { kind: "cron", task: "t", slotMs: 5, stamp: "2026-12-20 09:00" } },
+      };
+      await msgHook({ message: { sessionId, role: "user", content: "before" }, agent });
+      await rewindHook({ agent: { sessionId }, newContext: [] });
+
+      const entries = await readSessionEntries(sessionId);
+      expect(entries.map((e) => e.source)).toEqual([LOG_SOURCE.SESSION_MARKER]);
+    } finally {
+      cleanupTestFile(sessionId);
+    }
+  });
+
+  it("caches a marker-free rewind: the next rewind does not re-read the log", async () => {
+    // The M2 pin: an ordinary (marker-free, unlabeled) session must not pay
+    // a synchronous disk scan per rewind. The negative answer is observable
+    // without timing: swap the file for one whose FIRST line is a valid
+    // marker; a rewind that reaches the disk would find it and re-emit.
+    const sessionId = `test-spawn-marker-negative-${Date.now()}`;
+    try {
+      const ext = await create(createMockCore() as any) as any;
+      const ctxHook = ext.hooks[HOOKS.CONTEXT_MESSAGE] as (ctx: any) => Promise<void>;
+      const rewindHook = ext.hooks[HOOKS.CONTEXT_REWOUND] as (ctx: any) => Promise<void>;
+      const agent = { sessionId, config: {} };
+      await ctxHook({ message: { sessionId, role: "user", content: "one" }, agent });
+      await rewindHook({ agent, newContext: [] });
+
+      writeFileSync(
+        join(SESSIONS_DIR, `${sessionId}.jsonl`),
+        JSON.stringify({
+          ts: new Date().toISOString(),
+          session_id: sessionId,
+          source: LOG_SOURCE.SESSION_MARKER,
+          v: 2,
+          content: "",
+          origin_kind: "cron",
+          task: "swapped-in",
+          slot_ms: 5,
+          slot: "2026-12-20 09:00",
+        }) + "\n",
+      );
+      await rewindHook({ agent, newContext: [] });
+
+      const full = await readSessionEntries(sessionId, { full: true });
+      // The swapped-in marker sits above the second RESET (the swap also
+      // truncated rewind 1's rows); a rewind that re-read the disk would
+      // have re-emitted it BELOW the last RESET.
+      const lastReset = full.map((e) => e.source).lastIndexOf(LOG_SOURCE.RESET);
+      expect(lastReset).toBeGreaterThan(-1);
+      expect(full.slice(lastReset + 1).some((e) => e.source === LOG_SOURCE.SESSION_MARKER)).toBe(false);
+    } finally {
+      cleanupTestFile(sessionId);
+    }
+  });
+
+  it("still discovers a spawn marker after a first negative when it genuinely arrives", async () => {
+    const sessionId = `test-spawn-marker-negative-arrive-${Date.now()}`;
+    try {
+      const ext = await create(createMockCore() as any) as any;
+      const ctxHook = ext.hooks[HOOKS.CONTEXT_MESSAGE] as (ctx: any) => Promise<void>;
+      const rewindHook = ext.hooks[HOOKS.CONTEXT_REWOUND] as (ctx: any) => Promise<void>;
+      const plain = { sessionId, config: {} };
+      await ctxHook({ message: { sessionId, role: "user", content: "one" }, agent: plain });
+      await rewindHook({ agent: plain, newContext: [] }); // caches the negative
+
+      // The label arrives for real: the next message carries a spawnOrigin,
+      // the marker row commits, and a following rewind must re-emit it.
+      const labeled = {
+        sessionId,
+        config: { spawnOrigin: { kind: "cron", task: "late", slotMs: 5, stamp: "2026-12-20 09:00" } },
+        sink: { emit: () => {} },
+      };
+      await ctxHook({ message: { sessionId, role: "user", content: "two" }, agent: labeled });
+      await rewindHook({ agent: labeled, newContext: [] });
+
+      const epoch = await readSessionEntries(sessionId);
+      const marker = epoch.find((e) => e.source === LOG_SOURCE.SESSION_MARKER);
+      expect(marker).toBeDefined();
+      expect(marker!.task).toBe("late");
+    } finally {
+      cleanupTestFile(sessionId);
+    }
+  });
+
+  it("rewinds to a marker past the first line when the head probe still sees it", async () => {
+    // The belt for reloaded instances: an unlabeled rewind falls back to the
+    // full scan when the 64 KB head contains the marker source.
+    const sessionId = `test-spawn-marker-head-probe-${Date.now()}`;
+    try {
+      const line = (o: Record<string, unknown>) => JSON.stringify(o);
+      writeFileSync(
+        join(SESSIONS_DIR, `${sessionId}.jsonl`),
+        line({
+          ts: new Date().toISOString(),
+          session_id: sessionId,
+          role: "user",
+          source: LOG_SOURCE.INPUT,
+          v: 2,
+          content: "seed",
+        }) + "\n" +
+          line({
+            ts: new Date().toISOString(),
+            session_id: sessionId,
+            source: LOG_SOURCE.SESSION_MARKER,
+            v: 2,
+            content: "",
+            origin_kind: "cron",
+            task: "displaced",
+            slot_ms: 5,
+            slot: "2026-12-20 09:00",
+          }) + "\n",
+      );
+      const ext = await create(createMockCore() as any) as any;
+      const rewindHook = ext.hooks[HOOKS.CONTEXT_REWOUND] as (ctx: any) => Promise<void>;
+      await rewindHook({ agent: { sessionId, config: {} }, newContext: [] });
+
+      const full = await readSessionEntries(sessionId, { full: true });
+      const tail = full[full.length - 1]!;
+      expect(tail.source).toBe(LOG_SOURCE.SESSION_MARKER);
+      expect(tail.task).toBe("displaced");
+    } finally {
+      cleanupTestFile(sessionId);
+    }
+  });
+
+  it("a session without a spawn-origin label carries no marker", async () => {
+    const sessionId = `test-spawn-marker-plain-${Date.now()}`;
+    try {
+      const ext = await create(createMockCore() as any) as any;
+      const hook = ext.hooks[HOOKS.CONTEXT_MESSAGE] as (ctx: any) => Promise<void>;
+      await hook({
+        message: { sessionId, role: "user", content: "go" },
+        agent: { sessionId, config: {} },
+      });
+      const entries = await readSessionEntries(sessionId);
+      expect(entries.some((e) => e.source === LOG_SOURCE.SESSION_MARKER)).toBe(false);
     } finally {
       cleanupTestFile(sessionId);
     }

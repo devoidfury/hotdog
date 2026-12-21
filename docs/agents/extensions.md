@@ -48,7 +48,9 @@ extension loader uses `extension.json` presence to identify valid extensions; lo
       "short": "-x",
       "long": "--my-flag",
       "description": "My extension flag",
-      "type": "string"
+      "type": "string",
+      "trailing": true,
+      "subcommands": ["my-cmd"]
     }
   ],
   "configSchema": {
@@ -66,6 +68,18 @@ extension loader uses `extension.json` presence to identify valid extensions; lo
   }
 }
 ```
+
+`cli:flags[].trailing` changes consumption, not just help text: a boolean is
+consumed only in the trailing argv region, and a value flag only as a trailing
+`<flag> <value>` pair. Earlier tokens stay positional so a prompt can contain
+flag-like words. `cli:flags[].subcommands` optionally scopes that behavior to
+the named subcommands; absent means global. Before any subcommand is selected,
+an unowned scoped flag is rejected instead of being appended to `options.args`,
+and a value flag cannot consume it as its value. Once a subcommand (including
+`--prompt`) has started, the existing positional behavior outside the trailing
+region is preserved, while an unowned flag in the trailing region is rejected.
+Repeated trailing value pairs use the last value. Add-only flags such as cron's
+`--once` and `--worker-profile` are rejected for `list` and `delete`, not ignored.
 
 Note what is NOT in that `configSchema`: `enabled`. Core injects a uniform
 `enabled` boolean (default `true`) into every extension's schema under

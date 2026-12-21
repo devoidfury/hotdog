@@ -8,7 +8,8 @@
 // ones as the protocol evolves.
 
 import type { AgentLike } from "@core/session/index.ts";
-import { conversationContent, LOG_SOURCE, type LogEntry } from "@core/session/session-log.ts";
+import { conversationContent, epochStartIndex, isSpawnMarkerEntry, LOG_SOURCE, type LogEntry } from "@core/session/session-log.ts";
+import { spawnOriginKey, spawnOriginText } from "@utils/spawn-origin.ts";
 import type { Agent } from "@core/agent.ts";
 import type { ToolRegistry } from "@core/extensions/tool-registry.ts";
 import type { WebSocketQuestionBridge } from "./question-input.ts";
@@ -20,6 +21,7 @@ import {
   s2cToolCall,
   s2cToolResult,
   s2cUserMessage,
+  s2cSpawnOriginMessage,
   type TokenUsageWireSource,
 } from "./wire-messages.ts";
 import { splitFileIncludes, wrapperContentText } from "@utils/tool-content.ts";
@@ -64,7 +66,9 @@ function attestedModel(e: LogEntry): string | null {
  * never moves an earlier entry), so the slice is exactly the tail the
  * client does not hold. Full replays pass the epoch's start as `startIdx`.
  * Only conversation entries are sent, plus token_usage snapshots (usage
- * bubbles); pure bookkeeping records never surface.
+ * bubbles) and spawn-origin markers; other bookkeeping records never surface.
+ * `includeLeadingMarkers` also emits the latest valid marker before a windowed
+ * full replay's start index, without changing delta replay semantics.
  * Tool-result names resolve across the WHOLE log, so a result whose call
  * predates the slice (even across a RESET) carries the right name.
  * `pricing` is the live `modelPricing` bag: with it, replayed TOKEN_USAGE
@@ -78,6 +82,7 @@ export function replayLogSlice(
   startIdx: number,
   toolRegistry?: ToolRegistry,
   pricing?: unknown,
+  includeLeadingMarkers = false,
 ): void {
   const argDisplay = registryArgDisplay(toolRegistry);
   const headerKeys = registryHeaderKeys(toolRegistry);
@@ -85,6 +90,31 @@ export function replayLogSlice(
   const send = (msg: Record<string, unknown>): void => {
     ws.send(JSON.stringify(msg));
   };
+  const sendSpawnMarker = (entry: LogEntry, entryIndex: number): void => {
+    if (!isSpawnMarkerEntry(entry, sessionId)) return;
+    send(s2cSpawnOriginMessage(
+      sessionId,
+      spawnOriginText(entry),
+      spawnOriginKey(entry),
+      entryIndex,
+    ));
+  };
+
+  let leadingMarker = -1;
+  if (includeLeadingMarkers) {
+    const epochStart = epochStartIndex(entries);
+    for (let i = epochStart; i < startIdx && i < entries.length; i++) {
+      const entry = entries[i]!;
+      if (isSpawnMarkerEntry(entry, sessionId)) leadingMarker = i;
+    }
+    if (leadingMarker >= 0) sendSpawnMarker(entries[leadingMarker]!, leadingMarker);
+  }
+  let replayMarker = leadingMarker;
+  if (includeLeadingMarkers && replayMarker < 0) {
+    for (let i = startIdx; i < entries.length; i++) {
+      if (isSpawnMarkerEntry(entries[i]!, sessionId)) replayMarker = i;
+    }
+  }
 
   const callNames = new Map<string, string>();
   for (const e of entries) {
@@ -202,6 +232,12 @@ export function replayLogSlice(
         // footer's ctx segment via the ctx meta on the s2cAssistantMessage
         // frame it belongs to (ctxByIndex above).
         send(s2cTokenUsage(sessionId, e as unknown as TokenUsageWireSource, { pricing, model }));
+        break;
+      }
+      case LOG_SOURCE.SESSION_MARKER: {
+        // The initial write also emits this notice live for sockets attached
+        // before the first dispatch. The client dedupes the shared marker key.
+        if (!includeLeadingMarkers || replayMarker === i) sendSpawnMarker(e, i);
         break;
       }
       default:

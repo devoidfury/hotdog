@@ -725,7 +725,7 @@ export class Agent implements AgentLike {
           source: opts?.source ?? "user",
           ...(opts?.clientMessageId !== undefined ? { clientMessageId: opts.clientMessageId } : {}),
         });
-        this.addMessage(userMsg);
+        await this.addMessage(userMsg);
         const display = splitFileIncludes(userInput);
         this.emitOutput("user_message", {
           content: display.text,
@@ -752,7 +752,7 @@ export class Agent implements AgentLike {
 
         // Steering lands before this iteration's LLM call, at the driver
         // boundary: the drain is not the step's job (see #drainSteering).
-        this.#drainSteering();
+        await this.#drainSteering();
 
         const outcome = await this.#runIteration(iteration);
 
@@ -927,7 +927,7 @@ export class Agent implements AgentLike {
     // Drain steering AFTER the harness notice append above, so a queued steer
     // rides this summary request at the same position it always landed (see
     // #drainSteering) -- never before the cap notice.
-    this.#drainSteering();
+    await this.#drainSteering();
 
     try {
       const params = await this.#prepareIteration(this.iterationCount + 1);
@@ -967,11 +967,11 @@ export class Agent implements AgentLike {
    * result or the cap notice, never wedged between an assistant(tool_calls)
    * message and its results.
    */
-  #drainSteering(): void {
+  async #drainSteering(): Promise<void> {
     while (this.steeringQueue.length > 0) {
       const { content: steering, onDelivered, source, clientMessageId, system } = this.steeringQueue.shift()!;
       const harness = source === "harness";
-      this.addMessage(
+      await this.addMessage(
         new Message({
           role: harness ? "harness" : "user",
           content: steering,
@@ -1315,10 +1315,11 @@ export class Agent implements AgentLike {
     return toolResults;
   }
 
-  /** Use instead of pushing to the message log directly; fires CONTEXT_MESSAGE for extensions. */
-  addMessage(msg: Message): void {
+  /** Use instead of pushing to the message log directly; fires CONTEXT_MESSAGE for extensions.
+   *  The returned promise lets the first-run path order its live echo after marker delivery. */
+  addMessage(msg: Message): Promise<void> {
     this.context.addMessage(msg);
-    this.hooks.notifyHooks(HOOKS.CONTEXT_MESSAGE, { message: msg, agent: this });
+    return this.hooks.notifyHooks(HOOKS.CONTEXT_MESSAGE, { message: msg, agent: this });
   }
 
   /** Replace the entire context; fires CONTEXT_REPLACED so extensions can react. */

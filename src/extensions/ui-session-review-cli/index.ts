@@ -1,7 +1,9 @@
 import { HOOKS } from "@core/hooks.ts";
-import { conversationContent, deleteSessionLog, readSessionEntries, sessionExists, sessionsDir as getSessionsDir, type LogEntry } from "@core/session/session-log.ts";
+import { conversationContent, deleteSessionLog, readSessionEntries, sessionExists, sessionsDir as getSessionsDir, trySessionPath, isSpawnMarkerEntry, LOG_SOURCE, type LogEntry, type SpawnMarkerEntry } from "@core/session/session-log.ts";
 import { toolContentText, wrapperContentText } from "@utils/tool-content.ts";
-import { readdir, access, stat, unlink } from "node:fs/promises";
+import { spawnOriginText } from "@utils/spawn-origin.ts";
+import { spoofSafe } from "@utils/spoof.ts";
+import { readdir, access, stat, unlink, open } from "node:fs/promises";
 import { join } from "node:path";
 import { ReviewTool, listRecentSessions } from "./review.ts";
 import { CoreContext, ExtensionInstance, ToolsRegisterPayload } from "@core/extensions/types.ts";
@@ -226,6 +228,10 @@ async function runCleanup(
   return 0;
 }
 
+function cliField(value: string): string {
+  return spoofSafe(value).replace(/[\t\n\u2028\u2029]+/g, " ");
+}
+
 async function listSessions(json: boolean): Promise<number> {
   const sessions = await listRecentSessions();
 
@@ -236,15 +242,70 @@ async function listSessions(json: boolean): Promise<number> {
   }
 
   if (json) {
-    console.log(JSON.stringify(sessions, null, 2));
+    const rows = [];
+    for (const s of sessions) {
+      const marker = await spawnMarkerOf(s.id);
+      rows.push(marker === null ? s : { ...s, spawn_origin: marker });
+    }
+    console.log(JSON.stringify(rows, null, 2));
     return 0;
   }
 
   console.log("=== Sessions ===");
   for (const s of sessions) {
-    console.log(`  ${s.id}  (${s.entry_count} entries, ${s.last_modified})`);
+    const marker = await spawnMarkerOf(s.id);
+    const tag =
+      marker === null
+        ? ""
+        : `  [started by ${cliField(marker.kind)}: ${cliField(marker.task)} @ ${cliField(marker.stamp)}]`;
+    console.log(`  ${s.id}  (${s.entry_count} entries, ${s.last_modified})${tag}`);
   }
   return 0;
+}
+
+/** The spawn-origin marker of a session's log. One bounded read of the log
+ *  head: the usual hit is line 1; the scan over the remaining head lines
+ *  covers a marker displaced by an earlier failed write (a retried marker
+ *  lands within the first dispatch's few rows). A row torn at the window
+ *  edge parses to nothing and skips. Null means the head attests no valid
+ *  marker -- the list never pays for a full parse of every session log. */
+async function spawnMarkerOf(
+  sessionId: string,
+): Promise<{ kind: string; task: string; stamp: string } | null> {
+  const path = trySessionPath(sessionId);
+  if (path === undefined) return null;
+  const fields = (entry: SpawnMarkerEntry) => ({
+    kind: cliField(entry.origin_kind !== "" ? entry.origin_kind : "spawn"),
+    task: cliField(entry.task !== "" ? entry.task : "?"),
+    stamp: cliField(entry.slot !== "" ? entry.slot : "?"),
+  });
+  let fh;
+  try {
+    fh = await open(path, "r");
+  } catch {
+    return null;
+  }
+  try {
+    const buf = Buffer.alloc(64 * 1024);
+    const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+    const lines = buf.subarray(0, bytesRead).toString("utf-8").split("\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i]!;
+      if (line === "") continue;
+      let entry: unknown;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (isSpawnMarkerEntry(entry, sessionId)) return fields(entry);
+    }
+  } catch {
+    // A head line that will not parse is a miss, not an error: honest null.
+  } finally {
+    await fh.close();
+  }
+  return null;
 }
 
 async function reviewSession(
@@ -259,21 +320,31 @@ async function reviewSession(
     return 1;
   }
 
+  const visibleEntries = entries.filter(
+    (entry) => entry.source !== LOG_SOURCE.SESSION_MARKER || isSpawnMarkerEntry(entry, sessionId),
+  );
   if (toolIndex) {
-    return printToolIndex(entries, json);
+    return printToolIndex(visibleEntries, json);
   }
 
   if (json) {
-    console.log(JSON.stringify(entries, null, 2));
+    console.log(JSON.stringify(visibleEntries, null, 2));
     return 0;
   }
 
   console.log(`=== Session: ${sessionId} ===`);
-  console.log(`Entries: ${(entries as unknown[]).length}\n`);
+  console.log(`Entries: ${visibleEntries.length}\n`);
 
-  for (const entry of entries) {
+  for (const entry of visibleEntries) {
     const ts = entry.ts ? new Date(entry.ts).toLocaleTimeString() : "unknown";
     const role = entry.role || entry.source;
+    // Spawn-origin marker (cron fires): validate identity and shape before
+    // painting any durable fields. Invalid rows stay bookkeeping, never a banner.
+    if (entry.source === LOG_SOURCE.SESSION_MARKER) {
+      if (!isSpawnMarkerEntry(entry, sessionId)) continue;
+      console.log(`[${ts}] [SPAWN] ${cliField(spawnOriginText(entry))}`);
+      continue;
+    }
     // content may be raw parts (harness messages); flatten for display.
     // Bookkeeping entries (resume_attempt) degrade to empty text.
     const content =

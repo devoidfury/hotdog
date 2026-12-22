@@ -773,6 +773,23 @@ export async function resolveDiscoveredExtensions(
   return discoverExtensions(extensionPaths, serviceOverrides);
 }
 
+/** The top-level config schemas every discovered extension declares, enabled
+ *  or not. Same discovery as discoverExtensionConfigKeys, keeping each
+ *  normalized block schema (the uniform switch included). */
+export async function discoverExtensionConfigSchemas(
+  config: CoreConfigWithExtensions,
+): Promise<Record<string, Record<string, unknown>>> {
+  const schemas: Record<string, Record<string, unknown>> = {};
+  for (const ext of await resolveDiscoveredExtensions(config)) {
+    for (const entry of extractSchemaDefaults(ext.configSchema)) {
+      if (entry.schema && typeof entry.schema === "object") {
+        schemas[entry.key] = entry.schema;
+      }
+    }
+  }
+  return schemas;
+}
+
 /** The top-level config keys every discovered extension declares, enabled or
  *  not. The uniform `<camelCase(name)>.enabled` switch rides the manifest's
  *  configSchema by normalization time, so it is covered here too. */

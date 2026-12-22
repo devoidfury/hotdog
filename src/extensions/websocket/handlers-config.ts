@@ -76,6 +76,7 @@ import {
   buildUnifiedSchema,
   CONFIG_SCHEMA,
   type ConfigSchema,
+  type CoreConfigWithExtensions,
   type SchemaProperty,
 } from "@core/config/schema-loader.ts";
 import { normalizeConfigKeys, type CliArgv } from "@core/config/index.ts";
@@ -95,6 +96,7 @@ import { getNested } from "@utils/objects.ts";
 import { formatError } from "@core/error.ts";
 import { logger } from "@utils/logger.ts";
 import type { CoreContext } from "@core/extensions/types.ts";
+import { discoverExtensionConfigSchemas } from "@core/extensions/extensions.ts";
 import { applyContentFilter } from "@core/content-filter.ts";
 import { providerDefField } from "@core/config/providers.ts";
 import {
@@ -150,16 +152,66 @@ function shipFaithful(value: unknown): boolean {
 
 // ── Schema walk ──────────────────────────────────────────────────────────────
 
+/** Extension config schemas selected by the LIVE file's extensionPaths.
+ *  Discovery mirrors rescue: extensions the running registry omits (disabled,
+ *  excluded, or selected after boot) still own legal config blocks. */
+async function discoverFileExtensionSchemas(
+  fileConfig: Record<string, unknown> | null,
+): Promise<Record<string, Record<string, unknown>>> {
+  if (!fileConfig || !Array.isArray(fileConfig.extensionPaths)) return {};
+  try {
+    return await discoverExtensionConfigSchemas(fileConfig as CoreConfigWithExtensions);
+  } catch {
+    return {};
+  }
+}
+
 /** The unified schema for the RUNNING server: core CONFIG_SCHEMA plus the
  *  extension schemas registered on core.configRegistry (extractSchemaDefaults
- *  keeps each configSchema entry's layers on param.schema). */
-function unifiedSchemaFor(core: CoreContext): ConfigSchema {
+ *  keeps each configSchema entry's layers on param.schema), optionally
+ *  completed with schemas discovered from the live file's extensionPaths. */
+function unifiedSchemaFor(
+  core: CoreContext,
+  discovered?: Record<string, Record<string, unknown>>,
+): ConfigSchema {
   const params = core.configRegistry?.getConfigParams?.() ?? [];
   const configSchema: Record<string, unknown> = {};
   for (const p of params) {
     if (p.schema && typeof p.schema === "object") configSchema[p.key] = p.schema;
   }
+  if (discovered) {
+    const known = new Set(
+      [...Object.keys(CONFIG_SCHEMA), ...Object.keys(configSchema)].map(normalizeKey),
+    );
+    for (const [key, schema] of Object.entries(discovered)) {
+      const norm = normalizeKey(key);
+      if (known.has(norm)) continue;
+      configSchema[key] = schema;
+      known.add(norm);
+    }
+  }
   return buildUnifiedSchema(Object.keys(configSchema).length > 0 ? [{ configSchema }] : undefined);
+}
+
+/** A parsed-file overlay for write/list gates: the live file's extensionPaths
+ *  can select extensions the running registry never registered (disabled or
+ *  added since boot). Best-effort -- a malformed tree leaves the base schema. */
+async function unifiedSchemaForText(
+  core: CoreContext,
+  parsedText: string | null,
+  base: ConfigSchema,
+): Promise<ConfigSchema> {
+  if (parsedText === null) return base;
+  let fileConfig: Record<string, unknown>;
+  try {
+    fileConfig = normalizeConfigKeys(JSON.parse(parsedText)) as Record<string, unknown>;
+  } catch {
+    return base;
+  }
+  const discovered = await discoverFileExtensionSchemas(fileConfig);
+  return Object.keys(discovered).length > 0
+    ? unifiedSchemaFor(core, discovered)
+    : base;
 }
 
 /** THE shared config-file-reachability predicate.
@@ -255,7 +307,7 @@ export async function buildConfigSnapshot(
   let fileConfig: Record<string, unknown> | null = null;
   let findings: ConfigFindingWire[] = [];
   let truncatedFindings = false;
-  const unified = unifiedSchemaFor(core);
+  let unified = unifiedSchemaFor(core);
   const configParamKeys = (core.configRegistry?.getConfigParams?.() ?? []).map((p) => p.key);
   if (report.parsedText !== null) {
     try {
@@ -265,6 +317,10 @@ export async function buildConfigSnapshot(
       // still land unparseable bytes -- treat it as "no file layer" and keep
       // every other slot honest.
       fileConfig = null;
+    }
+    const discovered = await discoverFileExtensionSchemas(fileConfig);
+    if (Object.keys(discovered).length > 0) {
+      unified = unifiedSchemaFor(core, discovered);
     }
     const r = buildFindings(report.parsedText, unified, configParamKeys);
     findings = r.findings;
@@ -739,7 +795,7 @@ async function applyConfigKeyEditLocked(
   //     exists to stop. Resolved off the RUNNING server's schema before the
   //     file is even opened (zero bytes touched, zero restart promised -- a
   //     restart would not make the entry mean anything).
-  const unified = unifiedSchemaFor(core);
+  let unified = unifiedSchemaFor(core);
   const hidden = unreachableLeaf(unified, segs);
   if (hidden) return { ok: false, error: notSettableFromFileDialog(keyPath, hidden, core) };
   // Tombstone gate (shares rescue's table): a retired key gets the named
@@ -748,7 +804,7 @@ async function applyConfigKeyEditLocked(
   // schema lookup and before the file is opened.
   const dead = removedKeyRefusal(keyPath, segs);
   if (dead) return { ok: false, error: dead };
-  const prop = findLeafProp(unified, segs);
+  let prop = findLeafProp(unified, segs);
 
   // 2. Read the file (the one write target) and gate on rescue's verdict.
   const report = await diagnoseConfigFile(filePath);
@@ -756,6 +812,14 @@ async function applyConfigKeyEditLocked(
   if (hadFile && report.parsedText === null) {
     return { ok: false, error: `config file does not parse -- refusing to write; run "hotdog rescue" (${refusal})` };
   }
+
+  // 2b. Complete the schema from the file's extensionPaths: an extension the
+  //     running registry omitted (disabled, excluded, or selected after boot)
+  //     still owns its real switch/settings schema for the write gate.
+  unified = await unifiedSchemaForText(core, report.parsedText, unified);
+  const hiddenFromFile = unreachableLeaf(unified, segs);
+  if (hiddenFromFile) return { ok: false, error: notSettableFromFileDialog(keyPath, hiddenFromFile, core) };
+  prop = findLeafProp(unified, segs);
 
   // 3. What the file holds there now (the shape/kind gate for file-only and
   //    schema-container paths; JSON.parse makes a duplicate's later value win,
@@ -770,7 +834,6 @@ async function applyConfigKeyEditLocked(
   const fileShape = cur.found ? shapeClass(cur.value) : undefined;
 
   // 4. Kind resolution + validation -> newValueText + canonical + echo.
-  //    (unified + prop came from the reachability gate in 1b.)
   const schemaKind =
     prop && (!prop.properties || Object.keys(prop.properties).length === 0)
       ? prop.type === "array"
@@ -1607,7 +1670,8 @@ async function applyConfigListEditLocked(
   // depth -- a hidden chrome row means no append/remove button exists, yet a
   // hand-built frame must not land dead bytes either). Refuses before the file
   // is opened: the array path and its element paths inherit the leaf's posture.
-  const hiddenList = unreachableLeaf(unifiedSchemaFor(core), segs);
+  let unified = unifiedSchemaFor(core);
+  const hiddenList = unreachableLeaf(unified, segs);
   if (hiddenList) return { ok: false, error: notSettableFromFileDialog(keyPath, hiddenList, core) };
   // Tombstone gate, same table and same refusal as the scalar write gate:
   // list ops must not land bytes under a retired key either.
@@ -1660,6 +1724,10 @@ async function applyConfigListEditLocked(
   } catch {
     parsedFile = undefined;
   }
+  // Complete the schema from the file's extensionPaths (see applyConfigKeyEditLocked).
+  unified = await unifiedSchemaForText(core, report.parsedText, unified);
+  const hiddenListFromFile = unreachableLeaf(unified, segs);
+  if (hiddenListFromFile) return { ok: false, error: notSettableFromFileDialog(keyPath, hiddenListFromFile, core) };
   let newText: string;
   let expected: unknown[];
   let verifyPath: KeySeg[]; // the ARRAY the post-write read-back compares
@@ -1749,7 +1817,7 @@ async function applyConfigListEditLocked(
       // bounds, enum -- the exact gate the element rows ride), else the
       // array's own element kind (an EMPTY array accepts any primitive:
       // the file offers no shape to disagree with).
-      const itemsProp = arrayItemsProp(findLeafProp(unifiedSchemaFor(core), segs));
+      const itemsProp = arrayItemsProp(findLeafProp(unified, segs));
       if (itemsProp !== null) {
         const invalid = validateEditValue(itemsProp.type as string, value, itemsProp, keyPath);
         if (invalid) return { ok: false, error: invalid };
@@ -1771,7 +1839,7 @@ async function applyConfigListEditLocked(
       // json) -- an unknown key has nothing to validate against (fail closed;
       // the file stays the interface).
       const provJson = providerChildCreateTarget(segs, parsedFile)?.type === "json";
-      if (!schemaListChrome(findLeafProp(unifiedSchemaFor(core), segs)) && !provJson) {
+      if (!schemaListChrome(findLeafProp(unified, segs)) && !provJson) {
         return {
           ok: false,
           error: `no schema entry declares "${keyPath}" an array on this server and no value is in the file -- refusing to invent it (${refusal})`,
@@ -1781,7 +1849,7 @@ async function applyConfigListEditLocked(
       // Even when the array is created, the declared items schema gates the
       // value (an absent array with items {type:"string", enum:[...]} must
       // not accept an off-set first element).
-      const itemsProp = arrayItemsProp(findLeafProp(unifiedSchemaFor(core), segs));
+      const itemsProp = arrayItemsProp(findLeafProp(unified, segs));
       if (itemsProp !== null) {
         const invalid = validateEditValue(itemsProp.type as string, value, itemsProp, keyPath);
         if (invalid) return { ok: false, error: invalid };

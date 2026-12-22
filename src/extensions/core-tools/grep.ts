@@ -28,6 +28,29 @@ const SKIP_DIRS = new Set([
   "__pycache__",
 ]);
 
+// The native walker is the fallback when rg is unavailable. Keep its input
+// work and retained output bounded; a cap-cut answer says so instead of
+// presenting a partial match total as a complete one.
+const MAX_NATIVE_FILE_BYTES = 1024 * 1024;
+const MAX_NATIVE_SCAN_BYTES = 8 * 1024 * 1024;
+const MAX_NATIVE_OUTPUT_BYTES = 1024 * 1024;
+const MAX_NATIVE_ENTRIES = 10_000;
+
+interface NativeBudget {
+  bytes: number;
+  entries: number;
+  outputBytes: number;
+  scanTruncated: boolean;
+  outputTruncated: boolean;
+}
+
+interface GrepResult {
+  display: string;
+  totalMatches: number;
+  truncated?: boolean;
+  partial?: boolean;
+}
+
 const TYPE_EXTENSIONS: Record<string, string[]> = {
   rust: ["rs"],
   rs: ["rs"],
@@ -105,6 +128,34 @@ async function isBinary(filePath: string): Promise<boolean> {
   }
 }
 
+async function readFilePrefix(
+  filePath: string,
+  maxBytes: number,
+): Promise<{ content: string; bytesRead: number; truncated: boolean }> {
+  let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+  try {
+    handle = await fs.open(filePath, "r");
+    const stats = await handle.stat();
+    const target = Math.min(maxBytes, stats.size);
+    const buffer = Buffer.alloc(target);
+    let bytesRead = 0;
+    while (bytesRead < target) {
+      const result = await handle.read(buffer, bytesRead, target - bytesRead, bytesRead);
+      if (result.bytesRead === 0) break;
+      bytesRead += result.bytesRead;
+    }
+    return {
+      content: buffer.subarray(0, bytesRead).toString("utf8"),
+      bytesRead,
+      truncated: bytesRead < stats.size,
+    };
+  } catch {
+    return { content: "", bytesRead: 0, truncated: false };
+  } finally {
+    await handle?.close();
+  }
+}
+
 async function searchFile(
   filePath: string,
   re: RegExp,
@@ -113,24 +164,45 @@ async function searchFile(
   typeFilter: string | null,
   outputLines: string[],
   totalMatches: { count: number },
+  budget: NativeBudget,
 ): Promise<void> {
+  if (budget.entries >= MAX_NATIVE_ENTRIES || budget.bytes >= MAX_NATIVE_SCAN_BYTES) {
+    budget.scanTruncated = true;
+    return;
+  }
+  budget.entries++;
+
   const ext = extname(filePath).slice(1);
   if (!matchesType(ext, typeFilter)) return;
 
-  if (await isBinary(filePath)) return;
-
-  let content: string;
+  let stats: Awaited<ReturnType<typeof fs.stat>>;
   try {
-    content = await fs.readFile(filePath, "utf-8");
+    stats = await fs.stat(filePath);
   } catch {
     return;
   }
+  if (!stats.isFile() || (await isBinary(filePath))) return;
 
-  const lines = content.split("\n");
+  const remaining = Math.min(MAX_NATIVE_FILE_BYTES, MAX_NATIVE_SCAN_BYTES - budget.bytes);
+  const prefix = await readFilePrefix(filePath, remaining);
+  budget.bytes += prefix.bytesRead;
+  if (prefix.truncated) budget.scanTruncated = true;
+
+  const lines = prefix.content.split("\n");
   const pathStr = filePath;
+  const pushOutput = (line: string) => {
+    if (budget.outputTruncated) return;
+    const bytes = Buffer.byteLength(line) + (outputLines.length > 0 ? 1 : 0);
+    if (budget.outputBytes + bytes > MAX_NATIVE_OUTPUT_BYTES) {
+      budget.outputTruncated = true;
+      return;
+    }
+    outputLines.push(line);
+    budget.outputBytes += bytes;
+  };
 
-  // The output cap limits what is displayed; the match count keeps going so
-  // the caller's truncated flag reflects the actual total
+  // The output cap limits what is displayed; the match count keeps going
+  // while the native scan budget remains, so complete scans retain exact totals.
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (!line || !re.test(line)) continue;
@@ -146,18 +218,18 @@ async function searchFile(
     for (let ctxLine = start; ctxLine < lineNum; ctxLine++) {
       const idx = ctxLine - 1;
       if (idx < lines.length) {
-        outputLines.push(`${pathStr}:${ctxLine}:${lines[idx]}`);
+        pushOutput(`${pathStr}:${ctxLine}:${lines[idx]}`);
       }
     }
 
-    outputLines.push(`${pathStr}:${lineNum}:${line}`);
+    pushOutput(`${pathStr}:${lineNum}:${line}`);
 
     const end =
       context > 0 ? Math.min(lines.length, lineNum + context) : lineNum;
     for (let ctxLine = lineNum + 1; ctxLine <= end; ctxLine++) {
       const idx = ctxLine - 1;
       if (idx < lines.length) {
-        outputLines.push(`${pathStr}:${ctxLine}:${lines[idx]}`);
+        pushOutput(`${pathStr}:${ctxLine}:${lines[idx]}`);
       }
     }
   }
@@ -171,7 +243,12 @@ async function walkAndSearch(
   typeFilter: string | null,
   outputLines: string[],
   totalMatches: { count: number },
+  budget: NativeBudget,
 ): Promise<void> {
+  if (budget.entries >= MAX_NATIVE_ENTRIES || budget.bytes >= MAX_NATIVE_SCAN_BYTES) {
+    budget.scanTruncated = true;
+    return;
+  }
   try {
     const stats = await fs.stat(path);
     if (stats.isFile()) {
@@ -183,24 +260,31 @@ async function walkAndSearch(
         typeFilter,
         outputLines,
         totalMatches,
+        budget,
       );
       return;
     }
     if (!stats.isDirectory()) {
       return;
     }
+    budget.entries++;
   } catch {
     return;
   }
 
   const entries = await fs.readdir(path, { withFileTypes: true });
 
-  // no early cap exit - the walk continues past maxResults so the match count reflects the actual total.
+  // Continue past maxResults only while the work budget remains. A cap-cut
+  // walk attests partial totals rather than walking an unbounded tree.
   for (const entry of entries) {
     const fullPath = join(path, entry.name);
 
+    if (entry.isDirectory() && SKIP_DIRS.has(entry.name)) continue;
+    if (budget.entries >= MAX_NATIVE_ENTRIES || budget.bytes >= MAX_NATIVE_SCAN_BYTES) {
+      budget.scanTruncated = true;
+      return;
+    }
     if (entry.isDirectory()) {
-      if (SKIP_DIRS.has(entry.name)) continue;
       await walkAndSearch(
         fullPath,
         re,
@@ -209,6 +293,7 @@ async function walkAndSearch(
         typeFilter,
         outputLines,
         totalMatches,
+        budget,
       );
     } else if (entry.isFile()) {
       await searchFile(
@@ -219,6 +304,7 @@ async function walkAndSearch(
         typeFilter,
         outputLines,
         totalMatches,
+        budget,
       );
     }
   }
@@ -231,11 +317,18 @@ export async function grepNative(
   context: number,
   typeFilter: string | null,
   ignoreCase: boolean,
-): Promise<{ display: string; totalMatches: number }> {
+): Promise<GrepResult> {
   const re = new RegExp(pattern, ignoreCase ? "i" : "");
 
   const outputLines: string[] = [];
   const totalMatches = { count: 0 };
+  const budget: NativeBudget = {
+    bytes: 0,
+    entries: 0,
+    outputBytes: 0,
+    scanTruncated: false,
+    outputTruncated: false,
+  };
 
   await walkAndSearch(
     searchDir,
@@ -245,10 +338,26 @@ export async function grepNative(
     typeFilter,
     outputLines,
     totalMatches,
+    budget,
   );
 
-  const display = outputLines.join("\n");
-  return { display, totalMatches: totalMatches.count };
+  const notices: string[] = [];
+  if (budget.scanTruncated) {
+    notices.push(
+      `scan truncated at the ${MAX_NATIVE_FILE_BYTES}-byte file and ${MAX_NATIVE_SCAN_BYTES}-byte total caps; match totals are partial`,
+    );
+  }
+  if (budget.outputTruncated) {
+    notices.push(`output truncated at the ${MAX_NATIVE_OUTPUT_BYTES}-byte cap`);
+  }
+  const notice = notices.length > 0 ? `--- [native search ${notices.join("; ")}] ---` : "";
+  const display = [notice, outputLines.join("\n")].filter(Boolean).join("\n");
+  return {
+    display,
+    totalMatches: totalMatches.count,
+    truncated: notices.length > 0,
+    partial: budget.scanTruncated,
+  };
 }
 
 async function grepWithRg(
@@ -461,7 +570,7 @@ export class GrepTool {
       );
     }
 
-    let result: { display: string; totalMatches: number };
+    let result: GrepResult;
     try {
       result = await grepWithRg(pattern, searchDir, maxResults, context, type, ignoreCase);
     } catch {
@@ -469,9 +578,9 @@ export class GrepTool {
     }
 
     const { display, totalMatches } = result;
-    const truncated = totalMatches > maxResults;
+    const truncated = totalMatches > maxResults || result.truncated === true;
 
-    if (totalMatches === 0) {
+    if (totalMatches === 0 && !result.truncated) {
       return ToolResult.ok(
         ignoreCase
           ? "No matches found. The case-insensitive search found nothing; try a simpler or shorter pattern, drop the type filter, or widen the search path."
@@ -484,7 +593,7 @@ export class GrepTool {
     const metadata = new Map<string, string>();
     metadata.set("path", searchDir);
     metadata.set("pattern", pattern);
-    metadata.set("results", String(totalMatches));
+    metadata.set("results", result.partial ? `${totalMatches}+` : String(totalMatches));
 
     if (truncated) {
       metadata.set("truncated", "true");

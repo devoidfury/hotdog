@@ -185,17 +185,20 @@ describe("GrepTool.execute", () => {
 describe("GrepTool.execute — native fallback (no rg on PATH)", () => {
   // rg/fd are present in most dev environments, so execute() never reaches
   // the native walker. Hide rg via PATH to exercise isBinary() + grepNative.
-  async function runNative(tool: GrepTool, args: Record<string, unknown>): Promise<string> {
+  async function runNativeResult(tool: GrepTool, args: Record<string, unknown>) {
     const oldPath = process.env.PATH;
     const emptyBin = tmpDir("hotdog-empty-bin-");
     process.env.PATH = emptyBin;
     try {
-      const result = getDisplay(await tool.execute(args, toolCtx()));
-      return resultStr(result);
+      return await tool.execute(args, toolCtx());
     } finally {
       process.env.PATH = oldPath;
       cleanupDir(emptyBin);
     }
+  }
+
+  async function runNative(tool: GrepTool, args: Record<string, unknown>): Promise<string> {
+    return resultStr(await runNativeResult(tool, args));
   }
 
   it("skips binary files and searches text files", async () => {
@@ -230,6 +233,21 @@ describe("GrepTool.execute — native fallback (no rg on PATH)", () => {
       const output = await runNative(tool, { pattern: "a", path: dir2 });
 
       expect(output).toContain("sparse.bin");
+    } finally {
+      cleanupDir(dir2);
+    }
+  });
+  it("bounds a large native input and attests a partial result", async () => {
+    const dir2 = tmpDir();
+    try {
+      fsSync.writeFileSync(path.join(dir2, "large.txt"), "x".repeat(2 * 1024 * 1024));
+      const tool = new GrepTool({ maxResults: 100, maxOutputLines: 600 });
+      const result = await runNativeResult(tool, { pattern: "x", path: dir2 });
+
+      expect(result.output.length).toBeLessThan(1024 * 1024);
+      expect(result.output).toContain("native search scan truncated");
+      expect(result.metadata?.get("results")).toBe("1+");
+      expect(result.metadata?.get("truncated")).toBe("true");
     } finally {
       cleanupDir(dir2);
     }

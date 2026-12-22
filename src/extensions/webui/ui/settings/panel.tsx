@@ -1288,14 +1288,13 @@ export function SettingsRow({
       title={row.key}
     >
       <div className="settings-row-main">
-        <span className="settings-row-label">{friendlyLabel(row.key)}</span>
+        <div className="settings-row-heading">
+          <span className="settings-row-label">{friendlyLabel(row.key)}</span>
+          <span className="settings-row-key">{row.key}</span>
+        </div>
         {row.description !== undefined && row.description !== "" ? (
           <span className="settings-row-desc">{row.description}</span>
-        ) : (
-          // No schema description: the raw keyPath in monospace. The panel
-          // never invents prose.
-          <span className="settings-row-desc settings-row-key">{row.key}</span>
-        )}
+        ) : null}
         <span className="settings-row-meta">
           {catLabel !== null ? (
             <span className="settings-badge settings-cat-chip" title="Category">

@@ -3,9 +3,9 @@
 // dom-helper: the Zed-style two-pane body (rail: search + categories with
 // counts; pane: grouped rows), the CLIENT-SIDE CATEGORY SWEEP (every row of
 // the fixture lands in exactly one category; unknown file-only keys land in
-// "Other"), ZED rows (derived bold label, schema description or the raw
-// keyPath in monospace -- never invented prose, keyPath in the title, source
-// chips survive), search (keyPath AND description, case/kebab-insensitive,
+// "Other"), ZED rows (derived bold label with the full keyPath visible in
+// monospace beside it, optional schema description -- never invented prose,
+// source chips survive), search (keyPath AND description, case/kebab-insensitive,
 // flattens with category chips), diagnostics banner wording (the `hotdog
 // rescue fix` hint, did-you-mean), Escape close + the pure panel-state
 // doctrine (fresh id per open/refresh, stale replies dropped). The
@@ -326,19 +326,48 @@ describe("settings viewer panel", () => {
     expect(blockRows(block).map((r) => r.getAttribute("data-key"))).toEqual(["workspace.deny[0]", "workspace.deny[1]"]);
   });
 
-  it("rows: derived bold label + description line (raw keyPath mono when none)", () => {
+  it("rows: derived bold label + visible full keyPath (description optional)", () => {
     const root = renderPanel(CANNED);
     const port = rowForKey(root, "webui.port");
     expect(port.querySelector(".settings-row-label")!.textContent).toBe("Port");
+    expect(port.querySelector(".settings-row-key")!.textContent).toBe("webui.port");
     expect(port.querySelector(".settings-row-desc")!.textContent).toBe("WebUI server port");
-    // No schema description -> the raw keyPath in monospace, never invented prose.
+    // No schema description -> no desc line, and the keyPath is still visible
+    // in monospace, never invented prose.
     const themee = rowForKey(root, "themee");
-    const desc = themee.querySelector(".settings-row-desc")!;
-    expect(desc.textContent).toBe("themee");
-    expect(desc.className).toContain("settings-row-key");
-    // The full keyPath rides the title attribute (tooltip truth).
+    expect(themee.querySelector(".settings-row-desc")).toBeNull();
+    expect(themee.querySelector(".settings-row-key")!.textContent).toBe("themee");
+    // The full keyPath stays in the title attribute too.
     expect(port.getAttribute("title")).toBe("webui.port");
     expect(rowForKey(root, "loopDetect.repeatThreshold").getAttribute("title")).toBe("loopDetect.repeatThreshold");
+  });
+
+  it("visible key path beside the label: boolean Enabled and nested/keyed rows", () => {
+    const root = renderPanel(CANNED);
+    const heading = (key: string): string[] => {
+      const row = rowForKey(root, key);
+      return Array.from(row.querySelector(".settings-row-heading")!.children).map(
+        (c) => (c as unknown as HTMLElement).textContent ?? "",
+      );
+    };
+    // The motivating case: a toggle whose friendly label is just "Enabled".
+    const enabled = rowForKey(root, "loopDetect.enabled");
+    expect(enabled.querySelector(".settings-row-label")!.textContent).toBe("Enabled");
+    expect(enabled.querySelector(".settings-row-key")!.textContent).toBe("loopDetect.enabled");
+    expect(heading("loopDetect.enabled")).toEqual(["Enabled", "loopDetect.enabled"]);
+    expect(enabled.querySelector('[role="switch"]')).toBeTruthy();
+    // The key is visible DOM text, not hidden behind the title tooltip.
+    expect(enabled.textContent).toContain("loopDetect.enabled");
+    expect(enabled.getAttribute("title")).toBe("loopDetect.enabled");
+    // Indexed/nested field rows carry their full path too.
+    expect(heading("providers[0].url")).toEqual(["URL", "providers[0].url"]);
+    expect(heading("workspace.deny[0]")).toEqual(["Deny", "workspace.deny[0]"]);
+    // The chrome'd array header shows its own full key beside the label.
+    const block = listBlock(root, "workspace.deny");
+    const header = block.querySelector(".settings-list-header")!;
+    expect(header.querySelector(".settings-row-label")!.textContent).toBe("Deny");
+    expect(header.querySelector(".settings-row-key")!.textContent).toBe("workspace.deny");
+    expect(header.querySelector(".settings-row-desc")!.textContent).toBe("Denied path globs");
   });
 
   it("resolved value + attested-slot badges only (chips survive as row meta)", () => {

@@ -103,13 +103,10 @@ function ListBlock({ chrome, elements, ui }: { chrome: ConfigKeyEntryWire; eleme
     <div className="settings-list-block" data-key={chrome.key}>
       <div className="settings-list-header" title={chrome.key}>
         <span className="settings-row-label">{friendlyLabel(chrome.key)}</span>
+        <span className="settings-row-key">{chrome.key}</span>
         {chrome.description !== undefined && chrome.description !== "" ? (
           <span className="settings-row-desc">{chrome.description}</span>
-        ) : (
-          // No schema description: the raw keyPath in monospace (row doctrine;
-          // the panel never invents prose).
-          <span className="settings-row-desc settings-row-key">{chrome.key}</span>
-        )}
+        ) : null}
         <span className="settings-row-meta">
           {/* Count derived from the SHIPPED element rows -- under a truncated
               snapshot this says what the ship holds. */}

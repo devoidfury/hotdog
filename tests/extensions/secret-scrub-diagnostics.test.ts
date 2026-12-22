@@ -4,7 +4,7 @@ import { join } from "node:path";
 import os from "node:os";
 
 import { HOOKS } from "@core/hooks.ts";
-import { create as createScrub } from "@extensions/secret-scrub/index.ts";
+import { create as createScrub } from "@experimental/secret-scrub/index.ts";
 import { create as createInfoCli } from "@extensions/ui-info-cli/index.ts";
 import { runShowPrompt } from "@extensions/ui-info-cli/show-prompt.ts";
 import { runRescue } from "@core/config/rescue.ts";

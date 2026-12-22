@@ -173,7 +173,7 @@ inline-code flags (`sh -lc`, `node -e`, glued `-c'...'`), find's executing words
 
 ## Content Scrubbing (best-effort, not a boundary)
 
-The default-loaded `secret-scrub` extension is a **best-effort pattern
+The opt-in experimental `secret-scrub` extension is a **best-effort pattern
 scrubber**, not an OS boundary or a guarantee against exfiltration. It registers
 one synchronous handler on core's generic `content:filter` hook and masks
 values on the `model.request`, `tool.result`, `session.log`, `ui.event`,

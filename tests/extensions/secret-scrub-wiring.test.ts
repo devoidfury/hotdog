@@ -13,7 +13,7 @@ import { Message } from "@core/context/message.ts";
 import { ToolResult } from "@core/extensions/tool-utils.ts";
 import { xmlWireFormat } from "@extensions/wire-format-xml/index.ts";
 import { systemFirstRoleMapping } from "@extensions/role-mapping-default/index.ts";
-import { create as createScrub } from "@extensions/secret-scrub/index.ts";
+import { create as createScrub } from "@experimental/secret-scrub/index.ts";
 import { create as createSessionLog } from "@extensions/session-log/index.ts";
 import { sessionPath, readSessionEntries } from "@core/session/session-log.ts";
 import type { CoreContext, ExtensionInstance } from "@core/extensions/types.ts";

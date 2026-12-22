@@ -67,7 +67,7 @@ bun bin/hotdog info --json
 `info` (plain and `--json`), `info --config-debug`, `show-prompt`, webui config
 snapshot/edit replies, `rescue`, and `extension validate` route their output
 through the generic `content:filter` hook (channel `"diagnostic"`); with the
-default-loaded `secret-scrub` extension, value-shape secrets, URL userinfo/query
+opt-in experimental `secret-scrub` extension, value-shape secrets, URL userinfo/query
 tokens, sensitive config keys, and user-defined `secretScrub.rules` are masked
 before printing. `--config-debug` reports only whether the config file exists,
 never its raw bytes. `rescue` and `extension validate` run above the extension

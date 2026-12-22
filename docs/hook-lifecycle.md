@@ -347,7 +347,7 @@ existing `tool:result` pipeline, session-log entries before JSON serialization,
 UI output events before sink/`output:event`, diagnostic output (`info`,
 `info --json`, `info --config-debug`, `show-prompt`, webui config snapshot and
 edit replies, rescue/validate when a filter is registered), and the logger's
-synchronous line filter. The shipped `secret-scrub` extension registers one
+synchronous line filter. The opt-in experimental `secret-scrub` extension registers one
 handler over all channels and installs the log filter (removed on shutdown).
 The log filter applies to lines emitted after extension load (boot lines
 before load are outside it), and streaming UI chunks are filtered per emitted

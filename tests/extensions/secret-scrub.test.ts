@@ -1,6 +1,6 @@
 import { describe, it, expect } from "bun:test";
-import { compileScrubber, isBuiltinSensitiveKey } from "@extensions/secret-scrub/scrubber.ts";
-import { create as createScrub } from "@extensions/secret-scrub/index.ts";
+import { compileScrubber, isBuiltinSensitiveKey } from "@experimental/secret-scrub/scrubber.ts";
+import { create as createScrub } from "@experimental/secret-scrub/index.ts";
 import { HOOKS } from "@core/hooks.ts";
 import { createMockCore } from "../helpers.ts";
 

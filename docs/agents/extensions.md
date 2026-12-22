@@ -1,9 +1,9 @@
 ### Extension Architecture
-The core is minimal -- all features (tools, compaction, MCP, skills, prompts, subcommands) live as extensions in `src/extensions/`. Extensions plug into the core via hooks defined in `src/core/hooks.ts`.
+The core is minimal -- default features (tools, compaction, MCP, skills, prompts, subcommands) live as extensions in `src/extensions/`; opt-in experimental extensions live in `src/experimental/`. Extensions plug into the core via hooks defined in `src/core/hooks.ts`.
 
 When adding new functionality:
 1. Check if an existing extension can be extended
-2. If creating a new extension, place it in `src/extensions/<name>/` with `index.ts` and an `extension.json` metadata file
+2. If creating a new extension, place it in `src/extensions/<name>/` with `index.ts` and an `extension.json` metadata file. Use `src/experimental/<name>/` for extensions that are not ready for default loading
 3. Register tools via `HOOKS.TOOLS_REGISTER`
 4. Register CLI subcommands via `HOOKS.CLI_SUBCOMMANDS_REGISTER` (or via `core.cliSubcommandRegistry`)
 5. **Define config options in `configSchema` in `extension.json`** (single source of truth)

@@ -42,8 +42,8 @@ description
 ## Redaction
 
 The rendered prompt (subcommand stdout and the `/show-prompt` slash command)
-passes through the diagnostic content-filter channel, so with `secret-scrub`
-loaded sensitive values in the prompt/tool descriptions are masked before
+passes through the diagnostic content-filter channel, so with the opt-in experimental
+`secret-scrub` extension loaded, sensitive values in the prompt/tool descriptions are masked before
 printing. See `docs/agents/debugging.md` for the caveats (boot lines, rescue /
 validate seats above the extension loader, streaming deltas).
 

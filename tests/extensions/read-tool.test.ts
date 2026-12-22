@@ -141,6 +141,30 @@ describe('ReadTool.execute — read lines', () => {
     expect(result.metadata?.get('showing')).toBe(`101-103 (of ${lineCount + 1} total)`);
   });
 
+  it('bounds an unterminated line in a file above the streaming threshold', async () => {
+    const filePath = path.join(dir, 'unterminated.log');
+    const fileSize = 2 * 1024 * 1024 + 123;
+    const prefix = 'x'.repeat(1024 * 1024 - 1) + '😀';
+    fsSync.writeFileSync(filePath, prefix + 'y'.repeat(fileSize - Buffer.byteLength(prefix)));
+
+    const tool = new ReadTool({ readLimit: 500, maxImageSize: 102400 });
+    const result = await tool.execute(
+      { path: 'unterminated.log' },
+      toolCtx({ workspaceRoots: [dir] })
+    );
+
+    const output = resultStr(result);
+    expect(output.length).toBeLessThan(1024 * 1024 + 200);
+    expect(output).toContain('line truncated');
+    expect(output).toContain('per-line cap 1048576 bytes');
+    expect(output).not.toContain('\uFFFD');
+    expect(output.split('\n')).toHaveLength(1);
+    expect(result.metadata?.get('total_lines')).toBe('1');
+    expect(result.metadata?.get('showing')).toBe('1-1 (of 1 total)');
+    expect(result.metadata?.get('truncated')).toBe('true');
+    expect(result.metadata?.get('max_line_bytes')).toBe('1048576');
+  });
+
   it('streams a large file: offset beyond end reports the true total', async () => {
     const filePath = path.join(dir, 'big.log');
     const lineCount = 150000;

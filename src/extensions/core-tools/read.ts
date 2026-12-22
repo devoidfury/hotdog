@@ -20,6 +20,24 @@ import { ToolContext, type ConfigKnob, readKnob } from "@core/extensions/types.t
  * so that a paginated read of a multi-GB log doesn't materialize the whole file in memory.
  */
 const STREAM_READ_THRESHOLD = 1 * 1024 * 1024;
+// A selected line is retained only up to this many UTF-8 bytes. The rest is
+// counted and discarded while the file is scanned, with an explicit marker in
+// the returned page rather than silently returning a partial line.
+const MAX_LINE_BYTES = 1024 * 1024;
+const FATAL_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+function decodeLinePrefix(bytes: Buffer, backoff: boolean): { text: string; bytes: number } {
+  if (!backoff) return { text: bytes.toString("utf8"), bytes: bytes.length };
+  // A byte cap can land inside a codepoint. Back off only the incomplete
+  // suffix; malformed interior bytes keep the usual replacement behavior.
+  for (let cut = 0; cut <= 3; cut++) {
+    const end = Math.max(0, bytes.length - cut);
+    try {
+      return { text: FATAL_UTF8.decode(bytes.subarray(0, end)), bytes: end };
+    } catch {}
+  }
+  return { text: bytes.toString("utf8"), bytes: bytes.length };
+}
 
 const IMAGE_EXTENSIONS: Record<string, string> = {
   ".jpg": "image/jpeg",
@@ -223,36 +241,63 @@ async function readLines(filePath: string, offset: number, limit: number): Promi
  * Single streaming pass for large files: counts every line (so `total_lines` and the offset-beyond-end message match readLines)
  * but retains only the requested window in memory. Line accounting mirrors `content.split("\n")` - each "\n" ends a line,
  * and whatever trails the last "\n" (even nothing, for a trailing newline) is a line.
+ * The byte accumulator is capped independently of the file size: an unterminated
+ * line is scanned to its newline or EOF without retaining its unbounded tail.
  */
 async function readLinesStreamed(filePath: string, offset: number, limit: number): Promise<ToolResult> {
   try {
-    const decoder = new TextDecoder("utf-8");
     let lineIndex = 0;
     let totalLines = 0;
-    let cur = "";
-    const window: string[] = [];
+    let cur: Buffer[] = [];
+    let curBytes = 0;
+    let curOmitted = 0;
+    const window: Array<{ text: string; omittedBytes: number }> = [];
 
-    const emitLine = (line: string) => {
-      totalLines++;
-      if (lineIndex >= offset && window.length < limit) {
-        window.push(line);
+    const append = (chunk: Buffer) => {
+      const room = Math.max(0, MAX_LINE_BYTES - curBytes);
+      if (room > 0) {
+        const kept = chunk.subarray(0, room);
+        cur.push(kept);
+        curBytes += kept.length;
       }
+      if (chunk.length > room) curOmitted += chunk.length - room;
+    };
+
+    const finishLine = () => {
+      if (lineIndex >= offset && window.length < limit) {
+        const decoded = decodeLinePrefix(Buffer.concat(cur, curBytes), curOmitted > 0);
+        const text = lineIndex === 0 && decoded.text.startsWith("\uFEFF")
+          ? decoded.text.slice(1)
+          : decoded.text;
+        window.push({
+          text,
+          omittedBytes: curOmitted + curBytes - decoded.bytes,
+        });
+      }
+      totalLines++;
       lineIndex++;
+      cur = [];
+      curBytes = 0;
+      curOmitted = 0;
     };
 
     const stream = createReadStream(filePath);
     for await (const chunk of stream) {
-      let text = decoder.decode(chunk, { stream: true });
-      let nl: number;
-      while ((nl = text.indexOf("\n")) !== -1) {
-        emitLine(cur + text.slice(0, nl));
-        cur = "";
-        text = text.slice(nl + 1);
+      const bytes = chunk as Buffer;
+      let start = 0;
+      while (start < bytes.length) {
+        const nl = bytes.indexOf(10, start);
+        if (nl === -1) {
+          append(bytes.subarray(start));
+          break;
+        }
+        append(bytes.subarray(start, nl));
+        finishLine();
+        start = nl + 1;
       }
-      cur += text;
     }
     // Trailing partial line (or the empty line after a final "\n").
-    emitLine(cur + decoder.decode());
+    finishLine();
 
     const entries = {
       path: filePath,
@@ -268,11 +313,19 @@ async function readLinesStreamed(filePath: string, offset: number, limit: number
     }
 
     const end = Math.min(offset + limit, totalLines);
-    const result = window.length === 0 ? "[empty]" : window.join("\n");
+    const truncated = window.some((line) => line.omittedBytes > 0);
+    const result = window.length === 0
+      ? "[empty]"
+      : window.map((line) =>
+          line.omittedBytes > 0
+            ? `${line.text} --- [line truncated, ${line.omittedBytes} bytes omitted; per-line cap ${MAX_LINE_BYTES} bytes] ---`
+            : line.text,
+        ).join("\n");
 
     return ToolResult.ok(result).withEntries({
       ...entries,
       showing: `${offset + 1}-${end} (of ${totalLines} total)`,
+      ...(truncated ? { truncated: "true", max_line_bytes: String(MAX_LINE_BYTES) } : {}),
     });
   } catch (e: unknown) {
     return ToolResult.err(`Failed to read file: ${(e as Error).message}`);

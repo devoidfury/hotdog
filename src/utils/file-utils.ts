@@ -114,14 +114,19 @@ export async function writeWithinWorkspace(
   },
 ): Promise<ToolResult> {
   const rawArgs = parseToolInput(input);
-  if (!rawArgs || !rawArgs.path || rawArgs.content === undefined) {
+  if (
+    !rawArgs ||
+    typeof rawArgs.path !== "string" ||
+    rawArgs.path.length === 0 ||
+    typeof rawArgs.content !== "string"
+  ) {
     return ToolResult.err(
       "Error parsing arguments: expected a JSON object with required 'path' and 'content' strings",
     );
   }
 
-  const filePath = rawArgs.path as string;
-  const content = rawArgs.content as string;
+  const filePath = rawArgs.path;
+  const content = rawArgs.content;
   const workspace = ctx.get("workspace") as Workspace;
 
   const target = resolveToolPath(filePath, workspace);

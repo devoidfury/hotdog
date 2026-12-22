@@ -11,6 +11,7 @@ import {
 } from "@core/extensions/tool-utils.ts";
 import type { ToolMetadata } from "@core/extensions/tool-registry.ts";
 import { correctCommonPathMistakes } from "@utils/file-utils.ts";
+import { isWorkspacePathAllowed } from "@utils/file-search.ts";
 import type { Workspace } from "@utils/workspace.ts";
 import { AssistantRetryableError } from "@core/error.ts";
 import { ToolContext, type ConfigKnob, readKnob } from "@core/extensions/types.ts";
@@ -139,7 +140,7 @@ export class ReadTool {
     }
 
     if (stat?.isDirectory()) {
-      const listing = await listDirectoryDepth1(resolved);
+      const listing = await listDirectoryDepth1(resolved, workspace);
       return ToolResult.ok(
         `'${filePath}' is a directory. Here's a depth-1 listing:\n${listing}`,
       ).withEntries({
@@ -332,10 +333,11 @@ async function readLinesStreamed(filePath: string, offset: number, limit: number
   }
 }
 
-async function listDirectoryDepth1(dirPath: string): Promise<string> {
+async function listDirectoryDepth1(dirPath: string, workspace?: Workspace): Promise<string> {
   try {
     const entries = await fs.readdir(dirPath, { withFileTypes: true });
     const sorted = entries
+      .filter((entry) => !workspace || isWorkspacePathAllowed(workspace, path.join(dirPath, entry.name)))
       .map((entry) => {
         const suffix = entry.isDirectory() ? "/" : "";
         return `  ${entry.name}${suffix}`;

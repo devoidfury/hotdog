@@ -13,6 +13,7 @@ import {
 } from "@core/extensions/tool-utils.ts";
 import type { ToolMetadata } from "@core/extensions/tool-registry.ts";
 import { correctCommonPathMistakes } from "@utils/file-utils.ts";
+import { isWorkspacePathAllowed } from "@utils/file-search.ts";
 import type { Workspace } from "@utils/workspace.ts";
 import { ToolContext, type ConfigKnob, readKnob } from "@core/extensions/types.ts";
 
@@ -165,7 +166,9 @@ async function searchFile(
   outputLines: string[],
   totalMatches: { count: number },
   budget: NativeBudget,
+  workspace: Workspace | null,
 ): Promise<void> {
+  if (workspace && !isWorkspacePathAllowed(workspace, filePath)) return;
   if (budget.entries >= MAX_NATIVE_ENTRIES || budget.bytes >= MAX_NATIVE_SCAN_BYTES) {
     budget.scanTruncated = true;
     return;
@@ -244,7 +247,9 @@ async function walkAndSearch(
   outputLines: string[],
   totalMatches: { count: number },
   budget: NativeBudget,
+  workspace: Workspace | null,
 ): Promise<void> {
+  if (workspace && !isWorkspacePathAllowed(workspace, path)) return;
   if (budget.entries >= MAX_NATIVE_ENTRIES || budget.bytes >= MAX_NATIVE_SCAN_BYTES) {
     budget.scanTruncated = true;
     return;
@@ -261,6 +266,7 @@ async function walkAndSearch(
         outputLines,
         totalMatches,
         budget,
+        workspace,
       );
       return;
     }
@@ -278,6 +284,7 @@ async function walkAndSearch(
   // walk attests partial totals rather than walking an unbounded tree.
   for (const entry of entries) {
     const fullPath = join(path, entry.name);
+    if (workspace && !isWorkspacePathAllowed(workspace, fullPath)) continue;
 
     if (entry.isDirectory() && SKIP_DIRS.has(entry.name)) continue;
     if (budget.entries >= MAX_NATIVE_ENTRIES || budget.bytes >= MAX_NATIVE_SCAN_BYTES) {
@@ -294,6 +301,7 @@ async function walkAndSearch(
         outputLines,
         totalMatches,
         budget,
+        workspace,
       );
     } else if (entry.isFile()) {
       await searchFile(
@@ -305,6 +313,7 @@ async function walkAndSearch(
         outputLines,
         totalMatches,
         budget,
+        workspace,
       );
     }
   }
@@ -317,6 +326,7 @@ export async function grepNative(
   context: number,
   typeFilter: string | null,
   ignoreCase: boolean,
+  workspace: Workspace | null = null,
 ): Promise<GrepResult> {
   const re = new RegExp(pattern, ignoreCase ? "i" : "");
 
@@ -339,6 +349,7 @@ export async function grepNative(
     outputLines,
     totalMatches,
     budget,
+    workspace,
   );
 
   const notices: string[] = [];
@@ -360,7 +371,43 @@ export async function grepNative(
   };
 }
 
-async function grepWithRg(
+function parseRgEvents(
+  stdout: string,
+  maxResults: number,
+  outputLines: string[],
+): number {
+  let totalMatches = 0;
+  const lines = stdout.trim().split("\n").filter(Boolean);
+  for (const line of lines) {
+    let event: Record<string, unknown>;
+    try {
+      event = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const data = event.data as Record<string, unknown> | undefined;
+    if (!data || typeof data !== "object") continue;
+
+    if (event.type === "summary") {
+      const stats = data.stats as Record<string, unknown> | undefined;
+      const matched = stats?.matched_lines;
+      if (typeof matched === "number") totalMatches += matched;
+      continue;
+    }
+    if (event.type !== "match" && event.type !== "context") continue;
+    if (outputLines.length >= maxResults) continue;
+
+    const pathObj = data.path as Record<string, unknown> | undefined;
+    const path = (pathObj?.text as string) || (data.absolute_path as string) || "";
+    const linesObj = data.lines as Record<string, unknown> | undefined;
+    const text = ((linesObj?.text as string) || "").replace(/\r?\n$/, "");
+    const lineNum = (data.line_number as number) || 0;
+    outputLines.push(`${path}:${lineNum}:${text}`);
+  }
+  return totalMatches;
+}
+
+async function grepWithRgUnscoped(
   pattern: string,
   searchDir: string,
   maxResults: number,
@@ -408,44 +455,112 @@ async function grepWithRg(
     throw ToolError.NotAvailable("ripgrep");
   }
 
-  const lines = stdout.trim().split("\n").filter(Boolean);
   const outputLines: string[] = [];
-  // The true total comes from rg's final "summary" event. Counting only
-  // what we collect (capped at maxResults) would make the caller's
-  // truncated check (totalMatches > maxResults) a no-op.
-  let totalMatches = 0;
+  const totalMatches = parseRgEvents(stdout, maxResults, outputLines);
+  return { display: outputLines.join("\n"), totalMatches };
+}
 
-  for (const line of lines) {
-    let event: Record<string, unknown>;
-    try {
-      event = JSON.parse(line) as Record<string, unknown>;
-    } catch {
-      continue;
-    }
-    const data = event.data as Record<string, unknown> | undefined;
-    if (!data || typeof data !== "object") continue;
+async function runRg(args: string[], cwd: string): Promise<string> {
+  try {
+    const { stdout } = await execFileAsync("rg", args, {
+      maxBuffer: 10 * 1024 * 1024,
+      cwd,
+    });
+    return stdout;
+  } catch (e: unknown) {
+    if ((e as { code?: unknown })?.code === 1) return "";
+    throw ToolError.NotAvailable("ripgrep");
+  }
+}
 
-    if (event.type === "summary") {
-      const stats = data.stats as Record<string, unknown> | undefined;
-      const matched = stats?.matched_lines;
-      if (typeof matched === "number") totalMatches = matched;
-      continue;
-    }
+function rgTypeArgs(typeFilter: string | null): string[] {
+  if (!typeFilter || typeFilter === "all") return [];
+  return typeToExtensions(typeFilter).map((ext) => `--glob=*.${ext}`);
+}
 
-    // Context lines (from -C) share the result cap, mirroring the native
-    // walker where the cap counts every output line.
-    if (event.type !== "match" && event.type !== "context") continue;
-    if (outputLines.length >= maxResults) continue;
+async function grepWithRgWorkspace(
+  pattern: string,
+  searchDir: string,
+  maxResults: number,
+  context: number,
+  typeFilter: string | null,
+  ignoreCase: boolean,
+  workspace: Workspace,
+): Promise<{ display: string; totalMatches: number }> {
+  const absolute = resolve(searchDir);
+  if (!isWorkspacePathAllowed(workspace, absolute)) return { display: "", totalMatches: 0 };
 
-    const pathObj = data.path as Record<string, unknown> | undefined;
-    const path = (pathObj?.text as string) || (data.absolute_path as string) || "";
-    const linesObj = data.lines as Record<string, unknown> | undefined;
-    const text = (linesObj?.text as string) || "";
-    const lineNum = (data.line_number as number) || 0;
-    outputLines.push(`${path}:${lineNum}:${text}`);
+  let stats: Awaited<ReturnType<typeof fs.stat>>;
+  try {
+    stats = await fs.stat(absolute);
+  } catch {
+    return { display: "", totalMatches: 0 };
   }
 
+  const searchArgs = ["--json", "--no-heading", "--color", "never"];
+  if (context > 0) searchArgs.push(`-C${context}`);
+  if (ignoreCase) searchArgs.push("-i");
+  const typeArgs = rgTypeArgs(typeFilter);
+
+  if (stats.isFile()) {
+    const stdout = await runRg(
+      [...searchArgs, ...typeArgs, "--", pattern, absolute],
+      resolve(absolute, ".."),
+    );
+    const outputLines: string[] = [];
+    const totalMatches = parseRgEvents(stdout, maxResults, outputLines);
+    return { display: outputLines.join("\n"), totalMatches };
+  }
+
+  // Enumerate without reading file contents, then search only the entries
+  // that passed resolveSafe. Explicit file arguments bypass rg's ignore
+  // layer, so the enumeration is the one place ignore and type filtering
+  // are applied. Batches keep large trees below the OS argv limit.
+  const listing = await runRg(["--files", "--null", ...typeArgs, "--", absolute], absolute);
+  const allowed = listing
+    .split("\u0000")
+    .filter(Boolean)
+    .map((file) => resolve(absolute, file))
+    .filter((file) => isWorkspacePathAllowed(workspace, file));
+  if (allowed.length === 0) return { display: "", totalMatches: 0 };
+
+  const batches: string[][] = [];
+  let batch: string[] = [];
+  let batchBytes = 0;
+  for (const file of allowed) {
+    const size = Buffer.byteLength(file) + 1;
+    if (batch.length > 0 && (batch.length >= 256 || batchBytes + size > 128 * 1024)) {
+      batches.push(batch);
+      batch = [];
+      batchBytes = 0;
+    }
+    batch.push(file);
+    batchBytes += size;
+  }
+  if (batch.length > 0) batches.push(batch);
+
+  const outputLines: string[] = [];
+  let totalMatches = 0;
+  for (const files of batches) {
+    const stdout = await runRg([...searchArgs, "--", pattern, ...files], absolute);
+    totalMatches += parseRgEvents(stdout, maxResults, outputLines);
+  }
   return { display: outputLines.join("\n"), totalMatches };
+}
+
+async function grepWithRg(
+  pattern: string,
+  searchDir: string,
+  maxResults: number,
+  context: number,
+  typeFilter: string | null,
+  ignoreCase: boolean,
+  workspace: Workspace | null = null,
+): Promise<{ display: string; totalMatches: number }> {
+  if (workspace) {
+    return grepWithRgWorkspace(pattern, searchDir, maxResults, context, typeFilter, ignoreCase, workspace);
+  }
+  return grepWithRgUnscoped(pattern, searchDir, maxResults, context, typeFilter, ignoreCase);
 }
 
 function parseArgs(
@@ -572,9 +687,9 @@ export class GrepTool {
 
     let result: GrepResult;
     try {
-      result = await grepWithRg(pattern, searchDir, maxResults, context, type, ignoreCase);
+      result = await grepWithRg(pattern, searchDir, maxResults, context, type, ignoreCase, workspace);
     } catch {
-      result = await grepNative(pattern, searchDir, maxResults, context, type, ignoreCase);
+      result = await grepNative(pattern, searchDir, maxResults, context, type, ignoreCase, workspace);
     }
 
     const { display, totalMatches } = result;

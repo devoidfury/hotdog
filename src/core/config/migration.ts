@@ -40,6 +40,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { camelCase } from "@utils/strings.ts";
 import { logger } from "@utils/logger.ts";
+import { atomicTempPath, writeAtomic } from "@utils/fs-atomic.ts";
 import { formatError } from "../error.ts";
 import { editConfigText, verifyEdit } from "./json-edit.ts";
 
@@ -61,14 +62,16 @@ export const PRE_REDESIGN_DENY_RULES: readonly string[] = [
  *  failed-write and failed-verify paths are testable without mocks (the
  *  data-migration seam's pattern). */
 export interface MigrationFs {
-  writeFile: (p: string, data: string) => Promise<void>;
+  writeFile: (p: string, data: string, options?: { flag: "wx" }) => Promise<void>;
+  writeAtomic?: (p: string, data: string) => Promise<void>;
   rename: (from: string, to: string) => Promise<void>;
   readFile: (p: string) => Promise<string>;
   rm: (p: string, options: { force: boolean }) => Promise<void>;
 }
 
 const REAL_FS: MigrationFs = {
-  writeFile: (p, data) => fsPromises.writeFile(p, data, "utf-8"),
+  writeFile: (p, data, options) => fsPromises.writeFile(p, data, { encoding: "utf-8", ...options }),
+  writeAtomic,
   rename: (from, to) => fsPromises.rename(from, to),
   readFile: (p) => fsPromises.readFile(p, "utf-8"),
   rm: (p, options) => fsPromises.rm(p, options),
@@ -97,6 +100,22 @@ function userGateSlot(raw: unknown): { key: string; value: Record<string, unknow
     }
   }
   return hit;
+}
+
+async function writeMigrationFile(
+  fsImpl: MigrationFs,
+  target: string,
+  data: string,
+): Promise<void> {
+  if (fsImpl.writeAtomic) return fsImpl.writeAtomic(target, data);
+  const tmp = atomicTempPath(target);
+  try {
+    await fsImpl.writeFile(tmp, data, { flag: "wx" });
+    await fsImpl.rename(tmp, target);
+  } catch (e) {
+    try { await fsImpl.rm(tmp, { force: true }); } catch {}
+    throw e;
+  }
 }
 
 /**
@@ -132,11 +151,9 @@ export async function migrateUserGateDenyDefault(
     return parsed;
   }
 
-  const tmp = `${configPath}.${process.pid}.usergate-migration-tmp`;
   let renamed = false;
   try {
-    await fsImpl.writeFile(tmp, edit.newText);
-    await fsImpl.rename(tmp, configPath);
+    await writeMigrationFile(fsImpl, configPath, edit.newText);
     renamed = true;
     // repairFile's verify: the bytes on disk must be exactly what was written,
     // parse, and carry the migrated value at the migrated path.
@@ -148,9 +165,6 @@ export async function migrateUserGateDenyDefault(
     }
   } catch (e) {
     if (!renamed) {
-      try {
-        await fsImpl.rm(tmp, { force: true });
-      } catch {}
       logger.warn(
         `[user-gate] could not migrate ${configPath} (${formatError(e)}); the file is untouched and this run uses the built-in posture: ` +
           `the dangerous six prompt instead of hard-blocking. Add them to userGate.deny yourself to keep the old veto.`,
@@ -158,10 +172,8 @@ export async function migrateUserGateDenyDefault(
     } else {
       // The rename landed but the read-back is in doubt: put the original
       // bytes back the same atomic way before declaring anything.
-      const rollback = `${configPath}.${process.pid}.usergate-rollback-tmp`;
       try {
-        await fsImpl.writeFile(rollback, text);
-        await fsImpl.rename(rollback, configPath);
+        await writeMigrationFile(fsImpl, configPath, text);
         logger.warn(
           `[user-gate] migration of ${configPath} was REJECTED (${formatError(e)}); the original bytes are restored and this run uses the built-in posture: ` +
             `the dangerous six prompt instead of hard-blocking. Add them to userGate.deny yourself to keep the old veto.`,

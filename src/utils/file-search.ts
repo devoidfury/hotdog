@@ -133,6 +133,56 @@ export function deniedRuleFor(workspace: Workspace, absolutePath: string): strin
   return denied ? matched : null;
 }
 
+/** Lexical deny plus the authoritative workspace boundary. Recursive tools
+ *  use this before statting, reading, or descending through an entry. */
+export function isWorkspacePathAllowed(workspace: Workspace, absolutePath: string): boolean {
+  const resolved = path.resolve(absolutePath);
+  if (deniedRuleFor(workspace, resolved) !== null) return false;
+  try {
+    workspace.resolveSafe(resolved);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface DeniedWorkspaceEntry {
+  absolutePath: string;
+}
+
+/** Collect entries that a recursive walk must not return or descend into.
+ *  Directory reads happen only after the entry itself passed the boundary;
+ *  symlinked directories are leaves, matching fd/find/rg's default posture. */
+export async function deniedWorkspaceEntries(
+  workspace: Workspace,
+  start: string,
+  maxDepth = Number.POSITIVE_INFINITY,
+): Promise<DeniedWorkspaceEntry[]> {
+  const denied: DeniedWorkspaceEntry[] = [];
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (depth >= maxDepth) return;
+    let entries: import("node:fs").Dirent[];
+    try {
+      entries = await fsPromises.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const absolutePath = path.join(dir, entry.name);
+      const entryDepth = depth + 1;
+      if (!isWorkspacePathAllowed(workspace, absolutePath)) {
+        denied.push({ absolutePath });
+        continue;
+      }
+      if (entry.isDirectory() && entryDepth < maxDepth) {
+        await walk(absolutePath, entryDepth);
+      }
+    }
+  };
+  await walk(path.resolve(start), 0);
+  return denied;
+}
+
 /** gitignore-style noise patterns the walk skips unless the query lifts one.
  *  Directory patterns (trailing slash), unanchored -- they match at any depth
  *  and the matcher takes the path AND everything below it. .cache/ is in

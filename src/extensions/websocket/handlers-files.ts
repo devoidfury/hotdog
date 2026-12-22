@@ -47,6 +47,7 @@ import { cwd } from "node:process";
 import { formatError } from "@core/error.ts";
 import { logger } from "@utils/logger.ts";
 import { Workspace, PathEscapeError } from "@utils/workspace.ts";
+import { writeAtomic } from "@utils/fs-atomic.ts";
 import {
   byDirsThenName,
   deniedRuleFor,
@@ -465,9 +466,8 @@ function gateLandingDir(workspace: Workspace, resolvedTarget: string): { error: 
 // two same-path saves otherwise stream into the shared pid temp, landing
 // mixed bytes, ENOENT-ing the losing rename, and answering success
 // for writes that did not land. The codebase's precedent for concurrent
-// async wire writes is handlers-config (per-op temp sequence + one file's
-// edits never concurrent); pin-store's bare-pid temp is safe ONLY because
-// writeFileSync cannot interleave. So: a promise chain per exact path -- the
+// async wire writes is handlers-config (one file's edits never concurrent);
+// both write paths use random exclusive temp siblings. So: a promise chain per exact path -- the
 // whole critical section (gate + fs effect) of one op runs with no other
 // write-family op on the SAME paths in flight. renamePath takes BOTH locks,
 // always in sorted order, so no circular wait exists. Keys are exact named
@@ -478,10 +478,6 @@ function gateLandingDir(workspace: Workspace, resolvedTarget: string): { error: 
 
 const pathChains = new Map<string, Promise<unknown>>();
 const lockNoop = (): void => {};
-/** Temp-name sequence (handlers-config idiom): every saveFile op gets its own
- *  temp name even inside one process -- the pid alone cannot separate two
- *  async saves of the same path. */
-let saveSeq = 0;
 
 function withPathLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const prev = pathChains.get(key) ?? Promise.resolve();
@@ -753,12 +749,9 @@ export async function saveFilePayload(
         };
       }
     }
-    const tmp = `${resolved}.${process.pid}.${++saveSeq}.save.tmp`; // exclusive per op: same-path saves are serialized, different paths never collide, other processes differ by pid
     try {
-      await fsPromises.writeFile(tmp, content, "utf8");
-      await fsPromises.rename(tmp, resolved);
+      await writeAtomic(resolved, content);
     } catch (e) {
-      await fsPromises.unlink(tmp).catch(() => {}); // the original is untouched; sweep the temp
       return { error: fsErrorMessage(e, display) };
     }
     const after = await lstatOrNull(resolved);

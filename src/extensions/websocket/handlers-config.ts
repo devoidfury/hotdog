@@ -95,6 +95,7 @@ import { compileApprovalRules, type ResolvedUserGateConfig } from "@utils/approv
 import { getNested } from "@utils/objects.ts";
 import { formatError } from "@core/error.ts";
 import { logger } from "@utils/logger.ts";
+import { atomicTempPath, writeAtomic } from "@utils/fs-atomic.ts";
 import type { CoreContext } from "@core/extensions/types.ts";
 import { discoverExtensionConfigSchemas } from "@core/extensions/extensions.ts";
 import { applyContentFilter } from "@core/content-filter.ts";
@@ -603,14 +604,16 @@ function validateEditValue(type: string, value: unknown, prop: SchemaProperty, k
  *  mock.module in this repo). Production always gets the real promises fs. */
 export interface ConfigEditDeps {
   readFile: (path: string) => Promise<string>;
-  writeFile: (path: string, data: string) => Promise<void>;
+  writeFile: (path: string, data: string, options?: { flag: "wx" }) => Promise<void>;
+  writeAtomic?: (path: string, data: string) => Promise<void>;
   rename: (from: string, to: string) => Promise<void>;
   unlink: (path: string) => Promise<void>;
 }
 
 const realConfigEditDeps: ConfigEditDeps = {
   readFile: (p) => fs.readFile(p, "utf-8"),
-  writeFile: (p, data) => fs.writeFile(p, data, "utf-8"),
+  writeFile: (p, data, options) => fs.writeFile(p, data, { encoding: "utf-8", ...options }),
+  writeAtomic,
   rename: (from, to) => fs.rename(from, to),
   unlink: (p) => fs.unlink(p),
 };
@@ -645,17 +648,11 @@ export interface ConfigKeyEditInput {
   valueText?: unknown;
 }
 
-/** Unique-per-writer temp name (pin-store idiom: sibling processes never
- *  truncate each other's in-flight file; the in-process counter keeps two
- *  concurrent edits from sharing one). */
-let configEditSeq = 0;
-
 /** In-process promise mutex: the whole read->splice->verify->(rollback)
  *  chain runs ONE at a time (FIFO by arrival), so two concurrent
  *  setConfigKey calls cannot interleave -- unserialized, the loser's
  *  rollback restored its own stale pre-write bytes over the winner's ACKED
- *  value. The lock also keeps the temp-name contract honest: only one chain
- *  is ever mid-write. CROSS-PROCESS writers (a second daemon, rescue, an
+ *  value. Only one chain is ever mid-write. CROSS-PROCESS writers (a second daemon, rescue, an
  *  editor saving the same file) stay OUTSIDE any lock this module can hold;
  *  the post-write verify and the rollback re-verify below are what bound
  *  them. */
@@ -1415,6 +1412,22 @@ async function runLiveConfigApply(
   return { applied, appliedNotices: notices, applyHooks: reports };
 }
 
+async function writeConfigEdit(
+  deps: ConfigEditDeps,
+  target: string,
+  data: string,
+): Promise<void> {
+  if (deps.writeAtomic) return deps.writeAtomic(target, data);
+  const tmp = atomicTempPath(target);
+  try {
+    await deps.writeFile(tmp, data, { flag: "wx" });
+    await deps.rename(tmp, target);
+  } catch (e) {
+    try { await deps.unlink(tmp); } catch {}
+    throw e;
+  }
+}
+
 /** The ONE write tail: temp+rename in the same directory, re-read + verify,
  *  and rollback to the exact pre-write bytes (or un-create the file) on any
  *  post-write doubt, with the restore re-verified before it is claimed. The
@@ -1434,14 +1447,9 @@ function commitVerifiedEdit(args: {
   const { filePath, newText, hadFile, rawText, deps, refusal, logTag, verify, onOk } = args;
   return (async () => {
     // Atomic write (temp + rename in the same directory).
-    const tmp = `${filePath}.${process.pid}.${++configEditSeq}.cfg-edit.tmp`;
     try {
-      await deps.writeFile(tmp, newText);
-      await deps.rename(tmp, filePath);
+      await writeConfigEdit(deps, filePath, newText);
     } catch (err) {
-      try {
-        await deps.unlink(tmp);
-      } catch {}
       return { ok: false, error: `could not write ${filePath}: ${errorText(err)}` };
     }
 
@@ -1455,18 +1463,13 @@ function commitVerifiedEdit(args: {
     }
     if (!verifyErr) return onOk();
 
-    const tmpBack = `${filePath}.${process.pid}.${++configEditSeq}.cfg-edit.tmp`;
     try {
       if (hadFile) {
-        await deps.writeFile(tmpBack, rawText);
-        await deps.rename(tmpBack, filePath);
+        await writeConfigEdit(deps, filePath, rawText);
       } else {
         await deps.unlink(filePath); // the file did not exist before; un-create it
       }
     } catch (err) {
-      try {
-        await deps.unlink(tmpBack);
-      } catch {}
       logger.error(`[websocket] ${logTag} ${verifyErr} AND the rollback of ${filePath} failed: ${formatError(err)}`);
       return { ok: false, error: `${verifyErr}; ROLLBACK FAILED -- restore ${filePath} by hand (hotdog rescue validates it)` };
     }

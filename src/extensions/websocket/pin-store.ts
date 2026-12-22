@@ -16,10 +16,11 @@
 // in-memory set authoritative for this process; the next successful write
 // re-persists it.
 
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { formatError } from "@core/error.ts";
 import { logger } from "@utils/logger.ts";
+import { writeAtomicSync } from "@utils/fs-atomic.ts";
 import { isSafeSessionId, sessionsDir } from "@core/session/session-log.ts";
 
 /** The pins file lives inside the sessions dir (sessionIndexPath precedent). */
@@ -71,18 +72,11 @@ function ensureLoaded(): Set<string> {
 
 function persistPins(): void {
   const path = pinStorePath();
-  // Pid-unique temp name: concurrent writers (sibling hotdog processes)
-  // never truncate each other's in-flight file.
-  const tmp = `${path}.${process.pid}.tmp`;
   try {
     mkdirSync(sessionsDir(), { recursive: true });
-    writeFileSync(tmp, JSON.stringify([...(pins ?? [])]));
-    renameSync(tmp, path);
+    writeAtomicSync(path, JSON.stringify([...(pins ?? [])]));
   } catch (err) {
     logger.error(`[pin-store] could not persist ${path}: ${formatError(err)}`);
-    try {
-      unlinkSync(tmp);
-    } catch {}
   }
 }
 

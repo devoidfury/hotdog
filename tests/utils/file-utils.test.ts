@@ -152,7 +152,10 @@ describe("writeWithinWorkspace", () => {
       "not json",
       {},
       { path: "a.txt" }, // content undefined
+      { path: "a.txt", content: null }, // content null
+      { path: "a.txt", content: 42 }, // content number
       { content: "x" }, // path missing
+      { path: 42, content: "x" }, // path number
       { path: "", content: "x" }, // path empty
     ];
     for (const input of cases) {

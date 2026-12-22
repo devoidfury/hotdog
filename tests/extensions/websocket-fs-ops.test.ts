@@ -456,6 +456,28 @@ describe("saveFile", () => {
     }
   });
 
+  it("a pre-positioned legacy temp symlink cannot redirect the save", async () => {
+    const target = join(ROOT_A, "prepositioned-save.txt");
+    const outside = join(OUTSIDE, "prepositioned-target.txt");
+    const links: string[] = [];
+    writeFileSync(outside, "OUTSIDE-SENTINEL\n");
+    try {
+      for (let seq = 1; seq <= 64; seq++) {
+        const tmp = `${target}.${process.pid}.${seq}.save.tmp`;
+        symlinkSync(outside, tmp);
+        links.push(tmp);
+      }
+      const reply = await saveFilePayload(workspaceFor(core), "prepositioned-save.txt", "new\n", undefined);
+      expect(reply.error).toBeUndefined();
+      expect(readFileSync(outside, "utf8")).toBe("OUTSIDE-SENTINEL\n");
+      expect(readFileSync(target, "utf8")).toBe("new\n");
+    } finally {
+      for (const link of links) rmSync(link, { force: true });
+      rmSync(target, { force: true });
+      rmSync(outside, { force: true });
+    }
+  });
+
   it("same-path concurrency: racing saves with ONE base -> exactly one ok + one conflict, never mixed bytes", async () => {
     // Two async saves of the SAME path sharing the same fresh base must
     // never interleave inside the critical section (a shared pid temp meant

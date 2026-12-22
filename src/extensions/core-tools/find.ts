@@ -1,10 +1,15 @@
 import { execFile } from "node:child_process";
 import { lstatSync } from "node:fs";
-import { join } from "node:path";
+import path from "node:path";
 import util from "node:util";
 import { toolDef, param, ToolResult, truncateOutput, parseToolInput, resolveToolPath } from "@core/extensions/tool-utils.ts";
 import type { ToolMetadata } from "@core/extensions/tool-registry.ts";
 import { correctCommonPathMistakes } from "@utils/file-utils.ts";
+import {
+  deniedWorkspaceEntries,
+  isWorkspacePathAllowed,
+  type DeniedWorkspaceEntry,
+} from "@utils/file-search.ts";
 import type { Workspace } from "@utils/workspace.ts";
 import { ToolContext, type ConfigKnob, readKnob } from "@core/extensions/types.ts";
 
@@ -52,7 +57,15 @@ function parseArgs(input: string | Record<string, unknown> | null, defaultMaxRes
   return { pattern, file_type, max_results, depth, path };
 }
 
-function buildFdArgs(args: FindArgs): string[] {
+function escapeGlob(value: string): string {
+  return value.replace(/[\\*?\[\]{}]/g, "\\$&");
+}
+
+function deniedPattern(cwd: string, entry: DeniedWorkspaceEntry): string {
+  return escapeGlob(path.relative(cwd, entry.absolutePath).split(path.sep).join("/"));
+}
+
+function buildFdArgs(args: FindArgs, cwd: string, denied: DeniedWorkspaceEntry[]): string[] {
   const fdArgs: string[] = [];
 
   switch (args.file_type) {
@@ -79,6 +92,10 @@ function buildFdArgs(args: FindArgs): string[] {
   // The walk's depth bound (levels below the search path).
   if (args.depth !== undefined) {
     fdArgs.push("--max-depth", String(args.depth));
+  }
+
+  for (const entry of denied) {
+    fdArgs.push("--exclude", deniedPattern(cwd, entry));
   }
 
   let pattern = args.pattern;
@@ -111,7 +128,7 @@ function buildFdArgs(args: FindArgs): string[] {
 function markDirectory(cwd: string, rel: string): string {
   if (!rel) return rel;
   try {
-    return lstatSync(join(cwd, rel)).isDirectory() ? `${rel}/` : rel;
+    return lstatSync(path.join(cwd, rel)).isDirectory() ? `${rel}/` : rel;
   } catch {
     return rel;
   }
@@ -146,7 +163,13 @@ function translatePatternForFind(pattern: string): string {
  * fallback's own depth cap when the caller gives none (fd recurses
  * unbounded).
  */
-export async function runFindFallback(pattern: string, fileType: string | null, cwd: string, depth: number | undefined): Promise<string> {
+export async function runFindFallback(
+  pattern: string,
+  fileType: string | null,
+  cwd: string,
+  depth: number | undefined,
+  denied: DeniedWorkspaceEntry[] = [],
+): Promise<string> {
   // The caller's depth bound when given, else the fallback's own cap.
   // find counts the start point as depth 0 and emits it, so -mindepth 1
   // drops the search root (fd never emits the root) and -maxdepth N keeps
@@ -157,6 +180,14 @@ export async function runFindFallback(pattern: string, fileType: string | null, 
   // leg answer "No files found". Path first also keeps -maxdepth/-mindepth
   // in the expression position both finds accept.
   const findArgs = [".", "-maxdepth", String(depth ?? 5), "-mindepth", "1"];
+  if (denied.length > 0) {
+    findArgs.push("(");
+    denied.forEach((entry, index) => {
+      if (index > 0) findArgs.push("-o");
+      findArgs.push("-path", `./${deniedPattern(cwd, entry)}`);
+    });
+    findArgs.push(")", "-prune", "-o");
+  }
   if (pattern.includes("/")) {
     findArgs.push("-path", translatePatternForFind(pattern));
   } else {
@@ -170,6 +201,7 @@ export async function runFindFallback(pattern: string, fileType: string | null, 
   } else if (fileType === "e" || fileType === "empty") {
     findArgs.push("-empty");
   }
+  findArgs.push("-print");
 
   try {
     const { stdout } = await execFileAsync("find", findArgs, {
@@ -262,7 +294,14 @@ export class FindTool {
       cwd = target.path;
     }
 
-    const fdArgs = buildFdArgs(args);
+    const denied = workspace
+      ? await deniedWorkspaceEntries(
+          workspace,
+          cwd,
+          depth ?? (pattern.startsWith("-") ? 5 : Number.POSITIVE_INFINITY),
+        )
+      : [];
+    const fdArgs = buildFdArgs(args, cwd, denied);
 
     let output: string;
     if (pattern.startsWith("-")) {
@@ -271,7 +310,7 @@ export class FindTool {
       // the pattern would be parsed as flags ("--exec=rm" runs rm on every
       // file found). The find fallback is safe: -name/-path consume the
       // pattern unconditionally, so it stays a literal.
-      output = await runFindFallback(pattern, file_type, cwd, depth);
+      output = await runFindFallback(pattern, file_type, cwd, depth, denied);
     } else {
       try {
         const { stdout } = await execFileAsync("fd", fdArgs, {
@@ -280,11 +319,18 @@ export class FindTool {
         });
         output = stdout;
       } catch {
-        output = await runFindFallback(pattern, file_type, cwd, depth);
+        output = await runFindFallback(pattern, file_type, cwd, depth, denied);
       }
     }
 
     let files = output.trim().split("\n").filter(Boolean);
+    if (workspace) {
+      files = files.filter((line) => {
+        const candidate = line.endsWith("/") ? line.slice(0, -1) : line;
+        const absolute = path.isAbsolute(candidate) ? candidate : path.resolve(cwd, candidate);
+        return isWorkspacePathAllowed(workspace, absolute);
+      });
+    }
 
     // Sort for deterministic output
     files.sort();

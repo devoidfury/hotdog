@@ -9,7 +9,7 @@
 // follow websocket-sidebar-rows.test.ts.
 
 import { describe, it, expect, beforeAll, afterAll } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { TMP_PARENT } from "../mocks/io.ts";
 import { join } from "node:path";
 import { SessionRegistry } from "@extensions/websocket/session-registry.ts";
@@ -113,6 +113,23 @@ describe("pin store: durability", () => {
     setPinned("pin-restart", false);
     closePinStore();
     expect(getPinnedIds().has("pin-restart")).toBe(false);
+  });
+
+  it("a pre-positioned legacy temp symlink cannot redirect a pin write", () => {
+    const outside = join(TMP, "pin-outside-sentinel.txt");
+    const legacyTmp = `${pinStorePath()}.${process.pid}.tmp`;
+    writeFileSync(outside, "OUTSIDE-SENTINEL\n");
+    symlinkSync(outside, legacyTmp);
+    try {
+      expect(setPinned("pin-temp-symlink", true)).toBe(true);
+      expect(readFileSync(outside, "utf8")).toBe("OUTSIDE-SENTINEL\n");
+      expect(isPinned("pin-temp-symlink")).toBe(true);
+      expect(JSON.parse(readFileSync(pinStorePath(), "utf8"))).toContain("pin-temp-symlink");
+    } finally {
+      rmSync(legacyTmp, { force: true });
+      rmSync(outside, { force: true });
+      dropPinned("pin-temp-symlink");
+    }
   });
 
   it("HOTDOG_SESSIONS_DIR relocation repoints the store (sessionIndexPath semantics)", () => {

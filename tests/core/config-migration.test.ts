@@ -7,7 +7,7 @@
 
 import { describe, it, expect, afterEach } from "bun:test";
 import fsPromises from "node:fs/promises";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { loadConfig } from "@core/config/index.ts";
@@ -93,6 +93,26 @@ describe("the userGate deny-default migration", () => {
     expect((loaded.userGate as Record<string, unknown>).deny).toEqual(SIX);
     // The notice names the file, the old default, and the opt-out.
     expect(warns.some((w) => w.includes(cfg) && w.includes("userGate.deny") && w.includes("deny to []"))).toBe(true);
+  });
+
+  it("a pre-positioned legacy temp symlink cannot redirect migration", async () => {
+    captureWarns();
+    const cfg = oldShapeFile();
+    const outside = join(dirname(cfg), "migration-outside-sentinel.txt");
+    const legacyTmp = `${cfg}.${process.pid}.usergate-migration-tmp`;
+    const text = readFileSync(cfg, "utf-8");
+    writeFileSync(outside, "OUTSIDE-SENTINEL\n");
+    symlinkSync(outside, legacyTmp);
+    try {
+      const parsed = JSON.parse(text);
+      const result = await migrateUserGateDenyDefault(cfg, text, parsed);
+      expect(result).not.toBe(parsed);
+      expect(readFileSync(outside, "utf-8")).toBe("OUTSIDE-SENTINEL\n");
+      expect(JSON.parse(readFileSync(cfg, "utf-8")).userGate.deny).toEqual(SIX);
+    } finally {
+      rmSync(legacyTmp, { force: true });
+      rmSync(outside, { force: true });
+    }
   });
 
   it("idempotent: the second load is a byte no-op with no temp leftovers", async () => {

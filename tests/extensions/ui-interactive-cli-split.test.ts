@@ -2739,7 +2739,7 @@ describe("status row: pure shape", () => {
     ).toBe("45k/200k · 4.2s · 21:47 · worked 16m 21s · $0.42");
   });
 
-  it("#N is the raw message index: leads every row, gated on a real number", () => {
+  it("#N is the conversation message count: leads every row, gated on a real number", () => {
     // Alone it is the whole row; with other segments it leads.
     expect(statusRowText({ ...base, messageIndex: 7 })).toBe("#7");
     expect(statusRowText({ ...base, messageIndex: 7, working: true, turnStartMs: 0, tickMs: 5_000 })).toBe(

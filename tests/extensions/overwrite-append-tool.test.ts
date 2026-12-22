@@ -146,6 +146,20 @@ describe('OverwriteTool.execute — error cases', () => {
       writeFileSpy.mockRestore();
     }
   });
+
+  it('rejects non-string content without touching an existing CRLF file', async () => {
+    const filePath = path.join(dir, 'crlf-null-content.txt');
+    fsSync.writeFileSync(filePath, 'one\r\ntwo\r\n');
+
+    const result = await new OverwriteTool().execute(
+      { path: 'crlf-null-content.txt', content: null },
+      toolCtx({ workspaceRoots: [dir] })
+    );
+
+    expect(result.success).toBe(false);
+    expect(resultStr(result)).toContain("required 'path' and 'content' strings");
+    expect(fsSync.readFileSync(filePath, 'utf-8')).toBe('one\r\ntwo\r\n');
+  });
 });
 
 // ── AppendTool: Tool Definition ─────────────────────────────────────────────

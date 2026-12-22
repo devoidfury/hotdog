@@ -22,7 +22,7 @@
 // (f) Fail-closed ambiguity and rollback (injected-fs seam, no mock.module).
 
 import { describe, it, expect, afterAll } from "bun:test";
-import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -905,6 +905,29 @@ describe("setConfigKey fail-closed", () => {
 // ── Atomicity + rollback ─────────────────────────────────────────────────────
 
 describe("setConfigKey rollback", () => {
+  it("a pre-positioned legacy temp symlink cannot redirect the config write", async () => {
+    const dir = tempDir();
+    const file = cfgFile(dir);
+    const outside = join(dir, "config-outside-sentinel.txt");
+    writeFileSync(file, `{ "webui": { "port": 3000 } }\n`);
+    writeFileSync(outside, "OUTSIDE-SENTINEL\n");
+    const links: string[] = [];
+    try {
+      for (let seq = 1; seq <= 512; seq++) {
+        const tmp = `${file}.${process.pid}.${seq}.cfg-edit.tmp`;
+        symlinkSync(outside, tmp);
+        links.push(tmp);
+      }
+      const result = await applyConfigKeyEdit(fakeCore(dir), "webui.port", { value: 4321 });
+      expect(result.ok).toBe(true);
+      expect(readFileSync(outside, "utf-8")).toBe("OUTSIDE-SENTINEL\n");
+      expect(JSON.parse(readFileSync(file, "utf-8")).webui.port).toBe(4321);
+    } finally {
+      for (const link of links) rmSync(link, { force: true });
+      rmSync(outside, { force: true });
+    }
+  });
+
   it("a torn landing (post-write verification failure) restores the EXACT pre-write bytes", async () => {
     const dir = tempDir();
     const file = cfgFile(dir);

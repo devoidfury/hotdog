@@ -18,7 +18,8 @@
  * the dir was already gone before we wrote -- the caller's problem, not external sabotage mid-create.
  */
 import { randomBytes } from "node:crypto";
-import { link, mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { closeSync, constants, openSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { link, mkdir, open, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { formatError } from "@core/error.ts";
 import { logger } from "./logger.ts";
@@ -86,5 +87,61 @@ export async function createExclusive(path: string, contents: string): Promise<b
     // force already ignores cleanup errors on the common paths; the try/catch
     // keeps exotic ones (rm rejecting at all) from masking the create result.
     try { await rm(tmp, { force: true }); } catch {}
+  }
+}
+
+/** A random sibling temp name for an atomic replace. The basename is retained
+ *  so name-length failures still surface before the target is touched. */
+export function atomicTempPath(path: string): string {
+  return join(
+    dirname(path),
+    `.${basename(path)}.new-${process.pid}-${randomBytes(8).toString("hex")}`,
+  );
+}
+
+/** Write a string to a new, no-follow temp sibling and rename it onto path.
+ *  O_EXCL makes a pre-positioned symlink fail instead of being followed. */
+export async function writeAtomic(path: string, contents: string): Promise<void> {
+  const tmp = atomicTempPath(path);
+  const flags =
+    constants.O_WRONLY |
+    constants.O_CREAT |
+    constants.O_EXCL |
+    (constants.O_NOFOLLOW ?? 0);
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    handle = await open(tmp, flags, 0o666);
+    await handle.writeFile(contents, "utf8");
+    await handle.close();
+    handle = undefined;
+    await rename(tmp, path);
+  } catch (e: unknown) {
+    if (handle) await handle.close().catch(() => {});
+    await rm(tmp, { force: true }).catch(() => {});
+    throw e;
+  }
+}
+
+/** Sync counterpart for stores whose persistence API is synchronous. */
+export function writeAtomicSync(path: string, contents: string): void {
+  const tmp = atomicTempPath(path);
+  const flags =
+    constants.O_WRONLY |
+    constants.O_CREAT |
+    constants.O_EXCL |
+    (constants.O_NOFOLLOW ?? 0);
+  let fd: number | undefined;
+  try {
+    fd = openSync(tmp, flags, 0o666);
+    writeFileSync(fd, contents, "utf8");
+    closeSync(fd);
+    fd = undefined;
+    renameSync(tmp, path);
+  } catch (e: unknown) {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch {}
+    }
+    try { rmSync(tmp, { force: true }); } catch {}
+    throw e;
   }
 }

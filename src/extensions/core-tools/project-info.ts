@@ -7,6 +7,7 @@ import type { ToolMetadata } from "@core/extensions/tool-registry.ts";
 import { correctCommonPathMistakes } from "@utils/file-utils.ts";
 import type { Workspace } from "@utils/workspace.ts";
 import { compileGitignore } from "@utils/gitignore.ts";
+import { isWorkspacePathAllowed } from "@utils/file-search.ts";
 import { ToolContext, type ConfigKnob, readKnob } from "@core/extensions/types.ts";
 
 const execFileAsync = util.promisify(execFile);
@@ -117,16 +118,18 @@ export class ProjectInfoTool {
           "--other",
           "--exclude-standard",
           "--deduplicate",
+          "-z",
         ],
         { cwd: workdir, maxBuffer: 10 * 1024 * 1024 },
       );
       gitFiles = stdout
-        .split("\n")
+        .split("\u0000")
         .filter((l: string) => l.trim())
+        .filter((file) => isWorkspacePathAllowed(workspace, path.resolve(workdir, file)))
         .sort();
     } catch {
       // Not a git repo or git unavailable — partial info
-      return this._partialInfo(workdir, workdir, maxDepth, maxFiles);
+      return this._partialInfo(workdir, workdir, maxDepth, maxFiles, workspace);
     }
 
     if (gitFiles.length === 0) {
@@ -138,10 +141,10 @@ export class ProjectInfoTool {
 
     const branch = await this._getGitBranch(workdir);
     const lastCommit = await this._getLastCommitTime(workdir);
-    const gitStatus = await this._getGitStatus(workdir);
+    const gitStatus = await this._getGitStatus(workdir, workspace);
     const langs = this._countByLanguage(gitFiles);
     const gitignoreFilter = await this._loadGitignoreFilter(workdir);
-    const dirSizes = await this._getDirSizes(maxDepth, workdir, gitignoreFilter);
+    const dirSizes = await this._getDirSizes(maxDepth, workdir, gitignoreFilter, workspace);
 
     const lines: string[] = [];
     lines.push("=== Project Info ===");
@@ -194,13 +197,19 @@ export class ProjectInfoTool {
     });
   }
 
-  private async _partialInfo(workdir: string, cwd: string, maxDepth: number, maxFiles: number): Promise<ToolResult> {
+  private async _partialInfo(
+    workdir: string,
+    cwd: string,
+    maxDepth: number,
+    maxFiles: number,
+    workspace: Workspace,
+  ): Promise<ToolResult> {
     const lines: string[] = [];
     lines.push("=== Project Info ===");
     lines.push(`Dir: ${workdir} (not a git repo)`);
     lines.push("");
 
-    const files = await this._listFilesRecursively(cwd, maxDepth, maxFiles);
+    const files = await this._listFilesRecursively(cwd, maxDepth, maxFiles, workspace);
     if (files.length > 0) {
       lines.push("── Files ──────────────────────────────");
       for (const f of files) {
@@ -211,7 +220,7 @@ export class ProjectInfoTool {
 
 
     const gitignoreFilter = await this._loadGitignoreFilter(cwd, []);
-    const dirSizes = await this._getDirSizes(maxDepth, cwd, gitignoreFilter);
+    const dirSizes = await this._getDirSizes(maxDepth, cwd, gitignoreFilter, workspace);
     pushDirSection(lines, dirSizes);
 
 
@@ -234,9 +243,14 @@ export class ProjectInfoTool {
     });
   }
 
-  private async _listFilesRecursively(base: string, maxDepth: number, maxFiles: number): Promise<string[]> {
+  private async _listFilesRecursively(
+    base: string,
+    maxDepth: number,
+    maxFiles: number,
+    workspace: Workspace,
+  ): Promise<string[]> {
     const results: string[] = [];
-    await this._walkDir(base, base, 0, maxDepth, results, maxFiles);
+    await this._walkDir(base, base, 0, maxDepth, results, maxFiles, workspace);
     return results;
   }
 
@@ -247,19 +261,22 @@ export class ProjectInfoTool {
     maxDepth: number,
     results: string[],
     maxFiles: number,
+    workspace: Workspace,
   ): Promise<void> {
     if (depth > maxDepth || results.length >= maxFiles) return;
+    if (!isWorkspacePathAllowed(workspace, dir)) return;
     try {
       const entries = await fs.readdir(dir, { withFileTypes: true });
       for (const entry of entries) {
         if (results.length >= maxFiles) break;
         if (entry.name.startsWith(".")) continue;
         const fullPath = path.join(dir, entry.name);
+        if (!isWorkspacePathAllowed(workspace, fullPath)) continue;
         if (entry.isFile()) {
           const relPath = path.relative(base, fullPath);
           results.push(relPath);
         } else if (entry.isDirectory()) {
-          await this._walkDir(fullPath, base, depth + 1, maxDepth, results, maxFiles);
+          await this._walkDir(fullPath, base, depth + 1, maxDepth, results, maxFiles, workspace);
         }
       }
     } catch {
@@ -299,17 +316,32 @@ export class ProjectInfoTool {
     }
   }
 
-  private async _getGitStatus(cwd: string): Promise<[string, string][]> {
+  private async _getGitStatus(cwd: string, workspace: Workspace): Promise<[string, string][]> {
     try {
-      const { stdout } = await execFileAsync("git", ["status", "--short"], {
+      const { stdout } = await execFileAsync("git", ["status", "--short", "-z"], {
         cwd,
         maxBuffer: 10 * 1024 * 1024,
       });
-      return stdout
-        .split("\n")
-        .filter((l: string) => l.trim())
-        .map((l: string) => [l.slice(0, 2).trim(), l.slice(3)])
-        .filter(([, f]) => f) as [string, string][];
+      const records = stdout.split("\u0000").filter(Boolean);
+      const result: [string, string][] = [];
+      for (let i = 0; i < records.length; i++) {
+        const record = records[i]!;
+        const status = record.slice(0, 2).trim();
+        const file = record.slice(3);
+        if (!file) continue;
+        if (/[RC]/.test(status) && i + 1 < records.length) {
+          const other = records[++i]!;
+          if (
+            isWorkspacePathAllowed(workspace, path.resolve(cwd, file)) &&
+            isWorkspacePathAllowed(workspace, path.resolve(cwd, other))
+          ) {
+            result.push([status, `${other} -> ${file}`]);
+          }
+        } else if (isWorkspacePathAllowed(workspace, path.resolve(cwd, file))) {
+          result.push([status, file]);
+        }
+      }
+      return result;
     } catch {
       return [];
     }
@@ -318,7 +350,8 @@ export class ProjectInfoTool {
   private async _getDirSizes(
     maxDepth: number,
     cwd: string,
-    shouldInclude?: (path: string) => boolean,
+    shouldInclude: ((path: string) => boolean) | undefined,
+    workspace: Workspace,
   ): Promise<[string, string][]> {
     try {
       const { stdout } = await execFileAsync(
@@ -336,6 +369,9 @@ export class ProjectInfoTool {
           return [parts[0] || "", parts[1] || ""] as [string, string];
         });
 
+      entries = entries.filter(([, dirPath]) =>
+        isWorkspacePathAllowed(workspace, path.resolve(cwd, dirPath)),
+      );
       if (shouldInclude) {
         entries = entries.filter(([, dirPath]) => shouldInclude(dirPath));
       }

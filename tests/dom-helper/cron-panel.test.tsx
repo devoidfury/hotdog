@@ -26,6 +26,15 @@ import { mount, type DomNode } from "@utils/jsx";
 
 const noop = (): void => {};
 
+function keyDown(root: HTMLElement, key: string): void {
+  root.dispatchEvent({
+    type: "keydown",
+    key,
+    preventDefault: noop,
+    stopPropagation: noop,
+  } as unknown as Event);
+}
+
 const TASK: CronTaskWire = {
   id: "nightly",
   expr: "0 9 * * *",
@@ -53,6 +62,7 @@ function render(opts: {
   onDelete?: (name: string) => void;
   onAdd?: (name: string, expr: string, prompt: string, profile: string | undefined, recurring: boolean) => void;
   onAdding?: (open: boolean) => void;
+  onClose?: () => void;
 } = {}): HTMLElement {
   const host = document.createElement("div");
   current = mount(
@@ -63,7 +73,7 @@ function render(opts: {
       error={opts.error ?? null}
       adding={opts.adding ?? false}
       rootRef={() => {}}
-      onClose={noop}
+      onClose={opts.onClose ?? noop}
       onRefresh={noop}
       onAdding={opts.onAdding ?? noop}
       onDelete={opts.onDelete ?? noop}
@@ -258,6 +268,47 @@ describe("cron panel view", () => {
     setCronAdding(false);
     setCronAdding(true);
     expect(cronAtom().once).toBe(false);
+  });
+
+  it("Escape closes the staged add form before the dialog", () => {
+    const adding: boolean[] = [];
+    let closes = 0;
+    const root = render({
+      adding: true,
+      onAdding: (open) => adding.push(open),
+      onClose: () => closes++,
+    });
+    keyDown(root, "Escape");
+    expect(adding).toEqual([false]);
+    expect(closes).toBe(0);
+  });
+
+  it("Escape closes the dialog when no add form is staged, and ignores other keys", () => {
+    const adding: boolean[] = [];
+    let closes = 0;
+    const root = render({
+      adding: false,
+      onAdding: (open) => adding.push(open),
+      onClose: () => closes++,
+    });
+    keyDown(root, "a");
+    expect(adding).toEqual([]);
+    expect(closes).toBe(0);
+    keyDown(root, "Escape");
+    expect(adding).toEqual([]);
+    expect(closes).toBe(1);
+  });
+
+  it("renders a failed last-run stamp with its server error", () => {
+    const root = render({
+      tasks: [{
+        ...TASK,
+        lastRun: { at: "Dec 20 14:00", atMs: 1766224800000, ok: false, error: "worker exited" },
+      }],
+    });
+    expect(root.querySelector(".cron-lastrun")!.textContent).toBe(
+      "last-run FAIL Dec 20 14:00 worker exited",
+    );
   });
 
   it("the last-run stamp renders the wire value verbatim (no client re-derivation)", () => {

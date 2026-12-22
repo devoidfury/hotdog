@@ -25,6 +25,7 @@ import { getSessionRow } from "@core/session/session-index.ts";
 import { CoreContext, ExtensionInstance } from "@core/extensions/types.ts";
 import { ExtensionError, formatError } from "@core/error.ts";
 import { OUTPUT_EVENT, type OutputEvent } from "@core/context/output.ts";
+import { isVisibleMessage, latestVisibleIndex } from "@core/context/message-index.ts";
 import {
   computeTokenCost,
   findModelPrice,
@@ -73,8 +74,8 @@ Commands:
   /redraw       - Purge scrollback and reprint the transcript (split renderer; also ctrl-l)
   /clear        - Clear context
   /undo         - Undo the last turn (turn-based; /rewind cuts messages)
-  /rewind [N]   - Cut to visible message #N (keep #N; #N form accepted); bare /rewind cuts one back, exactly /rewind -1
-  /rewind -N    - Cut N visible messages back
+  /rewind [N]   - Cut to message #N (keep #N; #N form accepted); bare /rewind cuts one back, exactly /rewind -1
+  /rewind -N    - Cut N messages back
   /fork [-N | N] [prompt] - Branch a new session: N (or #N) after message #N, -N messages back, omitted = head; optionally send prompt there
   /new          - Create a new session and switch to it
   /sessions     - Live sessions + stored logs. Split renderer: opens an interactive
@@ -1240,23 +1241,19 @@ export async function runInteractiveSession(
       const total = computeTokenCost(usage, price).total;
       return formatUsd(total);
     };
-    // Status row #N counts the current context's user and assistant messages.
-    // It is separate from the visible-message ordinals used by /rewind and /fork.
+    // Status row #N and /rewind /fork share the raw user/model message index.
     const refreshIndex = (): void => {
       const agent = sessionManager.getAgent();
-      const count = agent
-        ? agent.getMessages().filter((m) => m.role === "user" || m.role === "assistant").length
-        : 0;
-      bridge.updateStatus({ messageIndex: count > 0 ? count : null });
+      bridge.updateStatus({ messageIndex: agent ? latestVisibleIndex(agent.getMessages()) : null });
     };
     const isCurrentAgent = (a: unknown): boolean => a === sessionManager.getAgent();
     // Assistant responses do not all emit ASSISTANT_MESSAGE; the context hook
-    // observes the actual append for both roles.
+    // observes actual appends for user and model messages.
     core.hooks.on(
       HOOKS.CONTEXT_MESSAGE,
       ({ agent, message }: { agent?: unknown; message?: Message }) => {
         if (!isCurrentAgent(agent)) return;
-        if (message?.role === "user" || message?.role === "assistant") refreshIndex();
+        if (message && isVisibleMessage(message)) refreshIndex();
       },
     );
     core.hooks.on(HOOKS.CONTEXT_REPLACED, ({ agent }: { agent?: unknown }) => {
@@ -1471,7 +1468,7 @@ export async function runInteractiveSession(
           bridge.replaceStreamingText(ev.content);
           return;
         case OUTPUT_EVENT.USER_MESSAGE:
-          // Input echoed into context: the sent-message count moves.
+          // Input echoed into context: the raw message index moves.
           refreshIndex();
           bridge.endAttemptOutput();
           return;
@@ -1502,7 +1499,7 @@ export async function runInteractiveSession(
           bridge.updateStatus({ laneWait: false });
           // Non-streaming output: the previous attempt's bytes settled live.
           bridge.endAttemptOutput();
-          // A committed response also enters the sent-message count.
+          // A committed response also advances the raw message index.
           if (ev.type === OUTPUT_EVENT.ASSISTANT_MESSAGE) refreshIndex();
           return;
         case OUTPUT_EVENT.TOKEN_USAGE: {

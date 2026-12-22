@@ -14,13 +14,13 @@ export interface TrimResult {
 
 /**
  * Drop the last `turns` turns of a conversation. This is /undo's trim;
- * /rewind and /fork cut by the visible-message index (resolveMessageCut).
+ * /rewind and /fork cut by the raw-message index (resolveMessageCut).
  *
  * A turn is one `user` message plus everything after it (assistant replies, tool results, steering) up to the next user message.
  * Cutting only at user boundaries keeps assistant(tool_calls) messages together with their tool results,
  * so the kept context is always wire-valid without a repair pass.
  *
- * STRAY-FREE CUT: the kept context ends at the last VISIBLE message it retains and that message's answered tool-call block. Harness notices, system reminders, loop-detect nudges, orphan tool results and any other traffic trailing that boundary -- whatever their role -- are swept out with the dropped turns; the sweep is positional over the whole array, not a user/assistant filter. Only when the trim retains no visible message at all does the pre-conversation prefix (system prompt, compaction summary) stand.
+ * STRAY-FREE CUT: the kept context ends at the last RAW message it retains and that message's answered tool-call block. Harness notices, system reminders, loop-detect nudges, orphan tool results and any other traffic trailing that boundary -- whatever their role -- are swept out with the dropped turns; the sweep is positional over the whole array, not a user/assistant filter. Only when the trim retains no message at all does the pre-conversation prefix (system prompt, compaction summary) stand.
  */
 export function trimTurns(messages: Message[], turns: number): TrimResult {
   const totalTurns = messages.reduce((n, m) => (m.role === "user" ? n + 1 : n), 0);
@@ -32,7 +32,7 @@ export function trimTurns(messages: Message[], turns: number): TrimResult {
   if (turns >= totalTurns) {
     const firstUser = messages.findIndex((m) => m.role === "user");
     const cut = firstUser === -1 ? messages.length : firstUser;
-    return { kept: trimToLastVisible(messages.slice(0, cut)), droppedTurns: totalTurns, totalTurns };
+    return { kept: trimToLastRawMessage(messages.slice(0, cut)), droppedTurns: totalTurns, totalTurns };
   }
 
   // Walk back to the start of the Nth-from-last turn.
@@ -41,7 +41,7 @@ export function trimTurns(messages: Message[], turns: number): TrimResult {
     if (messages[i]!.role === "user") {
       seen++;
       if (seen === turns) {
-        return { kept: trimToLastVisible(messages.slice(0, i)), droppedTurns: turns, totalTurns };
+        return { kept: trimToLastRawMessage(messages.slice(0, i)), droppedTurns: turns, totalTurns };
       }
     }
   }
@@ -72,13 +72,13 @@ function answeredBlock(messages: Message[], at: number): { end: number; unanswer
 }
 
 /**
- * Back an array up to the end of the LAST visible message's answered
+ * Back an array up to the end of the LAST message's answered
  * tool-call block -- the stray-free-cut invariant: nothing (tool call, tool
  * result, harness notice, system reminder, any role) dangles past the kept
- * boundary. An array holding no visible message (the bare system prefix) is
+ * boundary. An array holding no message (the bare system prefix) is
  * returned untouched; a clean array is returned without re-slicing.
  */
-function trimToLastVisible(messages: Message[]): Message[] {
+function trimToLastRawMessage(messages: Message[]): Message[] {
   for (let i = messages.length - 1; i >= 0; i--) {
     if (!isVisibleMessage(messages[i]!)) continue;
     const { end } = answeredBlock(messages, i);
@@ -88,24 +88,24 @@ function trimToLastVisible(messages: Message[]): Message[] {
 }
 
 // ── Message-index cuts ───────────────────────────────────────────────────────
-// The visible-message index (context/message-index.ts) numbers user input and
-// assistant responses #1, #2, ... The cut grammar addresses one of those
+// The raw-message index (context/message-index.ts) numbers every user/model
+// message #1, #2, ... The cut grammar addresses one of those
 // numbers: bare N = the absolute index, -N = relative back. CUT CONVENTION,
 // identical for /rewind and /fork: the cut KEEPS the addressed message (and
 // everything before it) and drops everything strictly after it regardless of
 // role; an addressed assistant message that made tool calls keeps its
 // immediately-following answered results with it. So the kept context always
 // ends exactly at a real, wire-valid boundary and nothing -- no tool call, no
-// tool result, no harness/system entry parked between visible messages --
+// tool result, no harness/system entry parked between messages --
 // dangles past the cut (zero stray entries trailing the cut boundary). The slice below is positional over the whole context array, so
 // this holds by construction, not by role filtering.
 
-/** Absolute: address visible message #index (keep through it). */
+/** Absolute: address message #index (keep through it). */
 export interface CutToIndex {
   kind: "index";
   index: number;
 }
-/** Relative: drop the last `messages` visible messages (keep the one before). */
+/** Relative: drop the last `messages` raw messages (keep the one before). */
 export interface CutBack {
   kind: "back";
   messages: number;
@@ -121,30 +121,30 @@ export class MessageCutError extends Error {}
 export interface MessageCutResult {
   /** The kept context: everything through the addressed message's boundary. */
   kept: Message[];
-  /** Visible number (#N) of the last kept message; null when every visible message was dropped. */
+  /** Raw number (#N) of the last kept message; null when every message was dropped. */
   after: number | null;
-  /** How many visible messages the cut dropped. */
+  /** How many messages the cut dropped. */
   droppedVisible: number;
 }
 
 /**
  * Resolve a message-index cut against a context Message[] -- the ONE resolver
  * /rewind and /fork share, so the same number cuts the same boundary in both.
- * A target outside the visible lineage (0, past the newest, swallowed by
+ * A target outside the raw lineage (0, past the newest, swallowed by
  * compaction, stale from before a rewind) throws MessageCutError naming the
  * valid range.
  */
 export function resolveMessageCut(messages: Message[], spec: MessageCut): MessageCutResult {
   const seq = visibleIndexSequence(messages);
   if (seq.length === 0) {
-    throw new MessageCutError("Nothing to cut: the context holds no visible messages yet.");
+    throw new MessageCutError("Nothing to cut: the context holds no messages yet.");
   }
   const lo = seq[0]!.index;
   const hi = seq[seq.length - 1]!.index;
-  const range = `the current lineage has ${seq.length} visible message${seq.length === 1 ? "" : "s"}: #${lo}-#${hi}`;
+  const range = `the current lineage has ${seq.length} message${seq.length === 1 ? "" : "s"}: #${lo}-#${hi}`;
 
   // Position in `seq` of the addressed entry; -1 = cut before the first
-  // visible message (only the pre-conversation prefix survives).
+  // message (only the pre-conversation prefix survives).
   let pos: number;
   if (spec.kind === "back") {
     if (!Number.isInteger(spec.messages) || spec.messages < 1) {
@@ -164,7 +164,7 @@ export function resolveMessageCut(messages: Message[], spec: MessageCut): Messag
     if (pos === -1) {
       throw new MessageCutError(
         spec.index > hi
-          ? `Index #${spec.index} is past the newest visible message (#${hi}); ${range}.`
+          ? `Index #${spec.index} is past the newest message (#${hi}); ${range}.`
           : `Index #${spec.index} is no longer in this lineage (lower entries were cut or compacted away); ${range}.`,
       );
     }

@@ -290,7 +290,7 @@ export class SessionManager {
    * Kept messages ride `addMessage` (not replaceContext) so CONTEXT_MESSAGE fires and the session-log extension
    * writes the new session's log live -- persistence stays in the extension, so `--no-log` is honored and no core
    * JSONL writer is needed. The source session is untouched, and the copied Message objects carry their
-   * visible-index ordinals into the branch: the fork's numbering continues from what the user saw.
+   * raw-message ordinals into the branch: the fork's numbering continues from what the user saw.
    *
    * `sessionId` is stripped from the metadata config: it may carry the `--session` id of a resumed run,
    * and an adopted id would make the fork append to the source's log.

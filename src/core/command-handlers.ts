@@ -233,7 +233,7 @@ export async function handleRegenerate(
 /**
  * /undo: drop the last turn via rewindContext, which also fires CONTEXT_REWOUND so the session-log extension checkpoints the log.
  * Turn-based -- the deliberate difference: /undo undoes a TURN (user message + everything after it),
- * /rewind cuts by the visible-message index. trimTurns serves this path and nothing else.
+ * /rewind cuts by the raw-message index. trimTurns serves this path and nothing else.
  */
 export async function handleUndo(agent: Agent): Promise<CommandResult> {
   const messages = agent.getMessages();
@@ -255,8 +255,8 @@ export async function handleUndo(agent: Agent): Promise<CommandResult> {
 }
 
 /**
- * Take a cut spec off the front of a command argument: "-N" (N visible
- * messages back) or "N"/"#N" (absolute visible message #N -- the leading "#"
+ * Take a cut spec off the front of a command argument: "-N" (N raw
+ * messages back) or "N"/"#N" (absolute message #N -- the leading "#"
  * is accepted as sugar for the status row's number, so "/fork #5" is
  * "/fork 5"). `rest` is whatever follows the spec -- rewind requires it
  * empty; fork hands it to the prompt half. Nothing else is a spec: the
@@ -276,9 +276,9 @@ const REWIND_USAGE = "Usage: /rewind [-N | N]";
 /**
  * /rewind grammar (docs/cli-reference.md), message-based --
  * the turns unit lives only in /undo:
- *   /rewind        cut ONE visible message back -- exactly /rewind -1
- *   /rewind N      cut to absolute visible message #N (keep through #N)
- *   /rewind -N     drop the last N visible messages
+ *   /rewind        cut ONE message back -- exactly /rewind -1
+ *   /rewind N      cut to absolute message #N (keep through #N)
+ *   /rewind -N     drop the last N messages
  * The bare form runs through the same -1 spec and resolver, so its result
  * envelope is identical to an explicit /rewind -1. The legacy "index N"
  * keyword is retired: "/rewind index 2" is an invalid argument, not an alias.
@@ -308,7 +308,7 @@ export async function handleRewind(agent: Agent, value?: string | null): Promise
   if (resolved.droppedVisible === 0) {
     return {
       action: ACTIONS.DISPLAY,
-      content: `Nothing to rewind (message #${resolved.after} is already the newest visible message).`,
+      content: `Nothing to rewind (message #${resolved.after} is already the newest message).`,
     };
   }
   // rewindContext fires CONTEXT_REWOUND, so the session-log checkpoint lands
@@ -317,16 +317,16 @@ export async function handleRewind(agent: Agent, value?: string | null): Promise
   const n = resolved.droppedVisible;
   const content =
     resolved.after === null
-      ? `Rewound ${n} visible message${n === 1 ? "" : "s"}; no visible messages remain.`
+      ? `Rewound ${n} message${n === 1 ? "" : "s"}; no messages remain.`
       : cut.kind === "index"
-        ? `Rewound to message #${resolved.after} (dropped ${n} visible message${n === 1 ? "" : "s"}).`
-        : `Rewound ${cut.messages} visible message${cut.messages === 1 ? "" : "s"} (now at #${resolved.after}).`;
+        ? `Rewound to message #${resolved.after} (dropped ${n} message${n === 1 ? "" : "s"}).`
+        : `Rewound ${cut.messages} message${cut.messages === 1 ? "" : "s"} (now at #${resolved.after}).`;
   return { action: ACTIONS.DISPLAY, content };
 }
 
 /**
- * Parse the `/fork` argument: an optional leading cut spec -- "-N" (N visible
- * messages back) or bare "N" (absolute visible message #N, keep through it) --
+ * Parse the `/fork` argument: an optional leading cut spec -- "-N" (N raw
+ * messages back) or bare "N" (absolute message #N, keep through it) --
  * then the optional prompt. Accepted consequence of the bare-N grammar: a
  * prompt whose FIRST token is a digit parses as the index spec -- "/fork 404
  * handling" is index 404 with prompt "handling", never prompt "404 handling"
@@ -364,7 +364,7 @@ export async function handleFork(
           ? `branched after message #${branchAfter}`
           : branchAfter !== null
             ? `branched ${cut.messages} message${cut.messages === 1 ? "" : "s"} back, after #${branchAfter}`
-            : `branched ${cut.messages} message${cut.messages === 1 ? "" : "s"} back with every visible message dropped`;
+            : `branched ${cut.messages} message${cut.messages === 1 ? "" : "s"} back with every message dropped`;
     return {
       action: ACTIONS.DISPLAY,
       content:
@@ -494,13 +494,13 @@ export const CORE_COMMAND_HANDLERS: Record<string, CommandHandlerDef> = {
   },
   [Command.Rewind]: {
     handler: handleRewind,
-    description: "Rewind by message: N = cut to visible message #N, -N = N visible messages back, bare = -1",
+    description: "Rewind by message: N = cut to message #N, -N = N messages back, bare = -1",
     mutatesSession: true,
   },
   [Command.Fork]: {
     handler: handleFork,
     description:
-      "Branch a new session: N after visible message #N, -N messages back, omitted = head; optional prompt",
+      "Branch a new session: N after message #N, -N messages back, omitted = head; optional prompt",
     mutatesSession: true,
   },
   [Command.New]: {

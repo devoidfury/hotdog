@@ -74,9 +74,9 @@ export async function handleEditResend(ctx: RouteContext): Promise<void> {
       return;
     }
 
-    // id -> the visible #N of THAT message: the cut keeps through the
-    // PREVIOUS visible message (the addressed prompt itself drops); for the
-    // first visible target, "back by the whole visible count" is the
+    // id -> the raw #N of THAT message: the cut keeps through the
+    // PREVIOUS raw message (the addressed prompt itself drops); for the
+    // first raw target, "back by the whole raw count" is the
     // cut-before-the-first form. A repeated id resolves the LAST occurrence:
     // the clicked row is the row on screen.
     const messages = agent.getMessages();

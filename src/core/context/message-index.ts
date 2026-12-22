@@ -1,13 +1,7 @@
-// The visible-message index used by /rewind and /fork when they cut by
-// message number. The interactive status row has a separate conversation
-// message count; these ordinals are not its #N.
-//
-// A message is VISIBLE when it is user input (role "user") or an assistant
-// response (role "assistant" with non-empty text). Excluded: tool results
-// (role "tool"), tool-call-only assistant messages (empty text: the wire
-// plumbing around a tool chain, which renders as tool traffic, never as a
-// response), the system prompt and compaction summaries (role "system"), and
-// harness notices (role "harness").
+// The raw user/model message index shared by the interactive status row,
+// /rewind, and /fork. One raw message is one #N. Explicit user/model
+// provenance counts; legacy messages without a source fall back to their
+// user/assistant role. Tool, system, and harness messages never count.
 //
 // Numbering is a STABLE ordinal per message, assigned when the message first
 // enters a context and never reused. A plain conversation numbers 1, 2, 3...;
@@ -24,20 +18,23 @@
 // message keeps its own results with it). resolveMessageCut in rewind.ts is
 // the single resolver both commands run through.
 
-import { contentToText, type Message } from "./message.ts";
+import type { Message } from "./message.ts";
 
 export interface VisibleEntry {
-  /** The message's stable visible number (#N). */
+  /** The message's stable raw number (#N). */
   index: number;
   message: Message;
   /** The message's position in the Message[] passed to visibleIndexSequence(). */
   position: number;
 }
 
-/** The index definition, in one predicate: user input or an assistant response. */
+/** A raw user or model message. Explicit provenance wins; legacy messages
+ *  without a source fall back to their role. Tool, system, and harness
+ *  messages never take a number. */
 export function isVisibleMessage(m: Message): boolean {
-  if (m.role === "user") return true;
-  return m.role === "assistant" && contentToText(m.content).trim().length > 0;
+  if (m.source === "user" || m.source === "model") return true;
+  if (m.source !== undefined) return false;
+  return m.role === "user" || m.role === "assistant";
 }
 
 // Message -> ordinal, assigned on first entry into a tracked context.
@@ -46,7 +43,7 @@ const ordinals = new WeakMap<Message, number>();
 // tail cuts on purpose: rewound numbers stay spent and error as stale.
 const highWater = new WeakMap<object, number>();
 
-/** MessageLog seam: number one appended message (no-op for invisible ones). */
+/** MessageLog seam: number one appended raw message (no-op for other roles/sources). */
 export function noteMessageAdded(log: object, msg: Message): void {
   if (!isVisibleMessage(msg)) return;
   const seen = ordinals.get(msg);
@@ -72,14 +69,14 @@ export function noteMessageAdded(log: object, msg: Message): void {
  */
 export function noteMessageLogReplaced(log: object, messages: Message[]): void {
   let maxSeen = 0;
-  let visible = 0;
+  let counted = 0;
   for (const m of messages) {
     if (!isVisibleMessage(m)) continue;
-    visible++;
+    counted++;
     const seen = ordinals.get(m);
     if (seen !== undefined && seen > maxSeen) maxSeen = seen;
   }
-  if (visible > 0 && maxSeen === 0) {
+  if (counted > 0 && maxSeen === 0) {
     let hw = 0;
     for (const m of messages) {
       if (isVisibleMessage(m)) ordinals.set(m, ++hw);
@@ -101,9 +98,9 @@ export function noteMessageLogCleared(log: object): void {
 }
 
 /**
- * The visible-message sequence of a context -- THE function computing the
- * index (status row, /rewind, /fork all read numbering from here). Returns
- * the visible messages in context order with their numbers. An array no
+ * The raw-message sequence of a context -- THE function computing the index
+ * (status row, /rewind, /fork all read numbering from here). Returns raw
+ * user/model messages in context order with their numbers. An array no
  * MessageLog ever tracked (hand-built, e.g. tests) falls back to positional
  * numbering 1..n: same in-range behavior, no stale-gap detection to offer.
  */
@@ -120,7 +117,7 @@ export function visibleIndexSequence(messages: Message[]): VisibleEntry[] {
   return out;
 }
 
-/** The newest visible message's number (#N), or null when nothing is visible. */
+/** The newest raw user/model message's number (#N), or null when none exists. */
 export function latestVisibleIndex(messages: Message[]): number | null {
   const seq = visibleIndexSequence(messages);
   return seq.length > 0 ? seq[seq.length - 1]!.index : null;

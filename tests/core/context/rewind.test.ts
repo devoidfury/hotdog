@@ -26,7 +26,7 @@ describe("trimTurns", () => {
     expect(droppedTurns).toBe(1);
     expect(totalTurns).toBe(3);
     // The harness notice that sat between u2 and the dropped u3 trails the
-    // last kept visible message, so the stray-free sweep takes it with the
+    // last kept message, so the stray-free sweep takes it with the
     // turn (owner ruling): kept ends exactly at u2.
     expect(kept.map((m) => m.content)).toEqual([
       "sys prompt", "u1", "a1", "t1", "a2", "u2",
@@ -73,7 +73,7 @@ describe("trimTurns", () => {
     for (const n of [3, 4, 99]) {
       const { kept, droppedTurns, totalTurns } = trimTurns(convo(), n);
       expect(droppedTurns).toBe(totalTurns);
-      // No visible message survives, so the pre-conversation prefix stands.
+      // No message survives, so the pre-conversation prefix stands.
       expect(kept.map((m) => m.content)).toEqual(["sys prompt"]);
     }
   });
@@ -122,7 +122,7 @@ const call = (id: string) => ({ id, type: "function", function: { name: "t", arg
 
 describe("resolveMessageCut: index spec", () => {
   it("keeps through the addressed message and drops strictly after", () => {
-    // Visible in convo(): u1#1 a1#2 a2#3 u2#4 u3#5 a3#6 (system/tool/harness skipped).
+    // Raw in convo(): u1#1 a1#2 a2#3 u2#4 u3#5 a3#6 (system/tool/harness skipped).
     const r = resolveMessageCut(convo(), { kind: "index", index: 2 });
     expect(r.kept.map((m) => m.content)).toEqual(["sys prompt", "u1", "a1"]);
     expect(r.after).toBe(2);
@@ -147,8 +147,8 @@ describe("resolveMessageCut: index spec", () => {
     const msgs: Message[] = [
       msg("user", "u1"), //                                             #1
       new Message({ role: "assistant", content: "working", toolCalls: [call("c1"), call("c2")] }), // #2
-      new Message({ role: "tool", content: "r1", toolCallId: "c1" }), // invisible
-      new Message({ role: "tool", content: "r2", toolCallId: "c2" }), // invisible
+      new Message({ role: "tool", content: "r1", toolCallId: "c1" }), // not counted
+      new Message({ role: "tool", content: "r2", toolCallId: "c2" }), // not counted
       msg("assistant", "done"), //                                      #3
       msg("user", "u2"), //                                             #4
     ];
@@ -168,7 +168,7 @@ describe("resolveMessageCut: index spec", () => {
 });
 
 describe("resolveMessageCut: back spec", () => {
-  it("drops the last N visible messages with the traffic that trails them", () => {
+  it("drops the last N messages with the traffic that trails them", () => {
     const r = resolveMessageCut(convo(), { kind: "back", messages: 2 });
     // Drops a3 and u3; the harness summary trailing u2 belongs to the dropped tail.
     expect(r.kept.map((m) => m.content)).toEqual(["sys prompt", "u1", "a1", "t1", "a2", "u2"]);
@@ -176,7 +176,7 @@ describe("resolveMessageCut: back spec", () => {
     expect(r.droppedVisible).toBe(2);
   });
 
-  it("back by exactly the visible count cuts before the first message", () => {
+  it("back by exactly the raw count cuts before the first message", () => {
     const r = resolveMessageCut(convo(), { kind: "back", messages: 6 });
     expect(r.kept.map((m) => m.content)).toEqual(["sys prompt"]);
     expect(r.after).toBeNull();
@@ -189,9 +189,29 @@ describe("resolveMessageCut: back spec", () => {
   });
 });
 
+describe("resolveMessageCut: raw message cuts", () => {
+  it("bare rewind keeps the prior tool call and its results, but drops the final response", () => {
+    const messages = [
+      msg("user", "prompt"),
+      new Message({ role: "assistant", content: "", toolCalls: [call("c1")] }),
+      new Message({ role: "tool", content: "tool result", toolCallId: "c1" }),
+      msg("harness", "notice"),
+      msg("assistant", "final response"),
+    ];
+
+    const result = resolveMessageCut(messages, { kind: "back", messages: 1 });
+
+    expect(result.kept.map((m) => m.role)).toEqual(["user", "assistant", "tool"]);
+    expect(result.kept.map((m) => m.content)).toEqual(["prompt", "", "tool result"]);
+    expect(result.kept[1]!.toolCalls).toEqual([call("c1")]);
+    expect(result.after).toBe(2);
+    expect(result.droppedVisible).toBe(1);
+  });
+});
+
 describe("resolveMessageCut: stray-free boundary (owner ruling)", () => {
   // Loaded transcript: answered tool blocks, harness notices between turns,
-  // and traffic after the newest visible message. Visible: u1#1 a1#2 a2#3 u2#4 a3#5.
+  // and traffic after the newest message. Raw: u1#1 a1#2 a2#3 u2#4 a3#5.
   function strays(): Message[] {
     return [
       msg("system", "sys"),
@@ -214,7 +234,7 @@ describe("resolveMessageCut: stray-free boundary (owner ruling)", () => {
     expect(r.kept.some((m) => m.role === "harness")).toBe(false);
   });
 
-  it("a back cut ends exactly at the last kept visible message; trailing notices go", () => {
+  it("a back cut ends exactly at the last kept message; trailing notices go", () => {
     const r = resolveMessageCut(strays(), { kind: "back", messages: 3 });
     expect(r.kept.map((m) => m.content)).toEqual(["sys", "u1", "a1", "t1"]);
   });
@@ -226,7 +246,7 @@ describe("resolveMessageCut: stray-free boundary (owner ruling)", () => {
     expect(last.role).toBe("user");
   });
 
-  it("cutting before the first visible message leaves only the pre-conversation prefix", () => {
+  it("cutting before the first message leaves only the pre-conversation prefix", () => {
     const r = resolveMessageCut(strays(), { kind: "back", messages: 5 });
     expect(r.kept.map((m) => m.content)).toEqual(["sys"]);
     expect(r.after).toBeNull();
@@ -236,11 +256,11 @@ describe("resolveMessageCut: stray-free boundary (owner ruling)", () => {
 describe("resolveMessageCut: honest errors", () => {
   it("zero and past-the-end absolute targets error, naming the valid range", () => {
     expect(() => resolveMessageCut(convo(), { kind: "index", index: 0 })).toThrow(/#1-#6/);
-    expect(() => resolveMessageCut(convo(), { kind: "index", index: 7 })).toThrow(/past the newest visible message \(#6\)/);
+    expect(() => resolveMessageCut(convo(), { kind: "index", index: 7 })).toThrow(/past the newest message \(#6\)/);
   });
 
   it("an empty context has nothing to address", () => {
-    expect(() => resolveMessageCut([], { kind: "index", index: 1 })).toThrow(/no visible messages/);
+    expect(() => resolveMessageCut([], { kind: "index", index: 1 })).toThrow(/no messages/);
   });
 
   it("an entry swallowed by compaction errors instead of readdressing", () => {
@@ -253,7 +273,7 @@ describe("resolveMessageCut: honest errors", () => {
     }
     const tail = log.getAll().slice(-4);
     log.replace([msg("system", "summary"), ...tail]);
-    // Visible lineage now #7-#10; #3 is gone with the compacted history.
+    // Raw lineage now #7-#10; #3 is gone with the compacted history.
     expect(() => resolveMessageCut(log.getAll(), { kind: "index", index: 3 })).toThrow(
       /no longer in this lineage.*#7-#10/,
     );
@@ -270,7 +290,7 @@ describe("resolveMessageCut: honest errors", () => {
     log.push(msg("assistant", "a2")); // #4
     log.replace(log.getAll().slice(0, 2)); // /rewind keeps through #2
     expect(() => resolveMessageCut(log.getAll(), { kind: "index", index: 4 })).toThrow(
-      /past the newest visible message \(#2\)/,
+      /past the newest message \(#2\)/,
     );
     expect(() => resolveMessageCut(log.getAll(), { kind: "back", messages: 3 })).toThrow(
       /deepest message cut is -2/i,
@@ -280,8 +300,8 @@ describe("resolveMessageCut: honest errors", () => {
 
 describe("resolveMessageCut: an edited prompt's cut-point", () => {
   // The addressed prompt itself never survives: the resolver is handed the
-  // PREVIOUS visible message (or, for the first visible target, the whole
-  // visible count back). The edited text then reruns as the new tail.
+  // PREVIOUS message (or, for the first raw target, the whole
+  // raw count back). The edited text then reruns as the new tail.
   const convo = [
     msg("system", "sys prompt"),
     msg("user", "u1"), // #1
@@ -297,7 +317,7 @@ describe("resolveMessageCut: an edited prompt's cut-point", () => {
     expect(droppedVisible).toBe(2);
   });
 
-  it("cutting the FIRST visible prompt keeps only the pre-conversation prefix", () => {
+  it("cutting the FIRST raw prompt keeps only the pre-conversation prefix", () => {
     const { kept, after, droppedVisible } = resolveMessageCut(convo, { kind: "back", messages: 4 });
     expect(after).toBeNull();
     expect(kept.map((m) => m.content)).toEqual(["sys prompt"]);

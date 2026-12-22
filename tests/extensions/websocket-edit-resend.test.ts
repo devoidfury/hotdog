@@ -121,7 +121,7 @@ describe("editResend: the accepted path", () => {
     ]);
   });
 
-  it("cutting a later prompt keeps through the PREVIOUS visible message", async () => {
+  it("cutting a later prompt keeps through the PREVIOUS raw message", async () => {
     const { registry, calls } = stub();
     await send(frame({ clientMessageId: "cid-2", requestId: 8 }), registry);
     expect(calls.rewinds[0]!.map((m) => m.content)).toEqual([
@@ -212,7 +212,7 @@ describe("editResend: honest refusals", () => {
   });
 
   it("the resolver's MessageCutError text rides the reply verbatim", async () => {
-    // The cut boundary (the previous visible message, #1) holds an UNANSWERED
+    // The cut boundary (the previous raw message, #1) holds an UNANSWERED
     // tool call: the user gets the resolver's own sentence, not a paraphrase.
     const dangling = new Message({
       role: "assistant",

@@ -1344,8 +1344,8 @@ function makeSessionRig(opts: SessionRigOptions = {}) {
   // Mutable "current session": a swap test moves it, and every seam the
   // session layer exposes reads it live (sessionId(), getSessionInfo()).
   const current = { id: "test-session" };
-  // The current agent's context: the status row's #N counts user and assistant
-  // messages off it, so wiring tests push plain entries and echo the events.
+  // The current agent's context: the status row's #N reads the raw user/model
+  // index off it, so wiring tests push plain entries and echo the events.
   const messages: Array<Record<string, unknown>> = [];
   const agent = {
     sessionId: "test-session",
@@ -2739,7 +2739,7 @@ describe("status row: pure shape", () => {
     ).toBe("45k/200k · 4.2s · 21:47 · worked 16m 21s · $0.42");
   });
 
-  it("#N is the conversation message count: leads every row, gated on a real number", () => {
+  it("#N is the raw message index: leads every row, gated on a real number", () => {
     // Alone it is the whole row; with other segments it leads.
     expect(statusRowText({ ...base, messageIndex: 7 })).toBe("#7");
     expect(statusRowText({ ...base, messageIndex: 7, working: true, turnStartMs: 0, tickMs: 5_000 })).toBe(

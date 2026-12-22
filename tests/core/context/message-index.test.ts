@@ -1,5 +1,5 @@
-// The visible-message index: what counts, how it numbers, and what survives
-// cuts and compaction (src/core/context/message-index.ts).
+// The raw user/model message index: what counts, how it numbers, and what
+// survives cuts and compaction (src/core/context/message-index.ts).
 
 import { describe, it, expect } from "bun:test";
 import { Message } from "@core/context/message.ts";
@@ -17,8 +17,8 @@ const tool = (id: string) => new Message({ role: "tool", content: "result", tool
 const harness = (t: string) => new Message({ role: "harness", content: t });
 const tc = (id: string) => ({ id, type: "function", function: { name: "t", arguments: "{}" } });
 
-describe("isVisibleMessage: the index definition", () => {
-  it("user input and assistant responses count; tool/system/harness traffic does not", () => {
+describe("isVisibleMessage: the raw message definition", () => {
+  it("user and model messages count; tool/system/harness traffic does not", () => {
     expect(isVisibleMessage(user("hi"))).toBe(true);
     expect(isVisibleMessage(asst("done"))).toBe(true);
     expect(isVisibleMessage(tool("c1"))).toBe(false);
@@ -26,40 +26,38 @@ describe("isVisibleMessage: the index definition", () => {
     expect(isVisibleMessage(harness("notice"))).toBe(false);
   });
 
-  it("assistant messages are visible only with non-empty text", () => {
-    // A tool-call-only assistant message is tool traffic, never a response.
-    expect(isVisibleMessage(asst("", [tc("c1")]))).toBe(false);
-    expect(isVisibleMessage(asst("   "))).toBe(false);
-    // Narration shipped alongside a tool call IS visible text.
+  it("assistant messages count regardless of text or tool calls", () => {
+    expect(isVisibleMessage(asst("", [tc("c1")]))).toBe(true);
+    expect(isVisibleMessage(asst("   "))).toBe(true);
     expect(isVisibleMessage(asst("looking into it", [tc("c1")]))).toBe(true);
-    // Whitespace-only text does not become a response.
-    expect(isVisibleMessage(asst("\n \t"))).toBe(false);
+    expect(isVisibleMessage(asst("\n \t"))).toBe(true);
+    expect(isVisibleMessage(new Message({ role: "assistant", content: [] }))).toBe(true);
   });
 
-  it("content part arrays count by their rendered text", () => {
-    expect(
-      isVisibleMessage(new Message({ role: "assistant", content: [{ type: "text", text: "x" }] })),
-    ).toBe(true);
-    expect(isVisibleMessage(new Message({ role: "assistant", content: [] }))).toBe(false);
+  it("explicit provenance excludes harness messages and accepts user/model messages", () => {
+    expect(isVisibleMessage(new Message({ role: "assistant", content: "", source: "harness" }))).toBe(false);
+    expect(isVisibleMessage(new Message({ role: "user", content: "", source: "harness" }))).toBe(false);
+    expect(isVisibleMessage(new Message({ role: "assistant", content: "", source: "model" }))).toBe(true);
+    expect(isVisibleMessage(new Message({ role: "user", content: "", source: "user" }))).toBe(true);
   });
 });
 
 describe("visibleIndexSequence: numbering across a tool-heavy turn", () => {
-  it("numbers user input and responses 1-based; tool traffic never takes a number", () => {
+  it("numbers every user/model message; tool, system, and harness traffic does not count", () => {
     const log = new MessageLog([new Message({ role: "system", content: "sys" })]);
     log.push(user("q1")); //            #1
-    log.push(asst("", [tc("c1")])); //  invisible: tool-call carrier
-    log.push(tool("c1")); //            invisible
-    log.push(asst("reading next", [tc("c2")])); // #2 (narration + call)
-    log.push(tool("c2")); //            invisible
-    log.push(harness("notice")); //     invisible
-    log.push(asst("final answer")); //  #3
-    log.push(user("q2")); //            #4
+    log.push(asst("", [tc("c1")])); //  #2 (tool-call-only model message)
+    log.push(tool("c1")); //            not counted
+    log.push(asst("reading next", [tc("c2")])); // #3
+    log.push(tool("c2")); //            not counted
+    log.push(harness("notice")); //     not counted
+    log.push(asst("final answer")); //  #4
+    log.push(user("q2")); //            #5
 
     const seq = visibleIndexSequence(log.getAll());
-    expect(seq.map((e) => e.index)).toEqual([1, 2, 3, 4]);
-    expect(seq.map((e) => e.position)).toEqual([1, 4, 7, 8]);
-    expect(latestVisibleIndex(log.getAll())).toBe(4);
+    expect(seq.map((e) => e.index)).toEqual([1, 2, 3, 4, 5]);
+    expect(seq.map((e) => e.position)).toEqual([1, 2, 4, 7, 8]);
+    expect(latestVisibleIndex(log.getAll())).toBe(5);
   });
 });
 
@@ -158,7 +156,7 @@ describe("positional fallback (arrays no MessageLog tracked)", () => {
     expect(latestVisibleIndex(plain)).toBe(2);
   });
 
-  it("empty or invisible-only contexts have no latest index", () => {
+  it("empty or non-message-only contexts have no latest index", () => {
     expect(latestVisibleIndex([])).toBeNull();
     expect(latestVisibleIndex([tool("c1"), harness("n")] as never)).toBeNull();
   });

@@ -105,7 +105,7 @@ describe("handleQuit / handleHelp", () => {
       expect(result.content).toContain(`/${name}`);
     }
     expect(result.content).toContain("Show token usage");
-    expect(result.content).toContain("visible messages back");
+    expect(result.content).toContain("messages back");
   });
 });
 
@@ -537,16 +537,37 @@ describe("handleUndo / handleRewind", () => {
     const keptExplicit = exp.rewindContext.mock.calls[0]![0];
 
     expect(bare).toEqual(explicit);
-    expect(bare.content).toBe("Rewound 1 visible message (now at #3).");
+    expect(bare.content).toBe("Rewound 1 message (now at #3).");
     expect(keptBare.map((m) => m.content)).toEqual(keptExplicit.map((m) => m.content));
     expect(keptBare.map((m) => m.content)).toEqual(["u1", "a1", "u2"]);
   });
 
-  it("/rewind N cuts to absolute visible message #N (bare N carries the index)", async () => {
+  it("bare /rewind keeps a prior raw tool call and its results", async () => {
+    const messages = [
+      { role: "user", content: "prompt" },
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [{ id: "c1", type: "function", function: { name: "bash", arguments: "{}" } }],
+      },
+      { role: "tool", content: "tool result", toolCallId: "c1" },
+      { role: "assistant", content: "final response" },
+    ];
+    const rewindContext = mock(async (_kept: Array<Record<string, unknown>>) => {});
+    const agent = makeMockAgent({ getMessages: () => messages, rewindContext }) as never;
+
+    const result = await handleRewind(agent, null);
+
+    expect(result.content).toBe("Rewound 1 message (now at #2).");
+    expect(rewindContext.mock.calls[0]![0].map((m) => m.role)).toEqual(["user", "assistant", "tool"]);
+    expect(rewindContext.mock.calls[0]![0].map((m) => m.content)).toEqual(["prompt", "", "tool result"]);
+  });
+
+  it("/rewind N cuts to absolute message #N (bare N carries the index)", async () => {
     const { agent, rewindContext } = makeRewindAgent();
     const result = await handleRewind(agent, "2");
     expect(rewindContext.mock.calls[0]![0].map((m) => m.content)).toEqual(["u1", "a1"]);
-    expect(result.content).toContain("Rewound to message #2 (dropped 2 visible messages)");
+    expect(result.content).toContain("Rewound to message #2 (dropped 2 messages)");
   });
 
   it("/rewind #N is sugar for /rewind N: byte-identical envelope and kept context", async () => {
@@ -560,11 +581,11 @@ describe("handleUndo / handleRewind", () => {
 
   it("bare-N keeps the former index-N wording byte-for-byte (the index moved into bare N)", async () => {
     const { agent } = makeRewindAgent();
-    expect((await handleRewind(agent, "1")).content).toBe("Rewound to message #1 (dropped 3 visible messages).");
-    expect((await handleRewind(agent, "2")).content).toBe("Rewound to message #2 (dropped 2 visible messages).");
+    expect((await handleRewind(agent, "1")).content).toBe("Rewound to message #1 (dropped 3 messages).");
+    expect((await handleRewind(agent, "2")).content).toBe("Rewound to message #2 (dropped 2 messages).");
   });
 
-  it("N at the newest visible message is an honest no-op", async () => {
+  it("N at the newest message is an honest no-op", async () => {
     const { agent, rewindContext } = makeRewindAgent();
     const result = await handleRewind(agent, "4");
     expect(rewindContext).not.toHaveBeenCalled();
@@ -611,21 +632,21 @@ describe("handleUndo / handleRewind", () => {
     expect(rewindContext).not.toHaveBeenCalled();
   });
 
-  // ── Message-index cuts: the visible index, not turns ──
+  // ── Message-index cuts: the raw index, not turns ──
 
-  it("/rewind -N cuts N visible messages (messages, not turns)", async () => {
+  it("/rewind -N cuts N messages (messages, not turns)", async () => {
     const { agent, rewindContext } = makeRewindAgent();
     const result = await handleRewind(agent, "-1");
     expect(rewindContext).toHaveBeenCalledTimes(1);
     expect(rewindContext.mock.calls[0]![0].map((m) => m.content)).toEqual(["u1", "a1", "u2"]);
-    expect(result.content).toContain("Rewound 1 visible message (now at #3)");
+    expect(result.content).toContain("Rewound 1 message (now at #3)");
   });
 });
 
 // ── Stray-free cut (owner ruling): nothing trails the kept boundary ────────
 // A transcript loaded with everything that can dangle: answered tool blocks,
 // harness notices between turns, and traffic after the newest message.
-// Visible: u1#1 a1#2 a2#3 u2#4 a3#5.
+// Raw: u1#1 a1#2 a2#3 u2#4 a3#5.
 
 function strayConvo() {
   const call = (id: string) => ({ id, type: "function", function: { name: "t", arguments: "{}" } });
@@ -673,7 +694,7 @@ describe("stray-free cut: kept ends at the documented boundary", () => {
     expect(keptContents(rewindContext)).toEqual(["sys", "u1", "a1", "t1"]);
   });
 
-  it("bare /rewind keeps the context ending exactly at the last visible message", async () => {
+  it("bare /rewind keeps the context ending exactly at the last message", async () => {
     const { agent, rewindContext } = makeStrayAgent();
     await handleRewind(agent, null);
     const kept = rewindContext.mock.calls[0]![0] as Array<{ role: string; content: string }>;
@@ -732,7 +753,7 @@ describe("handleFork", () => {
     expect(result.error).toContain("not available");
   });
 
-  it("parses a leading index plus prompt (bare N = visible message #N)", async () => {
+  it("parses a leading index plus prompt (bare N = message #N)", async () => {
     const forkSession = mock(async () => ({ sessionId: "new-session", branchAfter: 2 }));
     const result = await handleFork(makeForkAgent(forkSession), "2   try this thing");
     expect(forkSession).toHaveBeenCalledWith({ cut: { kind: "index", index: 2 } });
@@ -782,11 +803,11 @@ describe("handleFork", () => {
     expect(r2.content).not.toContain("Prompt sent");
   });
 
-  it("a back cut that drops every visible message reports it honestly", async () => {
+  it("a back cut that drops every message reports it honestly", async () => {
     const forkSession = mock(async () => ({ sessionId: "new-session", branchAfter: null }));
     const result = await handleFork(makeForkAgent(forkSession), "-9");
     expect(forkSession).toHaveBeenCalledWith({ cut: { kind: "back", messages: 9 } });
-    expect(result.content).toContain("every visible message dropped");
+    expect(result.content).toContain("every message dropped");
   });
 
   it("surfaces fork failures as command errors", async () => {
@@ -835,7 +856,7 @@ describe("CORE_COMMAND_HANDLERS registration", () => {
 });
 
 describe("parseForkArg", () => {
-  it("splits a leading index from the prompt (bare N = visible message #N)", () => {
+  it("splits a leading index from the prompt (bare N = message #N)", () => {
     expect(parseForkArg("2 try this")).toEqual({ cut: { kind: "index", index: 2 }, prompt: "try this" });
   });
 

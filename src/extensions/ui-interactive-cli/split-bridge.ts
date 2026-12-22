@@ -319,12 +319,11 @@ export interface EditorInputHandlers {
 const NO_ANSWER_MARK = "(no answer)";
 
 /**
- * Status-line state: the current context's user + assistant message count
- * (`#N`), activity words, plus the footer-style segments the webui footer
- * carries under each assistant message (last-response clock, ctx used/total,
- * the producing call's wall time, the worked-for turn total, cost).
- * `messageIndex` is deliberately independent of the visible-message
- * ordinals used by /rewind and /fork. Every segment rides only on real
+ * Status-line state: the raw user/model message index (`#N`), activity
+ * words, plus the footer-style segments the webui footer carries under each
+ * assistant message (last-response clock, ctx used/total, the producing
+ * call's wall time, the worked-for turn total, cost). `messageIndex` is the
+ * same raw-message ordinal used by /rewind and /fork. Every segment rides only on real
  * attestation: `cost` is a preformatted USD string that exists only
  * when `modelPricing` is configured; ctx/call come from the in-process
  * TOKEN_USAGE frames (totalTokens/contextWindow/durationMs -- the same pair
@@ -337,7 +336,7 @@ const NO_ANSWER_MARK = "(no answer)";
  * start, the bridge's 1s tick advances `tickMs` for the live elapsed timer.
  */
 export interface FrameStatus {
-  /** Current context's user + assistant message count (#N); null when zero. */
+  /** Newest raw user/model message's index (#N); null when none exists. */
   messageIndex?: number | null;
   working: boolean;
   laneWait: boolean;
@@ -406,7 +405,7 @@ export function formatStatusElapsed(ms: number): string {
  * no activity: the frame is just the editor then). Segments render
  * independently and every one is gated on its attestation -- no usage frame
  * means no ctx segment, no closing working edge means no clock or worked-for,
- * an unmeasured call renders no call time. The count leads, followed by
+ * an unmeasured call renders no call time. The raw index leads, followed by
  * context, call time, state/elapsed, idle clock, worked total, and cost.
  * Lane-wait beats working; the footer mirror (clock, worked-for) renders idle
  * only, so a working row never shows the PREVIOUS turn's finish time or total

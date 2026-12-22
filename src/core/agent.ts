@@ -150,7 +150,7 @@ export interface OutputSink {
  */
 export interface ForkSessionResult {
   sessionId: string;
-  /** Message-index cuts only: visible number (#N) of the last message copied into the branch; null for head cuts and when no visible message was kept. */
+  /** Message-index cuts only: raw number (#N) of the last message copied into the branch; null for head cuts and when no raw message was kept. */
   branchAfter: number | null;
 }
 

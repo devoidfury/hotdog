@@ -446,7 +446,7 @@ describe('SessionManager.forkSession', () => {
     return { sm, src };
   }
 
-  it('branches a new session after visible message #N (bare N) and switches to it', async () => {
+  it('branches a new session after raw message #N (bare N) and switches to it', async () => {
     const { sm, src } = await createSourceSession();
 
     const { sessionId: newId } = await sm.forkSession('fork-src', { cut: { kind: 'index', index: 2 } });
@@ -473,7 +473,7 @@ describe('SessionManager.forkSession', () => {
     const { sm } = await createSourceSession();
     const { sessionId: newId, branchAfter } = await sm.forkSession('fork-src', { cut: { kind: 'back', messages: 4 } });
     const forked = sm.getAgentBySessionId(newId)!;
-    // All four visible messages dropped: nothing is kept, branchAfter is honest.
+    // All four raw messages dropped: nothing is kept, branchAfter is honest.
     expect(forked.getMessages()).toHaveLength(0);
     expect(branchAfter).toBeNull();
   });
@@ -481,13 +481,13 @@ describe('SessionManager.forkSession', () => {
   it('a forked branch ends at the cut boundary with no stray entries trailing', async () => {
     const { sm } = await createSourceSession();
     const src = sm.getAgent()!;
-    // Dangling traffic after the newest visible message of the source.
+    // Dangling traffic after the newest raw message of the source.
     src.addMessage(new Message({ role: 'harness', content: 'trailing notice' }));
     src.addMessage(new Message({ role: 'tool', content: 'orphan', toolCallId: 'gone' }));
 
     const { sessionId: newId } = await sm.forkSession('fork-src', { cut: { kind: 'index', index: 4 } });
     const forked = sm.getAgentBySessionId(newId)!;
-    // Kept ends exactly at the addressed message (a2, the newest visible
+    // Kept ends exactly at the addressed message (a2, the newest raw
     // one); the harness notice and the orphan tool result trail the cut and
     // are not seeded into the branch.
     expect(forked.getMessages().map((m) => m.content)).toEqual(['u1', 'a1', 'u2', 'a2']);
@@ -530,7 +530,7 @@ describe('SessionManager.forkSession', () => {
     const first = sm.getAgentBySessionId(firstId)!;
     expect(first.getMessages().map((m) => m.content)).toEqual(['u1', 'a1']);
 
-    // Fork the fork: back past its only visible turn removes everything.
+    // Fork the fork: back past its only raw message removes everything.
     const { sessionId: secondId } = await first.forkSession!({ cut: { kind: 'back', messages: 2 } });
     expect(sm.getAgentBySessionId(secondId)!.getMessages()).toHaveLength(0);
   });

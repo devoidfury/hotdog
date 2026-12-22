@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **interactive CLI**: the status row now counts user and assistant messages on every context append, and orders its segments as count, context, call time, activity/elapsed, idle clock, worked time, cost. `/rewind` and `/fork` retain their separate visible-message numbering.
+- **interactive CLI**: the status row, `/rewind`, and `/fork` now share the raw user/model message index. Every raw user/model message counts, including tool-call-only assistant messages; harness, tool, and system traffic does not. A bare `/rewind` drops the final raw message while preserving the preceding tool call and its results. Status segments are ordered as index, context, call time, activity/elapsed, idle clock, worked time, cost.
 
 - **extensions**
   - removed `background-terminals` (`run_terminal` / `terminal_output` / `stop_terminal`), this one had poor performance, often confusing the models with another exec tool to pick from, with poorer sandboxing than the others. The backgrounding functionality will be reworked into other tools.

@@ -1,5 +1,5 @@
-// The transient-line arbitrator: ONE layer that owns "what is on the last
-// line right now" for the interactive CLI's frame chrome.
+// The transient-line arbitrator: ONE layer that owns "what is on the
+// transient line right now" for the interactive CLI's frame chrome.
 //
 // The frame's transients (the status row's activity words, the queue chip,
 // any future hint or spinner) used to repaint ad hoc from their own setters,

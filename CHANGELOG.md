@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **interactive CLI**: the status row now counts user and assistant messages on every context append, and orders its segments as count, context, call time, activity/elapsed, idle clock, worked time, cost. `/rewind` and `/fork` retain their separate visible-message numbering.
+
 - **extensions**
   - removed `background-terminals` (`run_terminal` / `terminal_output` / `stop_terminal`), this one had poor performance, often confusing the models with another exec tool to pick from, with poorer sandboxing than the others. The backgrounding functionality will be reworked into other tools.
   - **cron**: new opt-in `@experimental` extension for scheduling prompts through the CLI, `/cron`, or the webui Cron panel. Tasks run as worker sessions using your chosen profile or a copy of `task-default`; results stay in the worker log with a `lastRun` summary. Scheduling, deleting, and renaming require approval. See the [config reference](docs/config-reference.md) for one-shot tasks, catch-up behavior, and security details.

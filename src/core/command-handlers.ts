@@ -278,7 +278,7 @@ const REWIND_USAGE = "Usage: /rewind [-N | N]";
  * the turns unit lives only in /undo:
  *   /rewind        cut ONE visible message back -- exactly /rewind -1
  *   /rewind N      cut to absolute visible message #N (keep through #N)
- *   /rewind -N     drop the last N visible messages (the status row's #N)
+ *   /rewind -N     drop the last N visible messages
  * The bare form runs through the same -1 spec and resolver, so its result
  * envelope is identical to an explicit /rewind -1. The legacy "index N"
  * keyword is retired: "/rewind index 2" is an invalid argument, not an alias.

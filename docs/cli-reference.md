@@ -170,7 +170,7 @@ instead of silently accepting a payload the schema would reject.
 /undo              Undo the last turn (turn-based: user message + everything after it)
 /rewind [N]        Cut to absolute visible message #N (keep #N, drop everything
                    after); bare /rewind cuts exactly one back, same as /rewind -1
-/rewind -N         Cut N visible MESSAGES back (the status row's #N numbering)
+/rewind -N         Cut N visible MESSAGES back
 /fork [-N | N] [prompt]
                    Branch a new session: N branches after visible
                    message #N, -N messages back, omitted = fork the head;
@@ -261,8 +261,8 @@ session list instead.
 
 Rename and delete are not part of the picker; they stay in the webui.
 
-The visible-message index (the status row's `#N`)
--------------------------------------------------
+The visible-message index (used by `/rewind` and `/fork`)
+---------------------------------------------------------
 
 `#N` numbers every message you see as conversation: USER_INPUT (your prompts,
 including steering) and ASSISTANT_RESPONSE (assistant messages with text).
@@ -288,7 +288,7 @@ turn trim alike. Example transcript:
 #2  assistant: reading it now, one call left    (narration + tool call)
               [call: edit_file] [result]
 #3  assistant: fixed -- the assertion was inverted
-#4  you:      thanks, run the suite            <- status row reads #4
+#4  you:      thanks, run the suite            <- status row count reads #4
 ```
 
 `/rewind 2` (or `/fork 2 [prompt]`) keeps through #2 (and its tool
@@ -296,7 +296,7 @@ results), dropping #3 and #4; `/rewind -1` (or `/fork -1`) drops the last
 visible message and everything trailing it; bare `/rewind` cuts exactly
 one message back -- the same cut and the same report as `/rewind -1`;
 `/fork` alone branches the head. The absolute form also accepts a leading
-hash, so `/fork #5` means `/fork 5` (sugar for the status row's `#N`).
+hash, so `/fork #5` means `/fork 5` (sugar for the visible-message `#N`).
 Bare `N` addresses a visible index,
 `-N` goes back N messages, and both commands resolve the number through
 the same resolver, so one number means one boundary everywhere. The
@@ -370,22 +370,20 @@ stdin+stdout, TERM not `dumb`):
   ever invented). The row paints as a full-width bar (palette `status_bar`:
   cyan ground on dark/light, inverse on monochrome) so it reads as chrome,
   not transcript content.
-  It leads with the visible-message index (`#N`, the newest
-  message's number in the USER_INPUT + ASSISTANT_RESPONSE counting described
-  above -- owner ruling: the row's number counts those messages, and it is
-  the number `/rewind N` / `/rewind -N` / `/fork N` / `/fork -N`
-  address). During a turn it reads `#4 · working · 00:12` -- the elapsed
-  timer ticks once per second -- or `#4 · waiting for lane · 00:03` while
-  the provider lane is full; mid-call usage frames add the context gauge and
-  the producing call's wall time (`#4 · working · 00:12 · 45k/200k · 4.2s`).
-  At idle it mirrors the footer: the last response's local clock (24-hour),
-  the ctx gauge, the last call's time, and the turn's worked total, e.g.
-  `#4 · 21:47 · 45k/200k · 4.2s · worked 1m 03s`. On stop/interrupt the
-  closing row shows the honest worked time to stop. The cost suffix
-  (`· $0.0021`) appears only when the `modelPricing` config key exists for
-  the session model. With no attestation yet (before the first message) the
-  row is hidden. The old TURN counter stays dropped (owner ruling); this
-  `#N` counts messages, not turns.
+  It leads with the current context's user + assistant message count (`#N`),
+  including tool-call-only assistant messages. This count is separate from
+  the visible-message index used by `/rewind` and `/fork`. During a turn it
+  reads `#4 · working · 00:12` -- the elapsed timer ticks once per second --
+  or `#4 · waiting for lane · 00:03` while the provider lane is full. Mid-call
+  usage frames put the context gauge and producing call's wall time before
+  the state (`#4 · 45k/200k · 4.2s · working · 00:12`). At idle the order is
+  count, ctx gauge, last call's time, local clock (24-hour), worked total,
+  then cost, e.g. `#4 · 45k/200k · 4.2s · 21:47 · worked 1m 03s`. On
+  stop/interrupt the closing row shows the honest worked time to stop. The
+  cost suffix (`· $0.0021`) appears only when the `modelPricing` config key
+  exists for the session model. With no attestation yet (before the first
+  message) the row is hidden. The old TURN counter stays dropped; this `#N`
+  counts messages, not turns.
 - **Streaming text shows above the input.** Output lines commit into the
   native scrollback as each line completes, exactly as before -- committed
   rows stay there and scroll naturally. The one in-progress (unterminated)

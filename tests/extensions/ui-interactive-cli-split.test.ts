@@ -1344,8 +1344,8 @@ function makeSessionRig(opts: SessionRigOptions = {}) {
   // Mutable "current session": a swap test moves it, and every seam the
   // session layer exposes reads it live (sessionId(), getSessionInfo()).
   const current = { id: "test-session" };
-  // The current agent's context: the status row's #N reads the visible index
-  // off it, so wiring tests push plain entries and echo the events.
+  // The current agent's context: the status row's #N counts user and assistant
+  // messages off it, so wiring tests push plain entries and echo the events.
   const messages: Array<Record<string, unknown>> = [];
   const agent = {
     sessionId: "test-session",
@@ -2725,7 +2725,7 @@ describe("status row: pure shape", () => {
     expect(statusRowText({ ...base, laneWait: true })).toBe("waiting for lane");
   });
 
-  it("idle mirrors the webui footer: clock · ctx · call · worked · cost", () => {
+  it("idle order: ctx · call · clock · worked · cost", () => {
     expect(
       statusRowText({
         ...base,
@@ -2736,10 +2736,10 @@ describe("status row: pure shape", () => {
         workedMs: 981_000,
         cost: "$0.42",
       }),
-    ).toBe("21:47 · 45k/200k · 4.2s · worked 16m 21s · $0.42");
+    ).toBe("45k/200k · 4.2s · 21:47 · worked 16m 21s · $0.42");
   });
 
-  it("#N is the visible-message index: leads every row, gated on a real number", () => {
+  it("#N is the conversation message count: leads every row, gated on a real number", () => {
     // Alone it is the whole row; with other segments it leads.
     expect(statusRowText({ ...base, messageIndex: 7 })).toBe("#7");
     expect(statusRowText({ ...base, messageIndex: 7, working: true, turnStartMs: 0, tickMs: 5_000 })).toBe(
@@ -2755,7 +2755,7 @@ describe("status row: pure shape", () => {
         callMs: 4_200,
         workedMs: 981_000,
       }),
-    ).toBe("#12 · 21:47 · 45k/200k · 4.2s · worked 16m 21s");
+    ).toBe("#12 · 45k/200k · 4.2s · 21:47 · worked 16m 21s");
     // No attested message yet (null) and non-positive/garbage numbers render
     // nothing -- the row never invents a #0.
     expect(statusRowText({ ...base, messageIndex: null, cost: "$0.10" })).toBe("$0.10");
@@ -2943,7 +2943,7 @@ describe("session frame: status line follows the event sequence", () => {
     await rig.done;
     rig.emitEvent({ type: OUTPUT_EVENT.SESSION_STATE, key: "working", value: true });
     rig.emitEvent(usage);
-    expect(rig.screenRows().filter((r) => r.includes("·"))).toEqual(["working · 00:00 · 1k/200k"]);
+    expect(rig.screenRows().filter((r) => r.includes("·"))).toEqual(["1k/200k · working · 00:00"]);
 
     // With modelPricing for the session model, the row carries the USD total.
     const priced = makeSessionRig({
@@ -2952,7 +2952,7 @@ describe("session frame: status line follows the event sequence", () => {
     await priced.done;
     priced.emitEvent({ type: OUTPUT_EVENT.SESSION_STATE, key: "working", value: true });
     priced.emitEvent(usage);
-    expect(priced.screenRows().filter((r) => r.includes("·"))).toEqual(["working · 00:00 · 1k/200k · $20.00"]);
+    expect(priced.screenRows().filter((r) => r.includes("·"))).toEqual(["1k/200k · working · 00:00 · $20.00"]);
   });
 
   it("QUEUE_UPDATE shows the chip and pending:0 removes it", async () => {
@@ -2998,28 +2998,28 @@ describe("status row: live tick + footer segments (in-process wiring)", () => {
 
     // Mid-call usage frame: ctx pair + producing call's wall time join the row.
     rig.emitEvent(usageFrame());
-    expect(status()).toEqual(["working · 00:00 · 45k/200k · 4.2s"]);
+    expect(status()).toEqual(["45k/200k · 4.2s · working · 00:00"]);
 
     // A later frame replaces the values; an UNATTESTED field patches nothing
     // (no durationMs -> the last honest call time stays, never a guess).
     rig.emitEvent(usageFrame({ totalTokens: 47_000, durationMs: undefined }));
-    expect(status()).toEqual(["working · 00:00 · 47k/200k · 4.2s"]);
+    expect(status()).toEqual(["47k/200k · 4.2s · working · 00:00"]);
 
     // A frame with no usable used-number refreshes the gauge with nothing.
     rig.emitEvent(usageFrame({ totalTokens: 0, contextWindow: 0, durationMs: undefined }));
-    expect(status()).toEqual(["working · 00:00 · 47k/200k · 4.2s"]);
+    expect(status()).toEqual(["47k/200k · 4.2s · working · 00:00"]);
 
     // A real minute of work passes on the fake clock (the tick rides it).
     rig.clock.advance(65_000);
-    expect(status()).toEqual(["working · 01:05 · 47k/200k · 4.2s"]);
+    expect(status()).toEqual(["47k/200k · 4.2s · working · 01:05"]);
 
-    // The closing edge (bus working:false) settles the footer mirror: clock,
-    // ctx, call, and the worked total of the OBSERVED span. (Clock face via
+    // The closing edge (bus working:false) settles the footer mirror: ctx,
+    // call, clock, and the worked total of the OBSERVED span. (Clock face via
     // regex: the fake stamp is a small epoch ms; the TURN_END test above
     // pins the stamp itself against formatStatusClock.)
     rig.emitEvent({ type: OUTPUT_EVENT.SESSION_STATE, key: "working", value: false });
     expect(status().length).toBe(1);
-    expect(status()[0]).toMatch(/^\d\d:\d\d · 47k\/200k · 4\.2s · worked 1m 05s$/);
+    expect(status()[0]).toMatch(/^47k\/200k · 4\.2s · \d\d:\d\d · worked 1m 05s$/);
   });
 
   it("stop/interrupt with no TURN_END: the final row shows the honest span to stop", async () => {
@@ -3051,24 +3051,24 @@ describe("status row: live tick + footer segments (in-process wiring)", () => {
 
     rig.emitEvent({ type: OUTPUT_EVENT.SESSION_STATE, key: "working", value: true });
     rig.emitEvent(usageFrame());
-    expect(status()).toEqual(["working · 00:00 · 45k/200k · 4.2s"]);
+    expect(status()).toEqual(["45k/200k · 4.2s · working · 00:00"]);
     rig.emitEvent({ type: OUTPUT_EVENT.SESSION_STATE, key: "working", value: false });
     const settled = status();
     expect(settled.length).toBe(1);
-    expect(settled[0]).toMatch(/ · 45k\/200k · 4\.2s · worked 0s$/);
+    expect(settled[0]).toMatch(/^45k\/200k · 4\.2s · \d\d:\d\d · worked 0s$/);
 
     // Next turn opens clean: no stale ctx/call from the previous turn.
     rig.emitEvent({ type: OUTPUT_EVENT.SESSION_STATE, key: "working", value: true });
     expect(status()).toEqual(["working · 00:00"]);
   });
 
-  it("#N leads the row: input echo, response commit, and rewind move it", async () => {
+  it("#N leads the row: sent messages and rewind move it", async () => {
     const hooks = new HookSystem();
     const rig = makeSessionRig({ hooks });
     await rig.done;
     const hashRows = () => rig.screenRows().filter((r) => r.includes("#"));
 
-    // No visible message yet: no number, never an invented #0.
+    // No sent message yet: no number, never an invented #0.
     expect(hashRows()).toEqual([]);
 
     rig.emitEvent({ type: OUTPUT_EVENT.SESSION_STATE, key: "working", value: true });
@@ -3076,12 +3076,12 @@ describe("status row: live tick + footer segments (in-process wiring)", () => {
     rig.emitEvent({ type: OUTPUT_EVENT.USER_MESSAGE, content: "q1" });
     expect(hashRows()).toEqual(["#1 · working · 00:00"]);
 
-    // A committed response is visible too; tool frames never move the number.
+    // A committed assistant message also moves the count; tool results do not.
     rig.messages.push({ role: "assistant", content: "a1" });
     rig.emitEvent({ type: OUTPUT_EVENT.ASSISTANT_MESSAGE, content: "a1" });
     expect(hashRows()).toEqual(["#2 · working · 00:00"]);
 
-    // The turn settles; the number survives idle as the lineage's newest.
+    // The turn settles; the count survives idle.
     await hooks.notifyHooks(HOOKS.TURN_END, { stopped: true } as never);
     rig.emitEvent({ type: OUTPUT_EVENT.SESSION_STATE, key: "working", value: false });
     const idle = hashRows();
@@ -3089,11 +3089,31 @@ describe("status row: live tick + footer segments (in-process wiring)", () => {
     expect(idle[0]).toMatch(/^#2 · \d\d:\d\d/);
 
     // A rewind fires CONTEXT_REWOUND: the row re-reads the context, and an
-    // emptied lineage honestly shows no number at all.
+    // empty context honestly shows no number at all.
     rig.messages.length = 0;
     await hooks.notifyHooks(HOOKS.CONTEXT_REWOUND, { agent: rig.agent } as never);
     rig.settle();
     expect(hashRows()).toEqual([]);
+  });
+
+  it("context message hooks update #N without assistant output events", async () => {
+    const hooks = new HookSystem();
+    const rig = makeSessionRig({ hooks });
+    await rig.done;
+    const add = async (message: Record<string, unknown>): Promise<void> => {
+      rig.messages.push(message);
+      await hooks.notifyHooks(HOOKS.CONTEXT_MESSAGE, { message, agent: rig.agent } as never);
+      rig.settle();
+    };
+    const hasNumber = (n: number): boolean => rig.screenRows().some((r) => r.includes(`#${n}`));
+
+    await add({ role: "user", content: "q1" });
+    expect(hasNumber(1)).toBe(true);
+    await add({ role: "assistant", content: "", toolCalls: [] });
+    expect(hasNumber(2)).toBe(true);
+    await add({ role: "tool", content: "result", toolCallId: "c1" });
+    expect(hasNumber(2)).toBe(true);
+    expect(hasNumber(3)).toBe(false);
   });
 
   it("tick arms once per working edge, ticks the elapsed second-by-second, stops on the close", async () => {
@@ -3451,7 +3471,7 @@ describe("session frame: the chrome follows a session swap", () => {
     // The boot session attests a turn: working, the ctx pair, a priced cost.
     rig.emitEvent({ type: OUTPUT_EVENT.SESSION_STATE, key: "working", value: true });
     rig.emitEvent(usageFrame);
-    expect(status()).toEqual(["working · 00:00 · 45k/200k · 4.2s · $20.00"]);
+    expect(status()).toEqual(["45k/200k · 4.2s · working · 00:00 · $20.00"]);
 
     // The swap: the manager's current id moves, then SESSION_SWAP fires.
     rig.current.id = "swapped-in";
@@ -3468,7 +3488,7 @@ describe("session frame: the chrome follows a session swap", () => {
     rig.emitTo("swapped-in", { type: OUTPUT_EVENT.SESSION_STATE, key: "working", value: true });
     expect(status()).toEqual(["working · 00:00"]);
     rig.emitTo("swapped-in", usageFrame);
-    expect(status()).toEqual(["working · 00:00 · 45k/200k · 4.2s · $20.00"]);
+    expect(status()).toEqual(["45k/200k · 4.2s · working · 00:00 · $20.00"]);
   });
 });
 
@@ -3565,5 +3585,16 @@ describe("transient arbitrator (one line, most recent wins)", () => {
     expect(transients()).toEqual(["↑ queued: make it purple"]);
     rig.emitEvent({ type: OUTPUT_EVENT.QUEUE_UPDATE, pending: 0, preview: "" });
     expect(transients()).toEqual(["working · 00:00"]);
+  });
+
+  it("the status row paints immediately above the input line", async () => {
+    const rig = makeSessionRig();
+    await rig.done;
+    rig.emitEvent({ type: OUTPUT_EVENT.SESSION_STATE, key: "working", value: true });
+    const rows = rig.screenRows();
+    const statusIdx = rows.findIndex((r) => r.includes("working · 00:00"));
+    const promptIdx = rows.findIndex((r) => r === "(test-model)>");
+    expect(statusIdx).toBeGreaterThanOrEqual(0);
+    expect(promptIdx).toBe(statusIdx + 1);
   });
 });

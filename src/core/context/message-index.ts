@@ -1,5 +1,6 @@
-// The visible-message index: the #N number on the interactive status row,
-// and what /rewind and /fork address when they cut by message number.
+// The visible-message index used by /rewind and /fork when they cut by
+// message number. The interactive status row has a separate conversation
+// message count; these ordinals are not its #N.
 //
 // A message is VISIBLE when it is user input (role "user") or an assistant
 // response (role "assistant" with non-empty text). Excluded: tool results

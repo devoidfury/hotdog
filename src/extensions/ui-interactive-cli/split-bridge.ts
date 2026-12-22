@@ -319,15 +319,13 @@ export interface EditorInputHandlers {
 const NO_ANSWER_MARK = "(no answer)";
 
 /**
- * Status-line state: the visible-message index (`#N`, the newest message's
- * number in the owner's USER_INPUT + ASSISTANT_RESPONSE counting -- see
- * @core/context/message-index.ts, the number /rewind N and /fork N address
- * address), the activity words, plus the footer-style segments the webui
- * footer carries under each assistant message (last-response clock, ctx
- * used/total, the producing call's wall time, the worked-for turn total,
- * cost). The old TURN counter stays dropped; `messageIndex` returns as the
- * row's number counting all user-input + assistant-response messages. Every segment rides only on
- * real attestation: `cost` is a preformatted USD string that exists only
+ * Status-line state: the current context's user + assistant message count
+ * (`#N`), activity words, plus the footer-style segments the webui footer
+ * carries under each assistant message (last-response clock, ctx used/total,
+ * the producing call's wall time, the worked-for turn total, cost).
+ * `messageIndex` is deliberately independent of the visible-message
+ * ordinals used by /rewind and /fork. Every segment rides only on real
+ * attestation: `cost` is a preformatted USD string that exists only
  * when `modelPricing` is configured; ctx/call come from the in-process
  * TOKEN_USAGE frames (totalTokens/contextWindow/durationMs -- the same pair
  * the sidebar gauge caches, see @extensions/websocket/session-registry.ts
@@ -339,7 +337,7 @@ const NO_ANSWER_MARK = "(no answer)";
  * start, the bridge's 1s tick advances `tickMs` for the live elapsed timer.
  */
 export interface FrameStatus {
-  /** Latest visible message's index (#N); null until the lineage has one. */
+  /** Current context's user + assistant message count (#N); null when zero. */
   messageIndex?: number | null;
   working: boolean;
   laneWait: boolean;
@@ -408,18 +406,28 @@ export function formatStatusElapsed(ms: number): string {
  * no activity: the frame is just the editor then). Segments render
  * independently and every one is gated on its attestation -- no usage frame
  * means no ctx segment, no closing working edge means no clock or worked-for,
- * an unmeasured call renders no call time. The visible-message number leads
- * (the lineage's newest #N, once there is one); the state word follows
- * (lane-wait beats working -- waiting for a provider lane IS the current
- * activity) and carries the live elapsed timer while a turn is in flight; the
- * footer mirror (clock, worked-for) renders idle only, so a working row never
- * shows the PREVIOUS turn's finish time or total as if they were current.
- * Cost keeps the tail (modelPricing-gated upstream).
+ * an unmeasured call renders no call time. The count leads, followed by
+ * context, call time, state/elapsed, idle clock, worked total, and cost.
+ * Lane-wait beats working; the footer mirror (clock, worked-for) renders idle
+ * only, so a working row never shows the PREVIOUS turn's finish time or total
+ * as if they were current. Cost keeps the tail (modelPricing-gated upstream).
  */
 export function statusRowText(s: FrameStatus): string | null {
   const parts: string[] = [];
   if (typeof s.messageIndex === "number" && Number.isFinite(s.messageIndex) && s.messageIndex >= 1) {
     parts.push(`#${Math.trunc(s.messageIndex)}`);
+  }
+  if (typeof s.ctxUsed === "number" && Number.isFinite(s.ctxUsed) && s.ctxUsed > 0) {
+    const total = s.ctxTotal;
+    parts.push(
+      formatStatusTokens(s.ctxUsed) +
+        (typeof total === "number" && Number.isFinite(total) && total > 0
+          ? "/" + formatStatusTokens(total)
+          : ""),
+    );
+  }
+  if (typeof s.callMs === "number" && Number.isFinite(s.callMs) && s.callMs >= 0) {
+    parts.push(formatStatusCall(s.callMs));
   }
   const state = s.laneWait ? "waiting for lane" : s.working ? "working" : null;
   if (state) {
@@ -433,18 +441,6 @@ export function statusRowText(s: FrameStatus): string | null {
   }
   if (!s.working && typeof s.lastAtMs === "number" && Number.isFinite(s.lastAtMs)) {
     parts.push(formatStatusClock(s.lastAtMs));
-  }
-  if (typeof s.ctxUsed === "number" && Number.isFinite(s.ctxUsed) && s.ctxUsed > 0) {
-    const total = s.ctxTotal;
-    parts.push(
-      formatStatusTokens(s.ctxUsed) +
-        (typeof total === "number" && Number.isFinite(total) && total > 0
-          ? "/" + formatStatusTokens(total)
-          : ""),
-    );
-  }
-  if (typeof s.callMs === "number" && Number.isFinite(s.callMs) && s.callMs >= 0) {
-    parts.push(formatStatusCall(s.callMs));
   }
   if (!s.working && typeof s.workedMs === "number" && Number.isFinite(s.workedMs) && s.workedMs >= 0) {
     parts.push(`worked ${formatStatusWorked(s.workedMs)}`);
@@ -551,7 +547,7 @@ export class OutputBridge {
    * is wired (every non-codemode session, and the whole legacy path).
    */
   #nestedRows: (() => string[] | null) | null = null;
-  /** The list-picker paint source (session browser): rows composed between
+  /** The list-picker paint source (session browser): rows composed above
    *  the status row and the editor block, the same seam the popup rides. */
   #listPicker: ((width: number) => string[]) | null = null;
   /**
@@ -900,7 +896,7 @@ export class OutputBridge {
   /**
    * The nested inner-call tree (split mode, parented tool events): a paint-
    * time source returning the current rows or null for nothing to draw.
-   * Rows compose between the in-flight rows and the status row; the source
+   * Rows compose above the status row and the editor block; the source
    * is re-read on EVERY paint, which is what lets open rows' elapsed tails
    * ride the working tick instead of owning a timer. Policy (what renders,
    * when to commit) lives in nested-rows.ts; the bridge only wraps and draws.
@@ -1319,8 +1315,8 @@ export class OutputBridge {
 
   /**
    * Repaint the frame from whichever input path is live: the editor composer
-   * (the arbitrator's transient line under the block, popup rows immediately
-   * above the wrapped block) or the readline capture.
+   * (the arbitrator's transient line immediately above the input block, popup
+   * rows immediately above that) or the readline capture.
    */
   #repaint(): void {
     const editor = this.#editor;
@@ -1334,11 +1330,11 @@ export class OutputBridge {
     // the block's height budget accounts for every non-block row (INV-2
     // sees the frame grow). The streaming line sits ABOVE everything: the
     // transcript above it has already committed into scrollback. The status
-    // row wraps like the other chrome rows -- a footer-style row on a narrow
-    // terminal must never clip into the frame's geometry.
-    // The arbitrator's one transient line (status activity, queue chip) is
-    // the frame's LAST row: it rides under the editor block, the slot the
-    // chip always held, and at most one transient is ever on it.
+    // row wraps like the other chrome rows -- a row on a narrow terminal
+    // must never clip into the frame's geometry.
+    // The arbitrator's one transient line (status activity, queue chip)
+    // rides immediately ABOVE the input block, and at most one transient
+    // is ever on it.
     const tran = this.#transients.visible();
     const tranRows = tran !== null ? styleStatusRow(tran, width, this.#statusPalette) : [];
     const inflight = this.#inflightRows(width);
@@ -1357,13 +1353,13 @@ export class OutputBridge {
       ...nested,
       ...popup,
       ...list,
-      ...block.rows,
       ...tranRows,
+      ...block.rows,
     ];
     this.#lastBlockRows = block.rows;
     this.#setFrame(rows, {
       row: stream.length + inflight.length + nested.length + popup.length +
-        list.length + block.cursorRow,
+        list.length + tranRows.length + block.cursorRow,
       col: block.cursorCol,
     });
   }

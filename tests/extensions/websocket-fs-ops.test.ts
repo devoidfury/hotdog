@@ -80,9 +80,8 @@ beforeAll(() => {
   writeFileSync(join(ROOT_A, "target.txt"), "SENTINEL-TARGET\n");
   symlinkSync("target.txt", join(ROOT_A, "inlink"));
   symlinkSync("pack", join(ROOT_A, "dirlink"));
-  // In-root link to a DENIED dir: resolveSafe blesses the LINK (escape and
-  // deny are different questions), and a NON-EXISTENT final component falls
-  // back to the LEXICAL spelling -- only the landing-dir gate closes it.
+  // In-root link to a DENIED dir: writes through it must be refused even
+  // when the final component does not exist yet.
   symlinkSync(".ssh", join(ROOT_A, "sshlink"));
 
   writeFileSync(join(OUTSIDE, "out-secret.txt"), "SENTINEL-OUTSIDE\n");
@@ -227,10 +226,8 @@ describe("file ops confinement", () => {
   });
 
   it("a DENY dir reached THROUGH an in-root link gates every landing (nothing stirs)", async () => {
-    // sshlink -> .ssh: the direct spellings above refuse via the realpath
-    // deny recheck, but a create/save/rename lands a NON-EXISTENT final
-    // component, whose resolveSafe verdict is lexical. The landing-dir gate
-    // (resolveSafe on the parent) is what refuses; pin that NOTHING lands.
+    // sshlink -> .ssh: every create/save/rename must refuse and leave the
+    // denied tree untouched, including when the final component is new.
     for (const frame of [
       { type: C2S.CREATE_FILE, requestId: 103, path: "sshlink/newkey" },
       { type: C2S.CREATE_DIR, requestId: 104, path: "sshlink/subdir" },

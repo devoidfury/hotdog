@@ -289,6 +289,35 @@ describe('AppendTool.execute — error cases', () => {
   });
 });
 
+describe('workspace deny through symlinked parents', () => {
+  it('refuses overwrite and append for new and nested files without landing anything', async () => {
+    const denied = path.join(dir, '.ssh');
+    fsSync.mkdirSync(denied, { recursive: true });
+    fsSync.writeFileSync(path.join(denied, 'id_rsa'), 'sentinel');
+    fsSync.symlinkSync('.ssh', path.join(dir, 'write-deny-link'));
+
+    const results: Array<{ label: string; result: Awaited<ReturnType<OverwriteTool['execute']>> }> = [];
+    for (const [label, tool] of [['overwrite', new OverwriteTool()], ['append', new AppendTool()]] as const) {
+      for (const target of ['write-deny-link/new.txt', 'write-deny-link/nested/new.txt']) {
+        results.push({
+          label: `${label} ${target}`,
+          result: await tool.execute(
+            { path: target, content: 'escaped deny' },
+            toolCtx({ workspaceRoots: [dir] }),
+          ),
+        });
+      }
+    }
+
+    for (const { label, result } of results) {
+      expect(result.success, label).toBe(false);
+      expect(resultStr(result), label).toContain('Denylisted path rejected');
+    }
+    expect(fsSync.readdirSync(denied)).toEqual(['id_rsa']);
+    expect(fsSync.readFileSync(path.join(denied, 'id_rsa'), 'utf8')).toBe('sentinel');
+  });
+});
+
 // ── BOM/CRLF fidelity ────────────────────────────────────────────────────────
 
 describe("BOM/CRLF fidelity", () => {

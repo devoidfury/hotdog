@@ -643,7 +643,9 @@ export async function createWebuiServer(
         );
       },
       message(ws, data) {
-        wsServer.onMessage(ws, data);
+        void wsServer.onMessage(ws, data).catch((err: unknown) => {
+          logger.error(`[websocket] message handling error: ${formatError(err)}`);
+        });
       },
       pong(ws) {
         wsServer.onPong(ws);

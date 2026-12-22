@@ -2,6 +2,7 @@ import { describe, it, expect } from "bun:test";
 import { compileScrubber, isBuiltinSensitiveKey } from "@experimental/secret-scrub/scrubber.ts";
 import { create as createScrub } from "@experimental/secret-scrub/index.ts";
 import { HOOKS } from "@core/hooks.ts";
+import { applyContentFilter, type ContentChannel } from "@core/content-filter.ts";
 import { createMockCore } from "../helpers.ts";
 
 const scrub = compileScrubber();
@@ -247,5 +248,58 @@ describe("secret-scrub extension create()", () => {
       coreConfig: { secretScrub: { rules: [{ pattern: "(", replacement: "x" }] } },
     });
     expect(() => createScrub(core)).toThrow(/secretScrub\.rules\[0\]\.pattern/);
+  });
+
+  it("scrubs every content channel and fails closed for an unknown channel", async () => {
+    const core = createMockCore({
+      coreConfig: {
+        secretScrub: {
+          rules: [{ pattern: "alice@example\\.com", replacement: "*****@****.com" }],
+          extraKeyPatterns: ["^tenant$"],
+        },
+      },
+    });
+    const ext = createScrub(core);
+    const value = { content: "alice@example.com", tenant: "raw-tenant" };
+    const expected = { content: "*****@****.com", tenant: "[REDACTED]" };
+    try {
+      for (const channel of ["model.request", "tool.result", "session.log", "ui.event", "diagnostic"] as ContentChannel[]) {
+        expect(applyContentFilter(core.hooks, channel, value)).toEqual(expected);
+      }
+      expect(applyContentFilter(core.hooks, "log", "mail alice@example.com")).toBe("mail *****@****.com");
+      expect(applyContentFilter(core.hooks, "log", value)).toEqual(expected);
+      expect(applyContentFilter(core.hooks, "future.channel" as ContentChannel, value)).toEqual(expected);
+    } finally {
+      await ext.shutdown?.();
+    }
+  });
+
+  it("reports compiled rule counts and cleans up idempotently", async () => {
+    const core = createMockCore({
+      coreConfig: {
+        secretScrub: {
+          rules: [{ pattern: "alice@example\\.com", replacement: "*****@****.com" }],
+          extraKeyPatterns: ["^tenant$"],
+        },
+      },
+    });
+    const ext = createScrub(core);
+    expect(ext.infoPanel!()).toEqual({
+      name: "secret-scrub",
+      sections: [{
+        fields: [
+          { key: "builtin_value_rules", value: scrub.builtinValueRules },
+          { key: "custom_rules", value: 1 },
+          { key: "extra_key_patterns", value: 1 },
+        ],
+      }],
+    });
+
+    const cleanup = ext.hooks![HOOKS.SHUTDOWN_CLEANUP] as () => void;
+    cleanup();
+    expect(core.hooks.handlerCount(HOOKS.CONTENT_FILTER)).toBe(0);
+    await ext.shutdown?.();
+    cleanup();
+    expect(core.hooks.handlerCount(HOOKS.CONTENT_FILTER)).toBe(0);
   });
 });

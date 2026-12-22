@@ -178,7 +178,7 @@ export interface WsServer {
     req: { url: string; headers?: Record<string, string> },
     ws: HotdogServerSocket<unknown>,
   ) => void;
-  onMessage: (ws: HotdogServerSocket<unknown>, raw: string | Buffer) => void;
+  onMessage: (ws: HotdogServerSocket<unknown>, raw: string | Buffer) => Promise<void>;
   onClose: (ws: HotdogServerSocket<unknown>) => void;
   /** The transport's `pong` hook: resets this socket's keepalive miss count. */
   onPong: (ws: HotdogServerSocket<unknown>) => void;
@@ -867,20 +867,27 @@ export function createWsServer(
     ws: HotdogServerSocket<unknown>,
     raw: string | Buffer,
   ): Promise<void> {
-    let msg: C2SMessage;
-    try {
-      msg = JSON.parse(
-        typeof raw === "string" ? raw : raw.toString(),
-      ) as C2SMessage;
-    } catch {
+    const rejectFrame = (message: string): void => {
       try {
         // Direct-send seam: an ERROR commits the client's in-flight row, so
         // drain this socket's batched tail before the frame lands.
         registry.flushSocket(ws);
-        ws.send(JSON.stringify({ type: S2C.ERROR, message: "Invalid JSON" }));
+        ws.send(JSON.stringify({ type: S2C.ERROR, message }));
       } catch {}
+    };
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(typeof raw === "string" ? raw : raw.toString());
+    } catch {
+      rejectFrame("Invalid JSON");
       return;
     }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      rejectFrame("Invalid message");
+      return;
+    }
+    const msg = parsed as C2SMessage;
 
     if (!msg.type) {
       try {

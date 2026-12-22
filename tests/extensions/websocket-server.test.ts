@@ -768,6 +768,17 @@ describe("createWsServer", () => {
     expect(msg.message).toBe("Invalid JSON");
   });
 
+  it("rejects JSON primitives and arrays without throwing", async () => {
+    const ws = await connectWithSession();
+
+    for (const raw of ["null", "true", "42", "\"text\"", "[]"]) {
+      await expect(Promise.resolve(wsServer.onMessage(ws, raw))).resolves.toBeUndefined();
+      const msg = lastMessage(ws);
+      expect(msg.type).toBe(S2C.ERROR);
+      expect(msg.message).toBe("Invalid message");
+    }
+  });
+
   it("an Invalid JSON error never overtakes the socket's own batched tail", async () => {
     // Stream-batching direct-send seam: the Invalid JSON ERROR lands raw on
     // the requester's socket while its batch window (default knob 100) is

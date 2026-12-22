@@ -371,6 +371,19 @@ describe("workspace fuzz: symlinks", () => {
     }
   });
 
+  it("checks the real landing path for missing descendants and keeps negations", () => {
+    const deniedLink = path.join(root, "missing-denied-link");
+    fs.mkdirSync(path.join(root, ".ssh"), { recursive: true });
+    fs.symlinkSync(".ssh", deniedLink);
+    try {
+      expectKind("missing-denied-link/new.txt", "denied");
+      expectKind("missing-denied-link/nested/new.txt", "denied");
+      expect(typeof expectBoundary("missing-denied-link/.env.example")).toBe("string");
+    } finally {
+      fs.unlinkSync(deniedLink);
+    }
+  });
+
   it("relative-target link escaping the root -> symlink kind", () => {
     const link = path.join(root, "rel-out");
     fs.symlinkSync("../outside/secret.txt", link);

@@ -4,7 +4,7 @@
 // configured workspace roots and rejects escapes -- both direct (../) and via
 // symlinks.
 
-import { resolve as resolveAbs, sep, dirname } from "node:path";
+import { resolve as resolveAbs, sep, dirname, basename, join } from "node:path";
 import { homedir } from "node:os";
 import fs from "node:fs";
 import { ToolError, ConfigError, formatError } from "@core/error.ts";
@@ -22,6 +22,23 @@ export type PathEscapeKind = "invalid" | "direct" | "symlink" | "denied";
 function within(absolutePath: string, root: string): boolean {
   if (absolutePath === root) return true;
   return absolutePath.startsWith(root.endsWith(sep) ? root : root + sep);
+}
+
+/** Real path of an existing ancestor plus the not-yet-created suffix. */
+function realpathWithMissing(path: string): string {
+  const missing: string[] = [];
+  let current = path;
+  for (;;) {
+    const parent = dirname(current);
+    if (parent === current) return path;
+    missing.unshift(basename(current));
+    current = parent;
+    try {
+      return join(fs.realpathSync.native(current), ...missing);
+    } catch {
+      // Keep walking until an existing ancestor can be resolved.
+    }
+  }
 }
 
 export class PathEscapeError extends ToolError {
@@ -372,7 +389,10 @@ export class Workspace {
     try {
       real = fs.realpathSync.native(probe);
     } catch {
-      // Path does not exist yet; the lexical form is all we have.
+      // The final component may not exist yet. Resolve the nearest existing
+      // ancestor and append the missing suffix so the deny recheck sees the
+      // real landing path rather than a symlink's lexical spelling.
+      real = realpathWithMissing(probe);
     }
     // The root exemption applies to the REAL location of the owning root, so a symlinked root below a denied level stays trusted;
     // if the real path lands in a different configured root, that root's exemptions apply.

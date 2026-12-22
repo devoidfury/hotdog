@@ -445,18 +445,11 @@ async function lstatOrNull(target: string): Promise<Stats | null> {
 }
 
 /** Gate the directory a write LANDS in -- required for EVERY create/write/
- *  move destination. Why the target's own resolveSafe is not enough: the
- *  REAL-spelling deny recheck inside Workspace.resolveSafe fires only when
- *  realpathSync of the checked path succeeds; a NON-EXISTENT final component
- *  (exactly what a create/save/rename lands) falls back to the LEXICAL
- *  spelling -- and the link name in that spelling hides the denied directory
- *  behind it (`x -> .ssh`, `g -> .git`: in-root links the ancestor walk
- *  deliberately blesses, because escape and deny are different questions).
- *  Without this gate a create/save/rename lands in .ssh/.git through such
- *  links while the direct spelling of the same path refuses. The parent is
- *  the fs object that actually receives the bytes: if it exists its realpath
- *  succeeds and the deny recheck fires; if it does not, the fs effect fails
- *  ENOENT on its own (no parents are ever invented). */
+ *  move destination. resolveSafe checks the real landing path even when the
+ *  final component is missing; this explicit parent check keeps the write
+ *  family's parent policy in one place and rejects a denied existing parent
+ *  before the fs effect. This family never invents parents, so a missing
+ *  parent fails ENOENT on its own. */
 function gateLandingDir(workspace: Workspace, resolvedTarget: string): { error: string } | null {
   try {
     workspace.resolveSafe(path.dirname(resolvedTarget));
@@ -627,9 +620,9 @@ export async function renamePayload(
   if (workspace.roots.includes(from)) {
     return { error: `cannot rename a workspace root: ${oldDisplay}` };
   }
-  // The destination's landing dir is gated too: the NEW final component does
-  // not exist yet, so the target's own resolveSafe falls back to the LEXICAL
-  // spelling where an in-root link (`d -> .ssh`) hides the denied directory.
+  // The destination's landing dir is gated too. resolveSafe checks the real
+  // landing path for a new final component; this parent check keeps the write
+  // family's explicit landing-dir gate consistent across operations.
   const landing = gateLandingDir(workspace, to);
   if (landing !== null) return landing;
   // LOCKED critical section (see withPathLocks): the exists-gates and the
@@ -729,10 +722,9 @@ export async function saveFilePayload(
   } catch (e) {
     return rejectionsAreHonest(e, display);
   }
-  // Landing-dir gate (see gateLandingDir): a NEW file at a free path is a
-  // non-existent final component, so the target's resolveSafe never fires its
-  // real-spelling deny recheck -- an in-root link (`w -> .ssh`) would swallow
-  // the temp+rename into the denied directory.
+  // Landing-dir gate (see gateLandingDir): keep the parent check alongside
+  // resolveSafe's real-path check for new files, so an in-root link cannot
+  // hide a denied directory from the write family's explicit parent gate.
   const landing = gateLandingDir(workspace, resolved);
   if (landing !== null) return landing;
   // LOCKED critical section (see "Concurrency" above): gate + temp + rename

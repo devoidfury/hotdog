@@ -7,7 +7,7 @@ import { HOOKS } from "@core/hooks.ts";
 import { create } from "@experimental/cron/index.ts";
 import { CRON_SERVICE } from "@extensions/websocket/cron.ts";
 import { TASK_MANAGER_SERVICE } from "@extensions/subagents/index.ts";
-import { CRON_DEFAULT_PROFILE } from "@experimental/cron/profiles.ts";
+import { CRON_DEFAULT_PROFILE, ensureCronDefaultProfile } from "@experimental/cron/profiles.ts";
 import { formatSlot } from "@experimental/cron/cron.ts";
 import { CronStore } from "@experimental/cron/store.ts";
 import { ProfileManager } from "@core/config/profiles.ts";
@@ -275,16 +275,32 @@ describe("cron extension entry", () => {
     });
   });
 
-  it("the first fire of an unseeded default profile seeds it, then resolves", async () => {
+  it("the first fire copies a customized task-default profile, then resolves it", async () => {
     await hermetic(async (root) => {
       const store = new CronStore();
       await store.save([
         { id: "t", expr: "* * * * *", prompt: "first boot", recurring: true, createdAt: 0, lastDispatch: null },
       ]);
+      const profiles = join(root, "profiles");
+      await mkdir(profiles, { recursive: true });
+      await writeFile(
+        join(profiles, "task-default.profile.md"),
+        `---
+name: task-default
+description: Custom user task default
+model: user-model
+reasoning-effort: high
+aspects: [custom-aspect]
+blacklist-tools:
+  - bash
+custom-field: keep-me
+visible-worker: true
+---
+Custom worker body.`,
+      );
       // A REAL ProfileManager over a dir with no cron-default file: the seed
       // and the reload it precedes are the race this pins, so neither seam is
       // mocked away (a no-op reload would pass with the write un-awaited).
-      const profiles = join(root, "profiles");
       const pm = await ProfileManager.create(profiles);
       expect(pm.getProfile(CRON_DEFAULT_PROFILE)).toBeNull();
       const { core, spawns, tm } = makeCore(24, profiles);
@@ -297,10 +313,49 @@ describe("cron extension entry", () => {
       }
       // One fire, no spurious "does not resolve" first tick.
       expect(spawns.map((s) => [s.profile, s.prompt])).toEqual([[CRON_DEFAULT_PROFILE, "first boot"]]);
-      expect((await readFile(join(profiles, `${CRON_DEFAULT_PROFILE}.profile.md`), "utf-8"))).toContain(
-        `name: ${CRON_DEFAULT_PROFILE}`,
+      const copied = pm.getProfile(CRON_DEFAULT_PROFILE);
+      expect(copied).toMatchObject({
+        name: CRON_DEFAULT_PROFILE,
+        description: "Cron fire default worker profile (copy of task-default)",
+        model: "user-model",
+        reasoningEffort: "high",
+        aspects: ["custom-aspect"],
+        blacklistTools: ["bash"],
+        customField: "keep-me",
+        visibleWorker: true,
+        body: "Custom worker body.",
+      });
+      expect(await readFile(join(profiles, `${CRON_DEFAULT_PROFILE}.profile.md`), "utf-8")).toContain(
+        "custom-field: keep-me",
       );
       await hooks[HOOKS.SHUTDOWN_CLEANUP]!(undefined as never);
+    });
+  });
+
+  it("does not overwrite an existing cron-default profile", async () => {
+    await hermetic(async (root) => {
+      const profiles = join(root, "profiles");
+      await mkdir(profiles, { recursive: true });
+      const existing = `---
+name: cron-default
+description: Keep this hand-authored profile
+custom-field: original
+---
+Original body.`;
+      await writeFile(join(profiles, `${CRON_DEFAULT_PROFILE}.profile.md`), existing);
+      await writeFile(
+        join(profiles, "task-default.profile.md"),
+        `---
+name: task-default
+description: A different source
+model: replacement-model
+---
+Replacement body.`,
+      );
+
+      await ensureCronDefaultProfile(profiles);
+
+      expect(await readFile(join(profiles, `${CRON_DEFAULT_PROFILE}.profile.md`), "utf-8")).toBe(existing);
     });
   });
 

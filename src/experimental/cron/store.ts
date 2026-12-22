@@ -86,7 +86,7 @@ export interface CronTask {
   /** Author of the prompt; absent = "model" (see CronTaskOrigin). */
   origin?: CronTaskOrigin;
   /** Worker profile the fire spawns under; absent = the cron default
-   *  (CRON_DEFAULT_PROFILE, a copy of the task-default skeleton). */
+   *  (CRON_DEFAULT_PROFILE, copied from the resolved task-default profile). */
   profile?: string;
   /** False = one-shot: removed after its fire. */
   recurring: boolean;

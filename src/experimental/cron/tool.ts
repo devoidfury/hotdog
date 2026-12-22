@@ -57,7 +57,7 @@ export class CronTool {
           ),
           profile: param(
             "string",
-            "Optional worker profile name for the fire. Absent = the cron default (a copy of the task-default skeleton).",
+            "Optional worker profile name for the fire. Absent = the cron default (copied from the resolved task-default profile).",
           ),
           recurring: param(
             "boolean",

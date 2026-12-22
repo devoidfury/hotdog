@@ -89,9 +89,9 @@ export function create(core: CoreContext, opts: { tickMs?: number } = {}): Exten
   const taskManager = (): TaskManager | null =>
     core.services.has(TASK_MANAGER_SERVICE) ? (core.services.get(TASK_MANAGER_SERVICE) as TaskManager) : null;
 
-  // The cron-default fallback profile is a copy of the task-default skeleton;
-  // seed it into the resolved profiles dir so the spawn's profile layer can
-  // resolve it (a config that never declared one still fires). core.resolved
+  // Seed cron-default from the resolved task-default profile, changing only
+  // its name and description. The bundled fallback covers a config with no
+  // task-default file. core.resolved
   // is the only carrier of profilesPath: the compute-only schema key never
   // lands in core.config (schema-loader skips compute-only keys).
   void ensureCronDefaultProfile(core.resolved?.profilesPath);

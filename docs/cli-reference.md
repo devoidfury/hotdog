@@ -66,7 +66,8 @@ hotdog cron add <name> <expr> <prompt...> [--once] [--worker-profile <name>]
                                  # its row and lastRun until its slot leaves the catchup window,
                                  # then is removed); absent = recurring. --worker-profile names the
                                  # worker profile the fire spawns under; absent = the cron default
-                                 # (a copy of the task-default skeleton). Namespaced away from
+                                 # (copied from the resolved task-default profile, changing only
+                                 # name and description). Namespaced away from
                                  # the core --profile session flag, which parseArgs consumes first.
                                  # Both flags are trailing-only, so a prompt may contain the tokens
                                  # elsewhere; --once is a boolean and never consumes a following token.

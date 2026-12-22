@@ -7,7 +7,7 @@
 // before (claim-then-append, released at session end).
 
 import { describe, it, expect, beforeAll, afterAll } from "bun:test";
-import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 
 import {
@@ -69,6 +69,39 @@ describe("session writer claim", () => {
       expect(again.ok).toBe(true);
     } finally {
       await killChild(child);
+      cleanup(sid);
+    }
+  });
+
+  it("three stale claimants race through the final EEXIST fallback", async () => {
+    const sid = `claim-race-final-${Date.now()}`;
+    // Negative pids are the existing dead-owner seam: no process can be alive
+    // for them, so a loss can only be the final fallback after both attempts.
+    writeFileSync(
+      writerClaimPath(sid),
+      JSON.stringify({ pid: -100, startedAt: new Date().toISOString() }),
+    );
+    try {
+      const results = await Promise.all(
+        [-101, -102, -103].map((pid) => claimSessionWriter(sid, { pid })),
+      );
+      expect(results.some((result) => result.ok)).toBe(true);
+      expect(results.some((result) => !result.ok)).toBe(true);
+    } finally {
+      cleanup(sid);
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("recovers when a claim vanishes before the owner read", async () => {
+    const sid = `claim-vanish-${Date.now()}`;
+    const claimPath = writerClaimPath(sid);
+    // A dangling symlink makes the EEXIST read fail deterministically. The
+    // claimant must remove that stale entry and retry with a regular file.
+    symlinkSync(join(SESSIONS_DIR, "missing-claim-target"), claimPath);
+    try {
+      expect(await claimSessionWriter(sid, { pid: -101 })).toEqual({ ok: true });
+      expect(JSON.parse(readFileSync(claimPath, "utf8")).pid).toBe(-101);
+    } finally {
       cleanup(sid);
     }
   });

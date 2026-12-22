@@ -71,6 +71,9 @@
   "sauce": {
     "enabled": false
   },
+  "secretScrub": {
+    "enabled": false
+  },
   "userGate": {
     "enabled": true,
     "ask": ["bash.cmd=rm","bash.cmd=sudo","bash.cmd=nc","bash.cmd=dd", "bash.cmd=bash", "bash.cmd=sh", "bash.cmd=dash", "bash.cmd=zsh"],

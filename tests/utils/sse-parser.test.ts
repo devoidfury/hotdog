@@ -237,6 +237,37 @@ data: {"explicit":true}
       expect(warnings[0]).toContain("malformed JSON");
     });
 
+    it("fails closed on an unterminated line over the byte cap", async () => {
+      const warnings: string[] = [];
+      const promise = collect(
+        parseSse(streamFromChunks("x".repeat(6), "x".repeat(6)), {
+          maxJsonBuffer: 10,
+          onWarning: (msg) => warnings.push(msg),
+        }),
+      );
+      await expect(promise).rejects.toMatchObject({ type: "invalid_response" });
+      await expect(promise).rejects.toThrow(/pending line.*10-byte cap/);
+      expect(warnings).toEqual([]);
+    });
+
+    it("fails closed on a valid event over the byte cap", async () => {
+      const payload = JSON.stringify({ data: "x".repeat(100_000) });
+      const promise = collect(
+        parseSse(streamFromText(`data: ${payload}\n\n`), { maxJsonBuffer: 10 }),
+      );
+      await expect(promise).rejects.toMatchObject({ type: "invalid_response" });
+      await expect(promise).rejects.toThrow(/event exceeds.*10-byte cap/);
+    });
+
+    it("measures the hard event cap in UTF-8 bytes", async () => {
+      const payload = JSON.stringify({ x: "éé" });
+      expect(payload).toHaveLength(10);
+      const promise = collect(
+        parseSse(streamFromText(`data: ${payload}\n\n`), { maxJsonBuffer: 10 }),
+      );
+      await expect(promise).rejects.toMatchObject({ type: "invalid_response" });
+    });
+
     it("warns on truncated JSON at EOF", async () => {
       const warnings: string[] = [];
       // Newline triggers line processing; incomplete JSON stays in jsonBuffer until EOF.

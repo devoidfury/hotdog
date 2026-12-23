@@ -151,8 +151,9 @@ export interface DeniedWorkspaceEntry {
 }
 
 /** Collect entries that a recursive walk must not return or descend into.
- *  Directory reads happen only after the entry itself passed the boundary;
- *  symlinked directories are leaves, matching fd/find/rg's default posture. */
+ *  The walk only descends into real directories, never symlinks. Callers
+ *  resolve the start and returned paths with resolveSafe; doing that for every
+ *  entry here would add a realpath syscall per file on large workspaces. */
 export async function deniedWorkspaceEntries(
   workspace: Workspace,
   start: string,
@@ -170,7 +171,7 @@ export async function deniedWorkspaceEntries(
     for (const entry of entries) {
       const absolutePath = path.join(dir, entry.name);
       const entryDepth = depth + 1;
-      if (!isWorkspacePathAllowed(workspace, absolutePath)) {
+      if (deniedRuleFor(workspace, absolutePath) !== null) {
         denied.push({ absolutePath });
         continue;
       }

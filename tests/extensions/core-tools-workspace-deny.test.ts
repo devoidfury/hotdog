@@ -6,6 +6,7 @@ import { FindTool } from "@extensions/core-tools/find.ts";
 import { GrepTool } from "@extensions/core-tools/grep.ts";
 import { ProjectInfoTool } from "@extensions/core-tools/project-info.ts";
 import { ReadTool } from "@extensions/core-tools/read.ts";
+import { Workspace } from "@utils/workspace.ts";
 import { cleanupDir, resultStr, toolCtx, tmpDir } from "../helpers.ts";
 
 const dirs: string[] = [];
@@ -77,6 +78,28 @@ describe("core file tools enforce workspace.deny below the search root", () => {
       await withPath(bin, run);
     });
   }
+
+  it("find does not resolve every entry before searching", async () => {
+    const dir = fixture();
+    for (let i = 0; i < 40; i++) {
+      fs.writeFileSync(path.join(dir, `noise-${i}.dat`), "noise");
+    }
+    const workspace = new Workspace(dir);
+    const resolveSafe = workspace.resolveSafe.bind(workspace);
+    let resolutions = 0;
+    workspace.resolveSafe = (value: string) => {
+      resolutions++;
+      return resolveSafe(value);
+    };
+
+    const tool = new FindTool({ maxResults: 200, maxOutputLines: 600 });
+    const output = resultStr(
+      await tool.execute({ pattern: "*.txt", path: dir }, toolCtx({ workspace })),
+    );
+
+    expect(output).toContain("visible.txt");
+    expect(resolutions).toBeLessThanOrEqual(3);
+  });
 
   for (const native of [false, true]) {
     it(`grep reads only allowed descendants (${native ? "native fallback" : "rg"})`, async () => {
